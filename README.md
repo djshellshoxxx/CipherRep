@@ -1,5 +1,11 @@
 # CipherRep
 
+<!-- CDL identity -->
+<p><a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="branding/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a></p>
+
+[CDL home](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects) · [Branding guide](CDL-BRANDING.md)
+<!-- /CDL identity -->
+
 **A language-neutral protocol for portable, privacy-preserving reputation.**
 
 CipherRep aims to let people prove claims such as **“my reputation is at least 90/100 based on at least 20 eligible ratings”** without publishing their individual ratings, transaction history, or exact score.

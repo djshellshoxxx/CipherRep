@@ -1,0 +1,25 @@
+/* Circuit Drift Labs: local, dependency-free brand tokens. */
+:root {
+  --cdl-bg: #0e1116;
+  --cdl-panel: #171b22;
+  --cdl-border: #2a303a;
+  --cdl-primary: #e8532a;
+  --cdl-secondary: #4fb6c4;
+  --cdl-text: #e6e8ec;
+  --cdl-muted: #8a929e;
+  --cdl-success: #7bc96f;
+  --cdl-warning: #f2c14e;
+  --cdl-font: Inter, "Space Grotesk", system-ui, sans-serif;
+  --cdl-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
+}
+.cdl-brand {
+  box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 12px; padding: 12px 16px; border-top: 1px solid var(--cdl-border);
+  background: var(--cdl-panel); color: var(--cdl-text);
+  font: 500 14px/1.5 var(--cdl-font);
+}
+.cdl-brand a { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--cdl-text); text-underline-offset: 4px; }
+.cdl-brand a:hover { color: var(--cdl-secondary); }
+.cdl-brand a:focus-visible { outline: 2px solid var(--cdl-secondary); outline-offset: 4px; }
+.cdl-brand img { width: 32px; height: 32px; flex: 0 0 32px; }
+@media print { .cdl-brand { background: white; color: black; } .cdl-brand a { color: black; } }

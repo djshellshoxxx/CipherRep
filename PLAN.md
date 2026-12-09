@@ -61,6 +61,16 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 (6) — P02 freshness and replay fixtures; CI results
+
+- **Mission/feature:** P02 freshness/replay. **Branch:** `dev/p02-freshness-fixtures`. **Base:** `9820eb5` (main, after PR #6). **Worker/model:** Antigravity agent. Working in 5-minute windows with 10-minute pauses (user instruction).
+- **CI results recorded:** post-merge `main` run for `0ce56ad` (PR #5) finished `success` (queued ~50 min); PR #5 and PR #6 `pull_request` runs finished `success`. PR #6 was merged only after its pull_request check passed (the duplicate push-event run was still queued). Actions queue delays were ~1 hour; GitHub status page is not reachable from this environment.
+- **Completed:** 16 `P02-freshness` fixtures (window boundaries, snapshot-age boundary, future-dated material, replay, precedence of checks, malformed input); schema, Python and Node evaluators extended; Python and Node agree on 74 fixtures. Two initial failures were fixture-data mistakes (snapshot dated too old), fixed.
+- **Decisions (provisional, not ADRs):** half-open validity window; expired presentation and stale snapshot map to `STALE`; new reason codes `NOT_YET_VALID`, `REPLAYED_CHALLENGE`; no clock skew tolerance. No cryptographic decisions.
+- **Tests:** `python3 tools/check_fixtures.py` → `checked 74 fixture(s); 0 finding(s)`; `node tools/check_fixtures.mjs` → `node: checked 74 fixture(s); 0 finding(s)`; boundary mutation (`now` 2000→1999) fails both. Not run: GitHub CI for this branch (pending), fuzzing.
+- **Security findings:** none. **Completion:** P02 fixtures ~70%; P08 ~80% for the mock suites listed in `spec/conformance-fixtures.md` (altered ciphertexts, proof binding, incomplete sets, canonical bytes need D1/D3/D4). Qualification 0%. **Blockers:** none (CI latency only).
+- **Exact next action:** merge once the `pull_request` check passes; then (a) fold the provisional semantics and reason codes into `spec/verifier-outcomes.md`, `spec/versioning-and-compatibility.md`, `spec/identifiers-and-policy.md`; (b) P10 mock end-to-end flow composing the gate, policy, freshness, lifecycle and arithmetic mocks.
+
 ### 2026-12-09 (5) — P02 policy-binding fixtures
 
 - **Mission/feature:** P02 (domain and policy identifier semantics). **Branch:** `dev/p02-policy-fixtures`. **Base:** `0ce56ad` (main). **Worker/model:** Antigravity agent.

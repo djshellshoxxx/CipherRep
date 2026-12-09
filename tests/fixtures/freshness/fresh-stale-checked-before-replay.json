@@ -1,0 +1,26 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "fresh-stale-checked-before-replay",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 1500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": [
+        "c-old"
+      ]
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 1,
+      "challenge_id": "c-old"
+    }
+  },
+  "expected": {
+    "status": "STALE",
+    "reason": "STALE_SNAPSHOT"
+  },
+  "notes": "Snapshot age is checked before replay. Freshness-only fixture (integer seconds, stand-in time encoding); CONTINUE is not a verifier outcome and authorizes nothing"
+}

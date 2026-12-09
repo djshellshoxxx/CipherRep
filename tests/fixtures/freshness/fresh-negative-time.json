@@ -1,0 +1,26 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "fresh-negative-time",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 1500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": [
+        "c-old"
+      ]
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": -5,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Negative timestamp is malformed. Freshness-only fixture (integer seconds, stand-in time encoding); CONTINUE is not a verifier outcome and authorizes nothing"
+}

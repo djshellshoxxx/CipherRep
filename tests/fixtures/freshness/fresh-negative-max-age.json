@@ -1,0 +1,24 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "fresh-negative-max-age",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 1500,
+    "verifier": {
+      "max_snapshot_age": -1,
+      "seen_challenges": []
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 950,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Negative max_snapshot_age is malformed. Freshness-only fixture (integer seconds, stand-in time encoding); CONTINUE is not a verifier outcome and authorizes nothing"
+}

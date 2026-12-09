@@ -1,0 +1,27 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "policy-unknown-user-supplied-id",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "attacker-chosen-policy",
+      "domain_id": "marketplace.trade",
+      "suite_id": "suite-a",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "notes": "A user-supplied policy id is not proof the policy is trusted. Policy-binding-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

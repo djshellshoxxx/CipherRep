@@ -1,0 +1,27 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "policy-suite-checked-before-domain",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "lending.loan",
+      "suite_id": "suite-b",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_SUITE"
+  },
+  "notes": "Suite is checked before domain. Policy-binding-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

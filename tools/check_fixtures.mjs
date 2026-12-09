@@ -53,7 +53,21 @@ function lifecycle({ machine, events }) {
   return ["CONTINUE", null, state];
 }
 
-const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate, "P05-lifecycle": lifecycle };
+function policy({ verifier: ver, presentation: pres }) {
+  const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+  if (!obj(ver) || !obj(pres)) return ["INVALID", "INVALID_ENCODING"];
+  const keys = ["policy_id", "domain_id", "audience_id"];
+  const ids = [...keys.map((k) => ver[k]), ...[...keys, "suite_id"].map((k) => pres[k])];
+  const str = (x) => typeof x === "string" && x !== "";
+  if (!ids.every(str)) return ["INVALID", "INVALID_ENCODING"];
+  if (!Array.isArray(ver.allowed_suites) || !ver.allowed_suites.every(str)) return ["INVALID", "INVALID_ENCODING"];
+  if (!ver.allowed_suites.includes(pres.suite_id)) return ["UNSUPPORTED", "UNSUPPORTED_SUITE"];
+  if (pres.domain_id !== ver.domain_id || pres.policy_id !== ver.policy_id) return ["INVALID", "POLICY_MISMATCH"];
+  if (pres.audience_id !== ver.audience_id) return ["INVALID", "AUDIENCE_MISMATCH"];
+  return ["CONTINUE", null];
+}
+
+const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate, "P05-lifecycle": lifecycle, "P02-policy-binding": policy };
 
 function* walk(dir) {
   for (const name of readdirSync(dir).sort()) {

@@ -1,0 +1,27 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "policy-domain-mismatch",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "lending.loan",
+      "suite_id": "suite-a",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "notes": "Marketplace reputation must not count as lending reputation. Policy-binding-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

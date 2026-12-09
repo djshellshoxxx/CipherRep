@@ -1,0 +1,26 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "policy-missing-audience",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "suite_id": "suite-a"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Missing bound member is malformed. Policy-binding-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

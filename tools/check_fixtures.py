@@ -84,10 +84,44 @@ def evaluate_lifecycle(inp):
     return "CONTINUE", None, state
 
 
-EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle}
+POLICY_KEYS = ("policy_id", "domain_id", "audience_id")
+
+
+def evaluate_policy(inp):
+    """P02 policy binding (mock). Identifiers are opaque; compared exactly, never normalized."""
+    ver, pres = inp.get("verifier"), inp.get("presentation")
+    if not isinstance(ver, dict) or not isinstance(pres, dict):
+        return "INVALID", "INVALID_ENCODING"
+    ids = [ver.get(k) for k in POLICY_KEYS] + [pres.get(k) for k in POLICY_KEYS + ("suite_id",)]
+    allowed = ver.get("allowed_suites")
+    if not all(isinstance(i, str) and i != "" for i in ids):
+        return "INVALID", "INVALID_ENCODING"
+    if not isinstance(allowed, list) or not all(isinstance(a, str) and a != "" for a in allowed):
+        return "INVALID", "INVALID_ENCODING"
+    if pres["suite_id"] not in allowed:
+        return "UNSUPPORTED", "UNSUPPORTED_SUITE"
+    if pres["domain_id"] != ver["domain_id"] or pres["policy_id"] != ver["policy_id"]:
+        return "INVALID", "POLICY_MISMATCH"
+    if pres["audience_id"] != ver["audience_id"]:
+        return "INVALID", "AUDIENCE_MISMATCH"
+    return "CONTINUE", None
+
+
+EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy}
 KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
-                    "P05-lifecycle": "lifecycle-mock"}
-FLOAT_ZERO = re.compile(r"\d\.0+\b|\d[eE][+-]?\d")
+                    "P05-lifecycle": "lifecycle-mock",
+                    "P02-policy-binding": "policy-binding-mock"}
+
+
+def has_integral_float(x):
+    """True if any parsed number is a float with an integral value (e.g. 90.0 or 1e2)."""
+    if isinstance(x, float):
+        return x.is_integer()
+    if isinstance(x, dict):
+        return any(has_integral_float(v) for v in x.values())
+    if isinstance(x, list):
+        return any(has_integral_float(v) for v in x)
+    return False
 
 
 def check_schema(doc, schema, where, errors):
@@ -143,9 +177,9 @@ def main():
         if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
             errors.append(f"{rel}: kind does not match profile")
             continue
-        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock"):
-            errors.append(f"{rel}: CONTINUE only allowed for version-gate-mock and lifecycle-mock")
-        if FLOAT_ZERO.search(json.dumps(doc["input"])) or FLOAT_ZERO.search(p.read_text(encoding="utf-8")):
+        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock"):
+            errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle and policy-binding mocks")
+        if has_integral_float(doc["input"]):
             errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
             continue
         res = EVALUATORS[doc["profile"]](doc["input"])

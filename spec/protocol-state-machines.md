@@ -12,17 +12,32 @@ Distinguish revoked, expired, superseded, rejected and disputed; transitions mus
 
 ## Conceptual diagram
 
+[Lifecycle contracts](lifecycle-contracts.md) is the authoritative edge list; the diagrams below mirror it and the P05 conformance fixtures in `tests/fixtures/lifecycle/`. Edges are provisional until reviewed. Terminal states have no outgoing edge, and a repeated state is not an edge (idempotency policy undecided). The snapshot and presentation machines are specified in prose only and have no fixtures yet.
+
+Authorization:
+
 ```mermaid
 stateDiagram-v2
-  [*] --> Authorized
-  Authorized --> Issued
-  Issued --> Validated
+  [*] --> Created
+  Created --> Issued
+  Issued --> Consumed
+  Issued --> Expired
+  Issued --> Revoked
+```
+
+Contribution:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Submitted
+  Submitted --> Validated
   Validated --> Included
-  Issued --> Rejected
+  Validated --> Rejected
   Included --> Superseded
   Included --> Revoked
-  Authorized --> Expired
 ```
+
+An earlier draft diagram combined these machines (`Authorized -> Issued`, `Issued -> Rejected`, `Authorized -> Expired`). Those edges are withdrawn: rejection applies to contributions after validation, and expiry applies to issued authorizations. Raise a decision if a pre-validation rejection edge is wanted.
 
 ## Decisions required
 

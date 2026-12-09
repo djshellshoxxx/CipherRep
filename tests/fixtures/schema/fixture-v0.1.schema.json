@@ -8,17 +8,17 @@
   "properties": {
     "fixture_version": {"const": "0.1"},
     "fixture_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
-    "profile": {"enum": ["R0-arithmetic", "P06-version-gate", "P05-lifecycle"]},
-    "kind": {"enum": ["arithmetic-mock", "version-gate-mock", "lifecycle-mock"], "description": "Distinguishes arithmetic/mock fixtures from cryptographic conformance. A real verifier MUST NOT accept these as proofs."},
+    "profile": {"enum": ["R0-arithmetic", "P06-version-gate", "P05-lifecycle", "P02-policy-binding"]},
+    "kind": {"enum": ["arithmetic-mock", "version-gate-mock", "lifecycle-mock", "policy-binding-mock"], "description": "Distinguishes arithmetic/mock fixtures from cryptographic conformance. A real verifier MUST NOT accept these as proofs."},
     "input": {"type": "object"},
     "expected": {
       "type": "object",
       "additionalProperties": false,
       "required": ["status"],
       "properties": {
-        "status": {"enum": ["VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE", "CONTINUE"], "description": "CONTINUE is permitted only for version-gate-mock and lifecycle-mock fixtures: the gate does not reject and later checks remain pending. It is not a verifier outcome."},
+        "status": {"enum": ["VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE", "CONTINUE"], "description": "CONTINUE is permitted only for gate-style mock fixtures (version-gate, lifecycle, policy-binding): the gate does not reject and later checks remain pending. It is not a verifier outcome."},
         "final_state": {"type": "string"},
-        "reason": {"enum": ["INVALID_ENCODING", "POLICY_MISMATCH", "AGGREGATE_MISMATCH", "UNSUPPORTED_VERSION", "UNSUPPORTED_CRITICAL_FIELD", "DUPLICATE_AUTHORIZATION", "INVALID_TRANSITION"]}
+        "reason": {"enum": ["INVALID_ENCODING", "POLICY_MISMATCH", "AGGREGATE_MISMATCH", "UNSUPPORTED_VERSION", "UNSUPPORTED_CRITICAL_FIELD", "DUPLICATE_AUTHORIZATION", "INVALID_TRANSITION", "UNSUPPORTED_SUITE", "AUDIENCE_MISMATCH"]}
       }
     },
     "notes": {"type": "string"}

@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-included",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "validated",
+      "included"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "included"
+  },
+  "notes": "submitted->validated->included. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-issue-expire",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "expired"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "expired"
+  },
+  "notes": "Unused authorization may expire. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

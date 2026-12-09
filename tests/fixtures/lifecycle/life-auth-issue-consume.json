@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-issue-consume",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "consumed"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "consumed"
+  },
+  "notes": "created->issued->consumed. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

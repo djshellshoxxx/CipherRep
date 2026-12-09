@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-rejected",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "validated",
+      "rejected"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "rejected"
+  },
+  "notes": "validated->rejected. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

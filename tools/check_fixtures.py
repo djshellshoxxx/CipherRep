@@ -58,8 +58,35 @@ def evaluate_gate(inp):
     return "CONTINUE", None
 
 
-EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate}
-KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock"}
+LIFECYCLE = {
+    "authorization": ("created", {"created": {"issued"}, "issued": {"consumed", "expired", "revoked"}}),
+    "contribution": ("submitted", {"submitted": {"validated"}, "validated": {"included", "rejected"},
+                                   "included": {"superseded", "revoked"}}),
+}
+
+
+def evaluate_lifecycle(inp):
+    """P05 lifecycle replay (mock). Provisional edges from spec/lifecycle-contracts.md."""
+    machine, events = inp.get("machine"), inp.get("events")
+    if machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+        return "INVALID", "INVALID_ENCODING", None
+    start, edges = LIFECYCLE[machine]
+    states = set(edges) | {t for ts in edges.values() for t in ts}
+    state = start
+    for e in events:
+        if e not in states:
+            return "INVALID", "INVALID_ENCODING", None
+        if e not in edges.get(state, set()):
+            if machine == "authorization" and state == "consumed" and e == "consumed":
+                return "INVALID", "DUPLICATE_AUTHORIZATION", None
+            return "INVALID", "INVALID_TRANSITION", None
+        state = e
+    return "CONTINUE", None, state
+
+
+EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle}
+KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
+                    "P05-lifecycle": "lifecycle-mock"}
 FLOAT_ZERO = re.compile(r"\d\.0+\b|\d[eE][+-]?\d")
 
 
@@ -116,15 +143,18 @@ def main():
         if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
             errors.append(f"{rel}: kind does not match profile")
             continue
-        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] != "version-gate-mock":
-            errors.append(f"{rel}: CONTINUE only allowed for version-gate-mock")
+        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock"):
+            errors.append(f"{rel}: CONTINUE only allowed for version-gate-mock and lifecycle-mock")
         if FLOAT_ZERO.search(json.dumps(doc["input"])) or FLOAT_ZERO.search(p.read_text(encoding="utf-8")):
             errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
             continue
-        status, reason = EVALUATORS[doc["profile"]](doc["input"])
+        res = EVALUATORS[doc["profile"]](doc["input"])
+        status, reason = res[0], res[1]
+        final = res[2] if len(res) > 2 else None
         exp = doc["expected"]
-        if (status, reason) != (exp["status"], exp.get("reason")):
-            errors.append(f"{rel}: evaluator gave {(status, reason)}, fixture expects {(exp['status'], exp.get('reason'))}")
+        got, want = (status, reason, final), (exp["status"], exp.get("reason"), exp.get("final_state"))
+        if got != want:
+            errors.append(f"{rel}: evaluator gave {got}, fixture expects {want}")
     for e in errors:
         print(e)
     print(f"checked {len(paths)} fixture(s); {len(errors)} finding(s)")

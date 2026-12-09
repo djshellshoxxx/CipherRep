@@ -1,0 +1,15 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-events-not-list",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": "validated"
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "events must be a list of strings. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

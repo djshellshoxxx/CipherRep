@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-revive-rejected",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "validated",
+      "rejected",
+      "included"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "notes": "Rejected is terminal; no silent mutation. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

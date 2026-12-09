@@ -61,6 +61,19 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 (2) — P05 lifecycle fixtures
+
+- **Mission/feature:** P05 (protocol state machine fixtures). **Branch:** `dev/p05-lifecycle-fixtures`. **Base:** `4095985` (main). **Worker/model:** Antigravity agent. Working in 5-minute windows with 10-minute pauses to respect rate limits (user instruction).
+- **Completed:** 17 `P05-lifecycle` fixtures (authorization and contribution machines: valid paths, double consume, skipped/terminal-state transitions, malformed input); schema, Python and Node evaluators extended; Python and Node agree on 43 fixtures.
+- **Spec inconsistency found:** `spec/protocol-state-machines.md` diagram has `Issued -> Rejected` and `Authorized -> Expired`; `spec/lifecycle-contracts.md` has different edges. Fixtures follow lifecycle-contracts (provisional). Needs spec reconciliation (not done).
+- **Decisions (provisional, not ADRs):** terminal states, no-skip rule, repeated state rejected, reason code `INVALID_TRANSITION`. No cryptographic decisions.
+- **Tests:** `python3 tools/check_fixtures.py` → `checked 43 fixture(s); 0 finding(s)`; `node tools/check_fixtures.mjs` → `node: checked 43 fixture(s); 0 finding(s)`; mutations (wrong reason, wrong final_state) fail both. Not run: GitHub CI for this branch (pending), fuzzing.
+- **Security findings:** none open.
+- **Completion:** P05 fixtures ~40% (snapshot, presentation machines missing; spec itself inconsistent). Qualification 0%.
+- **Outstanding:** reconcile state machine spec; snapshot/presentation fixtures; P02 policy mismatch and replay/expiry fixtures; P10 mock flow; D1–D5.
+- **Blockers:** none.
+- **Exact next action:** merge once CI passes and verify `main`; then reconcile `spec/protocol-state-machines.md` with `spec/lifecycle-contracts.md`.
+
 ### 2026-12-09 — P06 version-gate fixtures and second-language evaluator
 
 - **Mission/feature:** P06 (version/capability negotiation fixtures), P08 continuation. **Branch:** `dev/p06-version-gate-fixtures`. **Base:** `7437a27` (main). **Worker/model:** Antigravity agent.

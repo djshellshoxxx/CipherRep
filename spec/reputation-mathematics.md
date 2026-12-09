@@ -8,7 +8,7 @@ Define integer scores, thresholds, minimum sample count, overflow bounds and dom
 
 ## Proposed design
 
-Initial draft: integer ratings 0..100; N>0; N>=M; 100*S>=T*N. Clarify the definition of a complete rating set and avoid floating-point consensus.
+Initial draft: integer ratings 0..100; N>0; N>=M; S>=T*N. Clarify the definition of a complete rating set and avoid floating-point consensus.
 
 ## Conceptual diagram
 
@@ -16,7 +16,7 @@ Initial draft: integer ratings 0..100; N>0; N>=M; 100*S>=T*N. Clarify the defini
 flowchart TD
   R[Eligible bounded ratings] --> S[Sum S]
   R --> N[Count N]
-  S --> P[Check 100*S >= T*N]
+  S --> P[Check S >= T*N]
   N --> P
   N --> M[Check N >= minimum]
   P --> V[Policy result]

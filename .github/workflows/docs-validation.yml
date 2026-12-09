@@ -18,3 +18,5 @@ jobs:
           python-version: "3.12"
       - name: Validate Markdown links, Mermaid blocks and JSON fixtures
         run: python3 tools/validate_docs.py
+      - name: Validate fixtures against schema and R0 mock evaluator (noncryptographic)
+        run: python3 tools/check_fixtures.py

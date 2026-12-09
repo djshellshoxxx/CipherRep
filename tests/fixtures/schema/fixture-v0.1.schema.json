@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/fixture-v0.1.schema.json",
+  "title": "CipherRep conformance fixture v0.1 (draft)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fixture_version", "fixture_id", "profile", "kind", "input", "expected"],
+  "properties": {
+    "fixture_version": {"const": "0.1"},
+    "fixture_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "profile": {"enum": ["R0-arithmetic"]},
+    "kind": {"enum": ["arithmetic-mock"], "description": "Distinguishes arithmetic/mock fixtures from cryptographic conformance. A real verifier MUST NOT accept these as proofs."},
+    "input": {"type": "object"},
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE"]},
+        "reason": {"enum": ["INVALID_ENCODING", "POLICY_MISMATCH", "AGGREGATE_MISMATCH"]}
+      }
+    },
+    "notes": {"type": "string"}
+  }
+}

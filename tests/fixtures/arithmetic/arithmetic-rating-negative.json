@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-rating-negative",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      -1,
+      90
+    ],
+    "threshold": 50,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Negative rating is malformed. Arithmetic-only fixture; not a cryptographic proof"
+}

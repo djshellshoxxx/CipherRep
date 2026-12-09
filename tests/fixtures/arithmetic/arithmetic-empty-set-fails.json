@@ -1,0 +1,16 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-empty-set-fails",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [],
+    "threshold": 0,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "notes": "N=0 always fails. Arithmetic-only fixture; not a cryptographic proof"
+}

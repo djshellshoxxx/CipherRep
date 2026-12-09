@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-threshold-100-all-100",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      100,
+      100,
+      100
+    ],
+    "threshold": 100,
+    "minimum_count": 3
+  },
+  "expected": {
+    "status": "VALID"
+  },
+  "notes": "Threshold 100 requires every rating to be 100. Arithmetic-only fixture; not a cryptographic proof"
+}

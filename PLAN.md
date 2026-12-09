@@ -61,6 +61,19 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-08 (2) — P08 fixture schema and R0 arithmetic fixtures
+
+- **Mission/feature:** P08 (cross-language conformance fixture format). **Branch:** `dev/p08-fixtures`. **Base:** `6acd217` (main, after PR #1). **Worker/model:** Antigravity agent.
+- **Completed:** fixture JSON Schema draft v0.1; 14 R0 arithmetic fixtures (spec examples, boundaries, malformed input); `tools/check_fixtures.py` (schema check + noncryptographic mock evaluator); CI step added.
+- **Specification fix (found by the fixtures):** `spec/reputation-arithmetic-v0.md`, `spec/protocol.md` and `spec/reputation-mathematics.md` stated `100 * S >= T * N`, which contradicts the spec's own worked examples (S=1799, N=20, T=90 must fail). Corrected to `S >= T * N` (T is on the 0..100 rating scale, so this is exactly mean >= T). No cryptographic content affected.
+- **Decisions:** provisional reason-code mapping for arithmetic fixtures (see tests/README.md); the mock `MAX_N` of 2^32-1 is a placeholder, not a suite bound.
+- **Tests:** `python3 tools/check_fixtures.py` → initial run 2 findings exposing the spec bug; after fix `checked 14 fixture(s); 0 finding(s)`. Mutation check: flipping one expected status makes it exit 1. `python3 tools/validate_docs.py` → 0 findings. Not run: GitHub CI for this branch (pending), fuzzing, independent second implementation.
+- **Security findings:** none open.
+- **Completion:** P08 ~50% (arithmetic profile only; malformed-message, version, transition, replay and other suites listed in `spec/conformance-fixtures.md` still absent). Overall qualification 0%.
+- **Outstanding:** remaining fixture suites; second independent evaluator (e.g. JS or Go) to prove cross-language agreement; P10 mock flow; D1–D5.
+- **Blockers:** none.
+- **Exact next action:** merge this PR once CI passes, verify `main`, then add the "unknown version / unknown critical field" fixtures (P06) and a second-language evaluator.
+
 ### 2026-12-08 — P12 documentation and fixture CI
 
 - **Mission/feature:** P12 (CI documentation/fixture validation). **Branch:** `dev/p12-docs-ci`. **Base:** `9932b24` (main). Head: the branch tip (see PR).

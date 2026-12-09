@@ -41,6 +41,28 @@ def evaluate_r0(inp):
     return "INVALID", "POLICY_MISMATCH"
 
 
+def evaluate_gate(inp):
+    """P06 version/critical-field gate (mock). CONTINUE means 'not rejected', never VALID."""
+    local, msg = inp.get("local"), inp.get("message")
+    if not isinstance(local, dict) or not isinstance(msg, dict):
+        return "INVALID", "INVALID_ENCODING"
+    major, minor, crit = msg.get("major"), msg.get("minor"), msg.get("critical")
+    if not (is_int(major) and major >= 0 and is_int(minor) and minor >= 0):
+        return "INVALID", "INVALID_ENCODING"
+    if not isinstance(crit, list) or not all(isinstance(c, str) for c in crit):
+        return "INVALID", "INVALID_ENCODING"
+    if major != local.get("major"):
+        return "UNSUPPORTED", "UNSUPPORTED_VERSION"
+    if any(c not in local.get("known_critical", []) for c in crit):
+        return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
+    return "CONTINUE", None
+
+
+EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate}
+KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock"}
+FLOAT_ZERO = re.compile(r"\d\.0+\b|\d[eE][+-]?\d")
+
+
 def check_schema(doc, schema, where, errors):
     """Minimal validator covering the keywords used by our schema."""
     if "const" in schema and doc != schema["const"]:
@@ -91,7 +113,15 @@ def main():
         if doc["fixture_id"] in seen:
             errors.append(f"{rel}: duplicate fixture_id (also {seen[doc['fixture_id']]})")
         seen[doc["fixture_id"]] = rel
-        status, reason = evaluate_r0(doc["input"])
+        if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
+            errors.append(f"{rel}: kind does not match profile")
+            continue
+        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] != "version-gate-mock":
+            errors.append(f"{rel}: CONTINUE only allowed for version-gate-mock")
+        if FLOAT_ZERO.search(json.dumps(doc["input"])) or FLOAT_ZERO.search(p.read_text(encoding="utf-8")):
+            errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
+            continue
+        status, reason = EVALUATORS[doc["profile"]](doc["input"])
         exp = doc["expected"]
         if (status, reason) != (exp["status"], exp.get("reason")):
             errors.append(f"{rel}: evaluator gave {(status, reason)}, fixture expects {(exp['status'], exp.get('reason'))}")

@@ -20,3 +20,8 @@ jobs:
         run: python3 tools/validate_docs.py
       - name: Validate fixtures against schema and R0 mock evaluator (noncryptographic)
         run: python3 tools/check_fixtures.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Second-language (Node) evaluator must agree with fixtures (noncryptographic)
+        run: node tools/check_fixtures.mjs

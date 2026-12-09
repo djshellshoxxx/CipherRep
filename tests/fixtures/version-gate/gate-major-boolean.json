@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-major-boolean",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [
+        "policy-id",
+        "audience"
+      ]
+    },
+    "message": {
+      "major": true,
+      "minor": 0,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Boolean is not an integer. Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

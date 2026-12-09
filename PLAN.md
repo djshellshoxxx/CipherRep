@@ -61,6 +61,15 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 (3) — Reconcile state machine spec
+
+- **Mission/feature:** P05 spec reconciliation. **Branch:** `dev/p05-reconcile-state-machines`. **Base:** `f2a6638` (main, after PR #4, CI green). **Worker/model:** Antigravity agent.
+- **Completed:** `spec/protocol-state-machines.md` now mirrors `spec/lifecycle-contracts.md` and the P05 fixtures (separate authorization and contribution diagrams); the conflicting combined diagram edges are withdrawn.
+- **Decisions (provisional):** lifecycle-contracts is authoritative for edges; no pre-validation rejection edge. Open question left in the spec. No cryptographic decisions.
+- **Tests:** `python3 tools/validate_docs.py` → see PR; fixtures unchanged (43, both evaluators pass on main). Not run: Mermaid rendering.
+- **Security findings:** none. **Completion:** P05 spec ~60%, fixtures ~40%. **Blockers:** none.
+- **Exact next action:** merge once CI passes; then P02 policy-identifier fixtures from `spec/identifiers-and-policy.md`.
+
 ### 2026-12-09 (2) — P05 lifecycle fixtures
 
 - **Mission/feature:** P05 (protocol state machine fixtures). **Branch:** `dev/p05-lifecycle-fixtures`. **Base:** `4095985` (main). **Worker/model:** Antigravity agent. Working in 5-minute windows with 10-minute pauses to respect rate limits (user instruction).

@@ -61,6 +61,18 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 — P06 version-gate fixtures and second-language evaluator
+
+- **Mission/feature:** P06 (version/capability negotiation fixtures), P08 continuation. **Branch:** `dev/p06-version-gate-fixtures`. **Base:** `7437a27` (main). **Worker/model:** Antigravity agent.
+- **Completed:** 12 `P06-version-gate` fixtures (supported/newer minor, unknown higher/lower major incl. no-downgrade, unknown critical field, precedence of version over critical, malformed members); schema extended; Python evaluator dispatches per profile and rejects `90.0`-style integer notation; new independent Node evaluator `tools/check_fixtures.mjs`; both run in CI.
+- **Decisions (provisional, not ADRs):** exact-major match; version checked before critical fields; new reason code `UNSUPPORTED_CRITICAL_FIELD`; `CONTINUE` is a gate-only status. All need folding into `spec/versioning-and-compatibility.md` / `spec/verifier-outcomes.md` when P06 is specified properly. No cryptographic decisions.
+- **Tests:** `python3 tools/check_fixtures.py` → `checked 26 fixture(s); 0 finding(s)`; `node tools/check_fixtures.mjs` → `node: checked 26 fixture(s); 0 finding(s)`. Mutation checks (wrong reason code, `90.0` notation, kind/profile mismatch) each produce a finding and nonzero exit. Not run: fuzzing, Go/WASM adapters, GitHub CI for this branch (pending).
+- **Security findings:** none open.
+- **Completion:** P06 fixtures ~60% (spec text for P06 still thin); P08 ~65%; two-implementation agreement on mock fixtures only. Qualification 0%.
+- **Outstanding:** write P06 normative text (versioning spec, verifier-outcomes reason code); fixtures for invalid transitions (P05), policy mismatch (P02), replay/expiry; P10 mock flow; D1–D5.
+- **Blockers:** none.
+- **Exact next action:** merge once CI passes and verify `main`; then draft P05 state-transition fixtures from `spec/protocol-state-machines.md` and `spec/lifecycle-contracts.md`.
+
 ### 2026-12-08 (2) — P08 fixture schema and R0 arithmetic fixtures
 
 - **Mission/feature:** P08 (cross-language conformance fixture format). **Branch:** `dev/p08-fixtures`. **Base:** `6acd217` (main, after PR #1). **Worker/model:** Antigravity agent.

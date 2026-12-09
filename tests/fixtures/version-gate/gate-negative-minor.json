@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-negative-minor",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [
+        "policy-id",
+        "audience"
+      ]
+    },
+    "message": {
+      "major": 1,
+      "minor": -1,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Negative minor is malformed. Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-unknown-major-lower-no-downgrade",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [
+        "policy-id",
+        "audience"
+      ]
+    },
+    "message": {
+      "major": 0,
+      "minor": 9,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_VERSION"
+  },
+  "notes": "Lower major is rejected; no downgrade. Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

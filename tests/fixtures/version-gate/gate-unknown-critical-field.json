@@ -1,0 +1,28 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-unknown-critical-field",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [
+        "policy-id",
+        "audience"
+      ]
+    },
+    "message": {
+      "major": 1,
+      "minor": 0,
+      "critical": [
+        "policy-id",
+        "future-ext"
+      ]
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_CRITICAL_FIELD"
+  },
+  "notes": "Unknown critical field rejected (reason code provisional). Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

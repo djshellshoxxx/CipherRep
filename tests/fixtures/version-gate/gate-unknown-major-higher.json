@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-unknown-major-higher",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [
+        "policy-id",
+        "audience"
+      ]
+    },
+    "message": {
+      "major": 2,
+      "minor": 0,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_VERSION"
+  },
+  "notes": "Unknown higher major is rejected. Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-included-revoked",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "validated",
+      "included",
+      "revoked"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "revoked"
+  },
+  "notes": "Revocation is an explicit event. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

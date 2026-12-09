@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-double-consume",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "consumed",
+      "consumed"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "DUPLICATE_AUTHORIZATION"
+  },
+  "notes": "Authorization MUST NOT be consumed twice. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

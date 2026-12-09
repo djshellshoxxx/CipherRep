@@ -31,7 +31,29 @@ function gate({ local, message }) {
   return ["CONTINUE", null];
 }
 
-const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate };
+const LIFECYCLE = {
+  authorization: ["created", { created: ["issued"], issued: ["consumed", "expired", "revoked"] }],
+  contribution: ["submitted", { submitted: ["validated"], validated: ["included", "rejected"], included: ["superseded", "revoked"] }],
+};
+
+function lifecycle({ machine, events }) {
+  if (typeof machine !== "string" || !Object.hasOwn(LIFECYCLE, machine) || !Array.isArray(events) || !events.every((e) => typeof e === "string"))
+    return ["INVALID", "INVALID_ENCODING", null];
+  const [start, edges] = LIFECYCLE[machine];
+  const states = new Set([...Object.keys(edges), ...Object.values(edges).flat()]);
+  let state = start;
+  for (const e of events) {
+    if (!states.has(e)) return ["INVALID", "INVALID_ENCODING", null];
+    if (!(edges[state] ?? []).includes(e)) {
+      if (machine === "authorization" && state === "consumed" && e === "consumed") return ["INVALID", "DUPLICATE_AUTHORIZATION", null];
+      return ["INVALID", "INVALID_TRANSITION", null];
+    }
+    state = e;
+  }
+  return ["CONTINUE", null, state];
+}
+
+const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate, "P05-lifecycle": lifecycle };
 
 function* walk(dir) {
   for (const name of readdirSync(dir).sort()) {
@@ -48,10 +70,11 @@ for (const p of walk(fixtures)) {
   const doc = JSON.parse(readFileSync(p, "utf8"));
   const ev = evaluators[doc.profile];
   if (!ev) { console.log(`${rel}: no evaluator for profile ${doc.profile}`); findings++; continue; }
-  const [status, reason] = ev(doc.input);
-  const exp = [doc.expected.status, doc.expected.reason ?? null];
-  if (status !== exp[0] || reason !== exp[1]) {
-    console.log(`${rel}: node evaluator gave ${[status, reason]}, fixture expects ${exp}`);
+  const [status, reason, final = null] = ev(doc.input);
+  const got = [status, reason, final];
+  const exp = [doc.expected.status, doc.expected.reason ?? null, doc.expected.final_state ?? null];
+  if (got.some((v, i) => v !== exp[i])) {
+    console.log(`${rel}: node evaluator gave ${got}, fixture expects ${exp}`);
     findings++;
   }
 }

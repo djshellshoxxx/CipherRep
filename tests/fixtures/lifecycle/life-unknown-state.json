@@ -1,0 +1,17 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-unknown-state",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "bogus"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Unknown state name is malformed. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

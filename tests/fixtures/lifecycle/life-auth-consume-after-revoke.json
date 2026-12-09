@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-consume-after-revoke",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "revoked",
+      "consumed"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "notes": "Revoked is terminal. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

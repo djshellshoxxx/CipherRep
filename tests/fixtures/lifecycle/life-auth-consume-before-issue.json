@@ -1,0 +1,17 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-consume-before-issue",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "consumed"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "notes": "created cannot jump to consumed. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

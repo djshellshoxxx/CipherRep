@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-auth-issue-revoke",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "revoked"
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "revoked"
+  },
+  "notes": "Issued authorization may be revoked. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

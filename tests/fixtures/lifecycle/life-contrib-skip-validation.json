@@ -1,0 +1,17 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-skip-validation",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "included"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "notes": "Inclusion requires validation first. Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

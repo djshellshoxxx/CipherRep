@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-contrib-repeat-state",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "contribution",
+    "events": [
+      "validated",
+      "validated"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "notes": "Repeated state is not an edge (idempotency policy undecided). Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

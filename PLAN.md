@@ -61,6 +61,15 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 (7) — Spec fold-in of provisional fixture semantics
+
+- **Mission/feature:** P02/P05/P06 spec updates. **Branch:** `dev/spec-fold-provisional-semantics`. **Base:** `b75bfdb` (main, post-merge checks of PR #7 pull_request: success; push run queued at the time). **Worker/model:** Antigravity agent.
+- **Completed:** added clearly marked provisional sections to `spec/verifier-outcomes.md`, `spec/versioning-and-compatibility.md`, `spec/identifiers-and-policy.md` documenting reason codes, mappings, precedence and rules the fixtures rely on, so the fixtures are no longer the only record. These are drafts, not normative, and unreviewed.
+- **Decisions:** none new; documentation of earlier provisional decisions. No cryptographic decisions.
+- **Tests:** `python3 tools/validate_docs.py` → see PR output; fixtures unchanged (74, both evaluators pass). Not run: independent review of the semantics.
+- **Security findings:** none. **Completion:** P02/P05/P06 specification text ~40%. Qualification 0%. **Blockers:** none.
+- **Exact next action:** merge once the `pull_request` check passes; then P10 mock end-to-end flow (clearly labelled noncryptographic) composing the gate, policy, freshness, lifecycle and arithmetic mocks in one ordered pipeline with its own fixtures.
+
 ### 2026-12-09 (6) — P02 freshness and replay fixtures; CI results
 
 - **Mission/feature:** P02 freshness/replay. **Branch:** `dev/p02-freshness-fixtures`. **Base:** `9820eb5` (main, after PR #6). **Worker/model:** Antigravity agent. Working in 5-minute windows with 10-minute pauses (user instruction).

@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-threshold-zero-all-zero",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      0,
+      0
+    ],
+    "threshold": 0,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "VALID"
+  },
+  "notes": "Threshold 0 accepts S=0 when count satisfied. Arithmetic-only fixture; not a cryptographic proof"
+}

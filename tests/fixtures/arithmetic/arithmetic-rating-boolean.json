@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-rating-boolean",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      true,
+      90
+    ],
+    "threshold": 50,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "Booleans are not integers. Arithmetic-only fixture; not a cryptographic proof"
+}

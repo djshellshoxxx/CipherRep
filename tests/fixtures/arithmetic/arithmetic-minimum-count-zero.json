@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-minimum-count-zero",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      90
+    ],
+    "threshold": 50,
+    "minimum_count": 0
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "M must be >= 1. Arithmetic-only fixture; not a cryptographic proof"
+}

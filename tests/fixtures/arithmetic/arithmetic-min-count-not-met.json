@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-min-count-not-met",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      100
+    ],
+    "threshold": 90,
+    "minimum_count": 20
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "notes": "N=1,M=20 fails even for r=100. Arithmetic-only fixture; not a cryptographic proof"
+}

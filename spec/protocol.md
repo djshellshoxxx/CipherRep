@@ -36,7 +36,7 @@ A bare proof that a private number is at least a threshold is **insufficient**: 
 Ratings are integers in [0, 100]. Each eligible rating contributes one point count and its value to the sum. For a fixed domain, epoch and eligibility policy, let S be the sum and N be the count. A policy claim for threshold T (integer [0, 100]) and minimum count M is:
 
 ```text
-N >= M AND N > 0 AND 100 * S >= T * N
+N >= M AND N > 0 AND S >= T * N
 ```
 
 No floating-point operations are used in consensus/proof arithmetic. Circuit and verifier MUST enforce bounded N and S, integer overflow protection, credential eligibility, uniqueness, and the same canonical ordering/selection rule. Weighting, decay, multi-domain composition and negative events are future extensions requiring distinct policy IDs.

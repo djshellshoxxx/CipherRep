@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""P08 fixture checker and R0 arithmetic mock reference evaluator (stdlib only).
+
+NONCRYPTOGRAPHIC. This evaluates the integer arithmetic of spec/reputation-arithmetic-v0.md
+only. It proves nothing about encrypted aggregation, completeness or proofs, and its output
+MUST NOT be used as a verifier result in any real deployment.
+
+Checks, failing closed:
+  * every tests/fixtures/**/*.json conforms to the (subset of JSON Schema) fixture schema
+  * fixture_id matches the file name and is unique
+  * the mock evaluator reproduces each fixture's expected status/reason
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "fixtures"
+SCHEMA = FIXTURES / "schema" / "fixture-v0.1.schema.json"
+MAX_N = 2**32 - 1  # provisional bound for the mock only; real bound is pinned by a later suite
+
+
+def is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def evaluate_r0(inp):
+    """Return (status, reason). Out-of-domain input is INVALID_ENCODING, never accepted."""
+    ratings = inp.get("ratings")
+    t, m = inp.get("threshold"), inp.get("minimum_count")
+    if not isinstance(ratings, list) or not is_int(t) or not is_int(m):
+        return "INVALID", "INVALID_ENCODING"
+    if not all(is_int(r) and 0 <= r <= 100 for r in ratings):
+        return "INVALID", "INVALID_ENCODING"
+    if not (0 <= t <= 100) or m < 1 or len(ratings) > MAX_N:
+        return "INVALID", "INVALID_ENCODING"
+    n, s = len(ratings), sum(ratings)
+    if n >= m and n > 0 and s >= t * n and 0 <= s <= 100 * n:
+        return "VALID", None
+    return "INVALID", "POLICY_MISMATCH"
+
+
+def check_schema(doc, schema, where, errors):
+    """Minimal validator covering the keywords used by our schema."""
+    if "const" in schema and doc != schema["const"]:
+        errors.append(f"{where}: expected {schema['const']!r}")
+    if "enum" in schema and doc not in schema["enum"]:
+        errors.append(f"{where}: {doc!r} not in {schema['enum']}")
+    t = schema.get("type")
+    if t == "object":
+        if not isinstance(doc, dict):
+            errors.append(f"{where}: expected object")
+            return
+        props = schema.get("properties", {})
+        for k in schema.get("required", []):
+            if k not in doc:
+                errors.append(f"{where}: missing required {k}")
+        if schema.get("additionalProperties") is False:
+            for k in doc:
+                if k not in props:
+                    errors.append(f"{where}: unknown member {k}")
+        for k, sub in props.items():
+            if k in doc:
+                check_schema(doc[k], sub, f"{where}.{k}", errors)
+    elif t == "string":
+        if not isinstance(doc, str):
+            errors.append(f"{where}: expected string")
+        elif "pattern" in schema and not re.search(schema["pattern"], doc):
+            errors.append(f"{where}: does not match {schema['pattern']}")
+
+
+def main():
+    errors = []
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    seen = {}
+    paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
+    for p in paths:
+        rel = p.relative_to(ROOT)
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as e:
+            errors.append(f"{rel}: invalid JSON: {e}")
+            continue
+        before = len(errors)
+        check_schema(doc, schema, str(rel), errors)
+        if len(errors) != before:
+            continue
+        if doc["fixture_id"] != p.stem:
+            errors.append(f"{rel}: fixture_id does not match file name")
+        if doc["fixture_id"] in seen:
+            errors.append(f"{rel}: duplicate fixture_id (also {seen[doc['fixture_id']]})")
+        seen[doc["fixture_id"]] = rel
+        status, reason = evaluate_r0(doc["input"])
+        exp = doc["expected"]
+        if (status, reason) != (exp["status"], exp.get("reason")):
+            errors.append(f"{rel}: evaluator gave {(status, reason)}, fixture expects {(exp['status'], exp.get('reason'))}")
+    for e in errors:
+        print(e)
+    print(f"checked {len(paths)} fixture(s); {len(errors)} finding(s)")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

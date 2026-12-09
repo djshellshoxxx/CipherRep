@@ -1,0 +1,20 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "arithmetic-threshold-100-one-short",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      100,
+      100,
+      99
+    ],
+    "threshold": 100,
+    "minimum_count": 3
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "notes": "Threshold 100 with one rating 99. Arithmetic-only fixture; not a cryptographic proof"
+}

@@ -37,4 +37,4 @@ flowchart TD
 - Positive and negative cross-language conformance fixtures.
 - Documented threat-model implications and versioning.
 
-See [protocol draft](../spec/protocol.md) and [threat model](../spec/threat-model.md) where applicable.
+See [protocol draft](spec/protocol.md) and [threat model](spec/threat-model.md) where applicable.

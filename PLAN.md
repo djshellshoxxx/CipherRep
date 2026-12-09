@@ -56,3 +56,21 @@ Every work item needs an owner, testable acceptance criteria, documentation link
 ## Immediate first sprint
 
 Complete P01–P08, draft fixture schemas, and write mock verifier rejection tests. In parallel compare D1 designs; do not block language-neutral API work on D1.
+
+## Checkpoint and handoff log
+
+Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
+
+### 2026-12-08 — P12 documentation and fixture CI
+
+- **Mission/feature:** P12 (CI documentation/fixture validation). **Branch:** `dev/p12-docs-ci`. **Base:** `9932b24` (main). Head: the branch tip (see PR).
+- **Worker/model:** Antigravity agent (single session).
+- **Completed:** `tools/validate_docs.py` (stdlib-only: relative links and anchors, balanced code fences, Mermaid diagram-type sanity, JSON parse) and `.github/workflows/docs-validation.yml`. Fixed two broken links in `ARCHITECTURE.md` (root-relative `spec/` paths) found by the validator.
+- **Decisions:** none architectural or cryptographic. No crypto code, keys or vectors exist or were added.
+- **Research sources / external code provenance:** none; all code original.
+- **Tests run:** `python3 tools/validate_docs.py` → first run 2 findings (the broken links); after fix `checked 98 markdown and 0 json files; 0 finding(s)`, exit 0. Not run: Mermaid rendering (syntax is only checked heuristically), external link checking, CI on GitHub (pending first run).
+- **Fuzzing / security findings:** none executed; none open.
+- **Completion:** P12 ~70% (no JSON schemas or fixtures exist yet to validate; Mermaid is heuristic). Implementation overall: M0 planning baseline only; qualification 0% (no implementation to qualify).
+- **Outstanding:** P08 fixture JSON Schema and first negative fixtures; P10 mock reference flow; Mermaid rendering check; decision gates D1–D5 unresolved.
+- **Blockers:** none.
+- **Exact next action:** confirm the `docs-validation` workflow passes on the PR, merge, verify `main`, then start P08 (fixture JSON Schema under `tests/` per `spec/conformance-fixtures.md`) and extend the validator to check fixtures against it.

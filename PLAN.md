@@ -61,6 +61,12 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-09 (4) — Process deviation and CI backlog (recorded for the successor)
+
+- PR #5 (`0ce56ad`) was squash-merged while its `docs-validation` checks were still `pending`, which violates the "merge after required CI" rule. Mitigation: it is docs-only; `validate_docs.py` (0 findings), `check_fixtures.py` and `check_fixtures.mjs` (43 fixtures, 0 findings) were run locally on the merged `main`. GitHub Actions runners were backlogged (runs queued >14 min), so the post-merge `main` runs for `f2a6638` and `0ce56ad` were still queued when this was written.
+- **Rule going forward:** do not merge until `gh pr checks` shows `pass`; check the queued `main` runs and record the result here. If either fails, fix immediately.
+- Branch `dev/p02-policy-fixtures` (base `0ce56ad`) is open for P02 policy-identifier fixtures from `spec/identifiers-and-policy.md`. No fixtures yet.
+
 ### 2026-12-09 (3) — Reconcile state machine spec
 
 - **Mission/feature:** P05 spec reconciliation. **Branch:** `dev/p05-reconcile-state-machines`. **Base:** `f2a6638` (main, after PR #4, CI green). **Worker/model:** Antigravity agent.

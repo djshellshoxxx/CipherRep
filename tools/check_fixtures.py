@@ -107,10 +107,33 @@ def evaluate_policy(inp):
     return "CONTINUE", None
 
 
-EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy}
+def evaluate_freshness(inp):
+    """P02 freshness/replay (mock). Integer seconds; validity window is [issued_at, expires_at)."""
+    now, ver, pres = inp.get("now"), inp.get("verifier"), inp.get("presentation")
+    if not isinstance(ver, dict) or not isinstance(pres, dict):
+        return "INVALID", "INVALID_ENCODING"
+    iat, exp, snap, cid = (pres.get(k) for k in ("issued_at", "expires_at", "snapshot_time", "challenge_id"))
+    maxage, seen = ver.get("max_snapshot_age"), ver.get("seen_challenges")
+    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp < iat:
+        return "INVALID", "INVALID_ENCODING"
+    if not (isinstance(cid, str) and cid != "") or not isinstance(seen, list) or not all(isinstance(c, str) for c in seen):
+        return "INVALID", "INVALID_ENCODING"
+    if now < iat or snap > now:
+        return "INVALID", "NOT_YET_VALID"
+    if now >= exp:
+        return "STALE", "EXPIRED_PRESENTATION"
+    if now - snap > maxage:
+        return "STALE", "STALE_SNAPSHOT"
+    if cid in seen:
+        return "INVALID", "REPLAYED_CHALLENGE"
+    return "CONTINUE", None
+
+
+EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy, "P02-freshness": evaluate_freshness}
 KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
                     "P05-lifecycle": "lifecycle-mock",
-                    "P02-policy-binding": "policy-binding-mock"}
+                    "P02-policy-binding": "policy-binding-mock",
+                    "P02-freshness": "freshness-mock"}
 
 
 def has_integral_float(x):
@@ -177,8 +200,8 @@ def main():
         if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
             errors.append(f"{rel}: kind does not match profile")
             continue
-        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock"):
-            errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle and policy-binding mocks")
+        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock", "freshness-mock"):
+            errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle, policy-binding and freshness mocks")
         if has_integral_float(doc["input"]):
             errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
             continue

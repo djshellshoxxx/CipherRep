@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "fresh-snapshot-age-boundary-ok",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 1500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": [
+        "c-old"
+      ]
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 1400,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "notes": "age == max_snapshot_age is accepted. Freshness-only fixture (integer seconds, stand-in time encoding); CONTINUE is not a verifier outcome and authorizes nothing"
+}

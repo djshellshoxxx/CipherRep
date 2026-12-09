@@ -1,0 +1,26 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "fresh-expired-checked-before-stale",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 2500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": [
+        "c-old"
+      ]
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 1,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "STALE",
+    "reason": "EXPIRED_PRESENTATION"
+  },
+  "notes": "Presentation expiry is checked before snapshot age. Freshness-only fixture (integer seconds, stand-in time encoding); CONTINUE is not a verifier outcome and authorizes nothing"
+}

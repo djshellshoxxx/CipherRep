@@ -24,3 +24,9 @@ Golden canonical-byte vectors, positive and negative verification fixtures, malf
 - `fixtures/policy/*.json` (profile `P02-policy-binding`, kind `policy-binding-mock`) check that a presentation's `policy_id`, `domain_id`, `suite_id` and `audience_id` match the **verifier-selected** values from [identifiers and policy](../spec/identifiers-and-policy.md). Identifiers are opaque: compared exactly, with no case, whitespace or Unicode normalization. A user-supplied policy id is never trusted by itself.
 - Provisional check order: encoding, suite allow-list, domain, policy, audience. New reason codes `UNSUPPORTED_SUITE` and `AUDIENCE_MISMATCH` already exist in `spec/verifier-outcomes.md`. Identifier byte lengths and wire form remain undecided (D4); fixtures use ASCII/Unicode strings only as stand-ins.
 - The integer-notation lint now inspects parsed values (flags `90.0`, `9e1`), replacing an earlier regex that falsely matched `\u00e9`.
+
+### P02 freshness and replay fixtures
+
+- `fixtures/freshness/*.json` (profile `P02-freshness`, kind `freshness-mock`) cover presentation validity `[issued_at, expires_at)`, snapshot age (`now - snapshot_time <= max_snapshot_age` is accepted), future-dated material, and replayed challenges. Times are integer seconds as a stand-in; the real time encoding is undecided (D4).
+- Provisional check order: encoding, not-yet-valid, presentation expiry, snapshot staleness, replay. Expired presentation and stale snapshot map to the `STALE` outcome (`EXPIRED_PRESENTATION`, `STALE_SNAPSHOT`); future-dated material and replay map to `INVALID` with new provisional reason codes `NOT_YET_VALID` and `REPLAYED_CHALLENGE`. Clock-skew tolerance is not modelled and must be decided.
+- Caveat: both evaluators were written by the same author from the same reading of the spec, so agreement shows consistency, not correctness. Independent review of the provisional semantics is still needed.

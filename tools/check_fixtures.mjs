@@ -67,7 +67,21 @@ function policy({ verifier: ver, presentation: pres }) {
   return ["CONTINUE", null];
 }
 
-const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate, "P05-lifecycle": lifecycle, "P02-policy-binding": policy };
+function freshness({ now, verifier: ver, presentation: pres }) {
+  const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+  if (!obj(ver) || !obj(pres)) return ["INVALID", "INVALID_ENCODING"];
+  const { issued_at: iat, expires_at: exp, snapshot_time: snap, challenge_id: cid } = pres;
+  const { max_snapshot_age: maxage, seen_challenges: seen } = ver;
+  if (![now, iat, exp, snap, maxage].every((x) => isInt(x) && x >= 0) || exp < iat) return ["INVALID", "INVALID_ENCODING"];
+  if (typeof cid !== "string" || cid === "" || !Array.isArray(seen) || !seen.every((c) => typeof c === "string")) return ["INVALID", "INVALID_ENCODING"];
+  if (now < iat || snap > now) return ["INVALID", "NOT_YET_VALID"];
+  if (now >= exp) return ["STALE", "EXPIRED_PRESENTATION"];
+  if (now - snap > maxage) return ["STALE", "STALE_SNAPSHOT"];
+  if (seen.includes(cid)) return ["INVALID", "REPLAYED_CHALLENGE"];
+  return ["CONTINUE", null];
+}
+
+const evaluators = { "R0-arithmetic": r0, "P06-version-gate": gate, "P05-lifecycle": lifecycle, "P02-policy-binding": policy, "P02-freshness": freshness };
 
 function* walk(dir) {
   for (const name of readdirSync(dir).sort()) {

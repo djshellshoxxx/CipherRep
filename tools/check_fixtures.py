@@ -57,7 +57,16 @@ def _no_constant(name):
     raise ValueError(f"non-JSON constant {name}")
 
 
-def load_strict(text):
+def load_strict(data):
+    """Invalid UTF-8 is INVALID JSON (PROVISIONAL, see tests/README.md)."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("invalid UTF-8") from None
+    return _load_strict_text(text)
+
+
+def _load_strict_text(text):
     """Parse fixture JSON, failing closed on the strictness rules above."""
     return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
                       parse_float=_fraction_or_exponent, parse_constant=_no_constant)
@@ -217,7 +226,7 @@ def parse_only(files):
     bad = 0
     for f in files:
         try:
-            load_strict(Path(f).read_text(encoding="utf-8"))
+            load_strict(Path(f).read_bytes())
         except (ValueError, OSError) as e:
             print(f"{f}: invalid JSON: {e}")
             bad += 1
@@ -228,13 +237,13 @@ def main(argv):
     if "--parse-only" in argv:
         return parse_only([a for a in argv if a != "--parse-only"])
     errors = []
-    schema = load_strict(SCHEMA.read_text(encoding="utf-8"))
+    schema = load_strict(SCHEMA.read_bytes())
     seen = {}
     paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
     for p in paths:
         rel = p.relative_to(ROOT)
         try:
-            doc = load_strict(p.read_text(encoding="utf-8"))
+            doc = load_strict(p.read_bytes())
         except ValueError as e:
             errors.append(f"{rel}: invalid JSON: {e}")
             continue

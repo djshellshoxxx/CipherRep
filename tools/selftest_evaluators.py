@@ -72,6 +72,32 @@ def check_negative():
                 fail(f"{tool} did not reject {name} with '{EXPECT[name]}': rc={r.returncode} out={r.stdout!r} err={r.stderr[-300:]!r}")
 
 
+# Generated at runtime, not committed: tools/validate_docs.py requires every *.json to be UTF-8,
+# so a committed invalid-UTF-8 file would fail the docs check. Bytes are a noncryptographic fixture.
+GENERATED_NEGATIVE = {
+    "invalid-utf8 (generated)": (b'{"fixture_version": "0.1", "a": "\xff"}\n', "invalid UTF-8"),
+}
+
+
+def check_generated_negative():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, (data, expect) in GENERATED_NEGATIVE.items():
+            path = str(Path(tmp) / "invalid-utf8.json")
+            Path(path).write_bytes(data)
+            for tool in TOOLS:
+                if tool == "node" and NODE is None:
+                    fail("node not found on PATH; cannot run node evaluator")
+                    return
+                r = run(tool, ["--parse-only", path])
+                lines = [ln for ln in r.stdout.splitlines() if ln.startswith(path + ":")]
+                ok = r.returncode != 0 and any("invalid JSON" in ln and expect in ln for ln in lines)
+                if ok:
+                    print(f"PASS: {tool} rejects {label} ({expect})")
+                else:
+                    fail(f"{tool} did not reject {label} with '{expect}': rc={r.returncode} out={r.stdout!r}")
+
+
 def check_boundary_accept():
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "boundary-accept.json"
@@ -113,6 +139,7 @@ def check_full_run():
 
 def main():
     check_negative()
+    check_generated_negative()
     check_boundary_accept()
     check_full_run()
     print(f"selftest_evaluators: {len(failures)} failure(s)")

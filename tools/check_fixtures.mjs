@@ -14,6 +14,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = join(root, "tests", "fixtures");
 const isInt = (x) => typeof x === "number" && Number.isInteger(x);
 const SAFE_MAX = 2 ** 53 - 1;
+// Invalid UTF-8 is INVALID JSON (PROVISIONAL). fatal decoding; BOM kept as a character so it is rejected by the parser.
+function readUtf8(path) {
+  const bytes = readFileSync(path);
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw new SyntaxError("invalid UTF-8"); }
+}
 const WS = /[ \t\n\r]*/y;
 const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
 const NUM = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
@@ -170,7 +176,7 @@ if (args.includes("--parse-only")) {
   if (!files.length) { console.log("usage: check_fixtures.mjs --parse-only FILE..."); process.exit(2); }
   let bad = 0;
   for (const f of files) {
-    try { parseStrict(readFileSync(f, "utf8")); } catch (e) { console.log(`${f}: invalid JSON: ${e.message}`); bad++; }
+    try { parseStrict(readUtf8(f)); } catch (e) { console.log(`${f}: invalid JSON: ${e.message}`); bad++; }
   }
   process.exit(bad ? 1 : 0);
 }
@@ -180,7 +186,7 @@ for (const p of walk(fixtures)) {
   count++;
   const rel = p.slice(root.length + 1);
   let doc;
-  try { doc = parseStrict(readFileSync(p, "utf8")); } catch (e) { console.log(`${rel}: invalid JSON: ${e.message}`); findings++; continue; }
+  try { doc = parseStrict(readUtf8(p)); } catch (e) { console.log(`${rel}: invalid JSON: ${e.message}`); findings++; continue; }
   const ev = evaluators[doc.profile];
   if (!ev) { console.log(`${rel}: no evaluator for profile ${doc.profile}`); findings++; continue; }
   const [status, reason, final = null] = ev(doc.input);

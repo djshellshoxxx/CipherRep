@@ -15,8 +15,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "major",
-        "known_critical"
+        "major"
       ],
       "properties": {
         "major": {
@@ -24,6 +23,7 @@
           "minimum": 0
         },
         "known_critical": {
+          "description": "Optional (default []): consulted only when a higher minor must be judged compatible (versioning-and-compatibility.md:41). A same-major exact match needs no critical-field list; gate-major-zero-supported has none.",
           "type": "array",
           "items": {
             "type": "string"

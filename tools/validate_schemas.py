@@ -9,7 +9,8 @@ Checks:
   3. registry <-> spec cross-checks (verifier-outcomes.md status set, suggested and
      provisional reason codes, explicit outcome mappings);
   4. every status/reason in tests/fixtures expected results exists in the registry,
-     with a matching outcome mapping, and fixtures_using is current;
+     with a matching outcome mapping, and fixtures_using is current (regenerate with
+     --write-registry-counts; a stale count without that flag is a finding);
   5. TABLE-DRIVEN SIMULATOR: every P05-lifecycle fixture is replayed against
      state-machines.v0.json and compared with its expectation. This script does not
      read tools/check_fixtures.* and shares no code with it;
@@ -128,7 +129,10 @@ def simulate(machines, lifecycle_input):
     """Replay one lifecycle input. Returns ("CONTINUE", final_state) or ("INVALID", reason)."""
     if not isinstance(lifecycle_input, dict):
         return ("INVALID", "INVALID_ENCODING")
-    machine = machines.get(lifecycle_input.get("machine"))
+    machine_id = lifecycle_input.get("machine")
+    if not isinstance(machine_id, str):  # list/dict ids are unhashable: encoding error, not a lookup
+        return ("INVALID", "INVALID_ENCODING")
+    machine = machines.get(machine_id)
     if machine is None or machine["status"] != "provisional" or machine["edges"] is None:
         return ("INVALID", "INVALID_ENCODING")  # unknown or undecided machine
     events = lifecycle_input.get("events")
@@ -401,6 +405,9 @@ def main(argv=None):
     ap.add_argument("--root", default=str(ROOT), help="repository root (default: this repo)")
     ap.add_argument("--strict", action="store_true", help="fail on uncovered fixture profiles")
     ap.add_argument("--selftest", action="store_true", help="run mutation regression cases on scratch copies")
+    ap.add_argument("--write-registry-counts", action="store_true",
+                    help="regenerate outcomes.v0.json fixtures_using from tests/fixtures (sorted ids, 2-space JSON); "
+                         "without it, a stale count is a finding")
     args = ap.parse_args(argv)
     if args.selftest:
         return run_selftest()
@@ -506,6 +513,9 @@ def main(argv=None):
         if not isinstance(fx, dict):
             continue
         where = str(p.relative_to(root))
+        if not isinstance(fx.get("profile"), str):  # unhashable/non-string profile: finding, not a Counter key
+            rep.add("fixture", where, f"profile {fx.get('profile')!r} is not a string")
+            continue
         fixture_docs.append((where, fx))
         exp = fx.get("expected", {})
         fid = fx.get("fixture_id", "?")
@@ -544,10 +554,20 @@ def main(argv=None):
         if fx.get("profile") == "P05-lifecycle":
             lifecycle.append((where, fid, fx.get("input"), exp))
 
+    regenerated = []
     for code, r in reasons.items():
         if sorted(used_by.get(code, [])) != sorted(r["fixtures_using"]):
+            if args.write_registry_counts:
+                # deterministic regeneration: sorted fixture ids from the fixture set, nothing hand-edited
+                r["fixtures_using"] = sorted(used_by.get(code, []))
+                regenerated.append(code)
+                continue
             rep.add("computed", f"outcomes.v0.json:{code}",
                     f"fixtures_using stale: registry {len(r['fixtures_using'])} vs computed {len(used_by.get(code, []))}")
+    if args.write_registry_counts and regenerated:
+        out_path = sdir / "registry/outcomes.v0.json"
+        out_path.write_text(json.dumps(outcomes_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"registry fixtures_using regenerated in {out_path.relative_to(root)}: {', '.join(regenerated)}")
 
     # fixture schema enums must be subsets of the registry (drift guard)
     fx_schema = load_json(fixture_dir / "schema/fixture-v0.1.schema.json", rep)
@@ -719,6 +739,29 @@ def _mut_lifecycle_extra_machine(doc):
     doc["properties"]["machine"]["enum"].append("snapshot")  # undecided machine must stay rejected
 
 
+def _mut_lifecycle_machine(value):
+    """Type-confused machine id (list/dict are unhashable): must be a finding or INVALID_ENCODING, never a traceback."""
+    def fn(doc):
+        doc["input"]["machine"] = value
+    return fn
+
+
+def _mut_fixture_field(key, value):
+    """Type-confused top-level fixture field (non-hashable profile): must be a finding, never a traceback."""
+    def fn(doc):
+        doc[key] = value
+    return fn
+
+
+def _mut_registry_count(code):
+    """Break one fixtures_using count: the validator must keep reporting drift (non-cryptographic test mutation)."""
+    def fn(doc):
+        for r in doc["reasons"]:
+            if r["code"] == code and r["fixtures_using"]:
+                r["fixtures_using"] = r["fixtures_using"][:-1]
+    return fn
+
+
 def _mut_record_type_invented(doc):
     doc["properties"]["version"]["type"] = "integer"  # version representation is B1: no type allowed
 
@@ -768,6 +811,15 @@ SELFTEST_CASES = [
     # regression (B2-R1): expires_at > issued_at is enforced by the validator, not a KNOWN_SCHEMA_GAPS entry
     ("fresh-invalid-order-accepted", lambda b: _mutate_json(b, "tests/fixtures/freshness/fresh-expires-before-issued.json", _mut_fresh_expiry_after_issue), True),
     ("fresh-wellformed-order-broken", lambda b: _mutate_json(b, "tests/fixtures/freshness/fresh-within-bounds.json", _mut_fresh_expiry_before_issue), True),
+    # regression (B3): type-confused lifecycle machine ids must not crash the simulator (list and dict are unhashable)
+    ("lifecycle-machine-list-wellformed", lambda b: _mutate_json(b, "tests/fixtures/lifecycle/life-auth-issue-consume.json", _mut_lifecycle_machine(["authorization"])), True),
+    ("lifecycle-machine-dict-wellformed", lambda b: _mutate_json(b, "tests/fixtures/lifecycle/life-auth-issue-consume.json", _mut_lifecycle_machine({"id": "authorization"})), True),
+    ("lifecycle-machine-list-invalid", lambda b: _mutate_json(b, "tests/fixtures/lifecycle/life-machine-not-string.json", _mut_lifecycle_machine([["authorization"]])), False),
+    # regression (B3): unhashable profile value on a fixture must be a finding, not a Counter/dict-key traceback
+    ("fixture-profile-list", lambda b: _mutate_json(b, "tests/fixtures/freshness/fresh-within-bounds.json", _mut_fixture_field("profile", ["P02-freshness"])), True),
+    ("fixture-profile-dict", lambda b: _mutate_json(b, "tests/fixtures/lifecycle/life-machine-not-string.json", _mut_fixture_field("profile", {"id": "P05-lifecycle"})), True),
+    # regression (B3): a broken fixtures_using count is reported as drift
+    ("registry-count-drift", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_registry_count("INVALID_ENCODING")), True),
 ]
 
 

@@ -83,7 +83,10 @@
         "arithmetic-rating-boolean",
         "arithmetic-rating-negative",
         "arithmetic-rating-not-integer",
+        "arithmetic-rating-null",
         "arithmetic-rating-out-of-range-high",
+        "arithmetic-rating-string-element",
+        "arithmetic-ratings-not-list",
         "arithmetic-threshold-out-of-range",
         "fresh-empty-challenge",
         "fresh-expires-before-issued",
@@ -92,16 +95,24 @@
         "fresh-time-not-integer",
         "gate-critical-non-string-entry",
         "gate-critical-not-list",
+        "gate-known-critical-non-string-entry",
+        "gate-known-critical-null",
+        "gate-known-critical-string",
+        "gate-major-array",
         "gate-major-boolean",
+        "gate-major-null",
         "gate-major-string",
+        "gate-minor-not-integer",
         "gate-missing-minor",
         "gate-negative-minor",
         "life-events-not-list",
+        "life-machine-not-string",
         "life-unknown-machine",
         "life-unknown-state",
         "policy-empty-id",
         "policy-id-not-string",
-        "policy-missing-audience"
+        "policy-missing-audience",
+        "policy-suite-missing"
       ],
       "notes": "PROVISIONAL mapping only. Overloaded: also used by fixtures for unknown lifecycle event token, unknown machine, out-of-domain ratings/thresholds, missing audience, non-integer version, negative time. Sub-codes undecided."
     },
@@ -138,6 +149,7 @@
         "B8"
       ],
       "fixtures_using": [
+        "policy-suite-case-differs",
         "policy-suite-checked-before-domain",
         "policy-suite-not-allowed",
         "policy-verifier-empty-allowlist"
@@ -157,6 +169,7 @@
         "B2"
       ],
       "fixtures_using": [
+        "gate-critical-unknown-empty-known",
         "gate-unknown-critical-field"
       ],
       "notes": "Absent from spec/error-codes.md. No critical/extension member exists in any record (B2)."
@@ -213,7 +226,9 @@
         "arithmetic-min-count-not-met",
         "arithmetic-spec-fail-1799-of-20",
         "arithmetic-threshold-100-one-short",
+        "policy-domain-case-differs",
         "policy-domain-checked-before-audience",
+        "policy-domain-leading-space",
         "policy-domain-mismatch",
         "policy-id-case-differs",
         "policy-id-mismatch",
@@ -235,6 +250,7 @@
       "proposed_status": null,
       "decision_pending": [],
       "fixtures_using": [
+        "policy-audience-case-differs",
         "policy-audience-mismatch"
       ],
       "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
@@ -273,6 +289,9 @@
         "life-auth-consume-after-expiry",
         "life-auth-consume-after-revoke",
         "life-auth-consume-before-issue",
+        "life-auth-consume-then-expire",
+        "life-auth-expire-then-revoke",
+        "life-auth-revoke-then-issue",
         "life-contrib-repeat-state",
         "life-contrib-revive-rejected",
         "life-contrib-skip-validation"
@@ -307,6 +326,7 @@
       "proposed_status": null,
       "decision_pending": [],
       "fixtures_using": [
+        "fresh-max-age-zero-one-old",
         "fresh-snapshot-too-old",
         "fresh-stale-checked-before-replay"
       ],
@@ -326,6 +346,7 @@
       ],
       "fixtures_using": [
         "fresh-not-yet-valid",
+        "fresh-snapshot-future-precedes-expiry",
         "fresh-snapshot-in-future"
       ],
       "notes": "PROVISIONAL. Clock skew undecided (verifier-outcomes.md:26); status could be argued as INDETERMINATE or STALE."
@@ -341,6 +362,7 @@
       "proposed_status": null,
       "decision_pending": [],
       "fixtures_using": [
+        "fresh-replay-second-entry",
         "fresh-replayed-challenge"
       ],
       "notes": "PROVISIONAL mapping (verifier-outcomes.md:22)."

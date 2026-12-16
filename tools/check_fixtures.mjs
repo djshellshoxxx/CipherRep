@@ -7,7 +7,7 @@
 // duplicate keys and integers beyond 2^53-1 are rejected before any precision is lost.
 // Run with --parse-only FILE... to apply only the parse gate (used by tools/selftest_evaluators.py).
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -180,6 +180,63 @@ if (args.includes("--parse-only")) {
   }
   process.exit(bad ? 1 : 0);
 }
+
+// --list [--fixtures DIR]: one TSV line per fixture on stdout:
+//   <fixture_id>\t<status>\t<reason or ->\t<final_state or ->
+// sorted by code-point order of the path relative to DIR (default tests/fixtures).
+// Failures (parse error, unknown profile, evaluator error, computed outcome not equal to expected)
+// print <id>\tERROR\t<message>\t- and make the exit code 1. id is fixture_id, or the relative path if
+// the fixture has no usable fixture_id. Summary goes to stderr only.
+function cmpCodePoint(a, b) {
+  const x = Array.from(a), y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
+}
+function listMode(argv) {
+  const fx = argv.indexOf("--fixtures");
+  if (fx !== -1 && (argv[fx + 1] === undefined || argv[fx + 1].startsWith("--"))) {
+    process.stderr.write("usage: check_fixtures.mjs --list [--fixtures DIR]\n");
+    return 2;
+  }
+  const dir = fx !== -1 ? resolve(argv[fx + 1]) : fixtures;
+  let entries;
+  try {
+    entries = [...walk(dir)].map((p) => ({ p, rel: relative(dir, p).split(sep).join("/") }));
+  } catch (e) {
+    process.stderr.write(`cannot read fixtures dir: ${String(e.message).replace(/[\t\r\n]+/g, " ")}\n`);
+    return 1;
+  }
+  entries.sort((a, b) => cmpCodePoint(a.rel, b.rel));
+  const clean = (s) => String(s).replace(/[\t\r\n]+/g, " ");
+  const fmt = ([s, r, f]) => [s, r ?? "-", f ?? "-"].join("/");
+  const out = [];
+  let bad = 0;
+  const error = (id, msg) => { out.push(`${clean(id)}\tERROR\t${clean(msg)}\t-`); bad++; };
+  for (const { p, rel } of entries) {
+    let doc;
+    try { doc = parseStrict(readUtf8(p)); }
+    catch (e) { error(rel, `invalid JSON: ${e.message}`); continue; }
+    const id = typeof doc?.fixture_id === "string" && doc.fixture_id !== "" ? doc.fixture_id : rel;
+    try {
+      const ev = evaluators[doc.profile];
+      if (!ev) { error(id, `no evaluator for profile ${doc.profile}`); continue; }
+      const [status, reason = null, final = null] = ev(doc.input);
+      const got = [status, reason, final];
+      const exp = [doc.expected.status, doc.expected.reason ?? null, doc.expected.final_state ?? null];
+      if (got.some((v, i) => v !== exp[i])) { error(id, `computed ${fmt(got)} not expected ${fmt(exp)}`); continue; }
+      out.push(`${clean(id)}\t${status}\t${clean(reason ?? "-")}\t${clean(final ?? "-")}`);
+    } catch (e) {
+      error(id, `evaluation failed: ${e.message}`);
+    }
+  }
+  if (out.length) process.stdout.write(out.join("\n") + "\n");
+  process.stderr.write(`node --list: ${entries.length} fixture(s); ${bad} finding(s)\n`);
+  return bad ? 1 : 0;
+}
+if (args.includes("--list")) process.exit(listMode(args));
 
 let findings = 0, count = 0;
 for (const p of walk(fixtures)) {

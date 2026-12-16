@@ -1,3 +1,9 @@
+# docs-validation: always runs (no paths filter) so required checks are satisfiable on every PR,
+# including docs-only changes. First-party actions only, read-only token, no secrets, no publish.
+#
+# Measured on first run (2026-12-16, ubuntu-latest): validate ~12 s, schemas ~15 s.
+#
+# Job graph: validate and schemas are independent (no needs:). Neither job builds Rust.
 name: docs-validation
 
 on:
@@ -8,11 +14,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -25,3 +38,32 @@ jobs:
           node-version: "22"
       - name: Second-language (Node) evaluator must agree with fixtures (noncryptographic)
         run: node tools/check_fixtures.mjs
+      - name: Evaluator self-test (fixture runs in both tools)
+        run: python3 tools/selftest_evaluators.py
+      - name: check_fixtures --list mode tests (python)
+        run: python3 tools/test_list_modes.py
+      - name: check_fixtures --list mode tests (node)
+        run: node tools/test_list_modes.mjs
+      - name: Workflow lint (first-party actions, permissions, needs, path filters)
+        run: python3 tools/check_workflows.py
+      - name: Workflow lint self-test (planted violations must fail)
+        run: python3 tools/test_check_workflows.py
+
+  schemas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create validator venv outside the repository
+        run: python3 -m venv "$RUNNER_TEMP/schema-venv"
+      - name: Install pinned validator dependencies (tools/requirements.txt)
+        run: "$RUNNER_TEMP/schema-venv/bin/pip install -r tools/requirements.txt"
+      - name: Validate schemas and fixtures
+        run: "$RUNNER_TEMP/schema-venv/bin/python tools/validate_schemas.py"
+      - name: Schema validator mutation self-test
+        run: "$RUNNER_TEMP/schema-venv/bin/python tools/validate_schemas.py --selftest"

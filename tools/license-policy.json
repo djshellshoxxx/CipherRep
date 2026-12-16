@@ -1,0 +1,19 @@
+{
+  "status": "PROVISIONAL",
+  "allowlist": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense"
+  ],
+  "review_prefixes": ["GPL-", "AGPL-", "LGPL-", "SSPL-", "BUSL-"],
+  "review_contains": ["Clear"],
+  "workspace_unlicensed_values": ["UNLICENSED"],
+  "note": "Allowlist approved for this lane. Selects no project license. Workspace crates stay UNLICENSED until the owner decides."
+}

@@ -1,0 +1,8 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "neg-exponent-integer-notation",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {"ratings": [90], "threshold": 9e1, "minimum_count": 1},
+  "expected": {"status": "VALID"}
+}

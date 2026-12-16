@@ -1,0 +1,12 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "neg-integer-above-safe",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 9007199254740993,
+    "verifier": {"max_snapshot_age": 100, "seen_challenges": []},
+    "presentation": {"issued_at": 0, "expires_at": 9007199254740993, "snapshot_time": 9007199254740993, "challenge_id": "c1"}
+  },
+  "expected": {"status": "CONTINUE"}
+}

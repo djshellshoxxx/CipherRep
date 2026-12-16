@@ -20,9 +20,11 @@ spec/schemas/
 
 Validation and cross-checking: `tools/validate_schemas.py` (see below).
 
-Each registry and meta-schema has `$id` under
-`https://circuitdriftlabs.invalid/cipherrep/schemas/v0/<path>`, the same base as
-`tests/fixtures/schema/fixture-v0.1.schema.json`.
+Each registry and meta-schema declares `$schema` (Draft 2020-12) and an `$id` under
+`https://circuitdriftlabs.invalid/cipherrep/schemas/v0/<path>` (check 2b). The fixture
+schema uses the same host and `/cipherrep/` prefix but a different path
+(`https://circuitdriftlabs.invalid/cipherrep/fixture-v0.1.schema.json`); it is not
+migrated here.
 
 ## Stability classes
 
@@ -64,6 +66,7 @@ Setup (venv outside the repo; versions are pinned in `tools/requirements.txt`):
 python3 -m venv /path/outside/repo/venv
 /path/outside/repo/venv/bin/pip install -r tools/requirements.txt
 /path/outside/repo/venv/bin/python -I tools/validate_schemas.py [--strict] [--root DIR]
+/path/outside/repo/venv/bin/python -I tools/validate_schemas.py --selftest   # mutation regression cases
 ```
 
 Checks: (1) every `*.schema.json` is a valid Draft 2020-12 schema; (2) the

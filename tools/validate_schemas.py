@@ -20,15 +20,32 @@ Uncovered fixture profiles are listed, not failed, unless --strict.
 Exit status 1 on any finding (fail closed). All registry facts are PROVISIONAL.
 """
 import argparse
+import contextlib
+import copy
+import io
 import json
 import re
+import shutil
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = Path("spec/schemas")
 CONTINUE = "CONTINUE"
+ID_BASE = "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/"
+SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
+# Name conflicts recorded in outcomes.v0.json aliases_conflicts. Must stay present and UNRESOLVED.
+REQUIRED_CONFLICTS = {
+    "C1": ("REVOKED", "REVOKED_CREDENTIAL"),
+    "C2": ("INDETERMINATE",),
+    "C3": ("POLICY_MISMATCH", "INVALID_ENCODING"),
+    "C4": ("INVALID_TRANSITION", "INVALID_ENCODING"),
+}
+# Proposals pinned to the analysis in spec/verifier-outcomes.md (PROVISIONAL).
+PINNED_PROPOSALS = {"TRUST_DATA_UNAVAILABLE": "INDETERMINATE"}
+MACHINE_LIST_KEYS = ("states", "events", "edges", "terminal", "transition_failures")
 
 try:
     from jsonschema import Draft202012Validator
@@ -156,10 +173,17 @@ def check_state_machines(root, rep, sm, reasons):
     mer = parse_mermaid(mer_text)
     for mid, m in machines.items():
         where = f"state-machines:{mid}"
+        if m.get("status") == "undecided":
+            continue  # skeleton: nothing to simulate or compare
+        if m.get("status") != "provisional":
+            rep.add("machine", where, f"status {m.get('status')!r} not provisional or undecided")
+            continue
+        bad = [k for k in MACHINE_LIST_KEYS if not isinstance(m.get(k), list)]
+        if bad:
+            rep.add("machine", where, f"provisional machine has non-list members {bad}")
+            continue
         if len(set(m["states"])) != len(m["states"]):
             rep.add("machine", where, "duplicate states")
-        if m["status"] == "undecided":
-            continue  # skeleton: nothing to simulate or compare
         states = set(m["states"])
         if m["initial"] not in states:
             rep.add("machine", where, f"initial {m['initial']} not a state")
@@ -205,7 +229,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--root", default=str(ROOT), help="repository root (default: this repo)")
     ap.add_argument("--strict", action="store_true", help="fail on uncovered fixture profiles")
+    ap.add_argument("--selftest", action="store_true", help="run mutation regression cases on scratch copies")
     args = ap.parse_args(argv)
+    if args.selftest:
+        return run_selftest()
     root = Path(args.root).resolve()
     rep = Report()
     sdir = root / SCHEMA_DIR
@@ -242,6 +269,18 @@ def main(argv=None):
             path = "/".join(str(x) for x in err.absolute_path) or "<root>"
             rep.add("registry-schema", f"registry/{name}:{path}", err.message[:200])
 
+    # 2b. every registry and meta-schema carries $schema and $id under ID_BASE (record §f)
+    for p in sorted(list(sdir.glob("registry/*.json")) + list(meta_dir.glob("*.json"))):
+        doc = load_json(p, rep)
+        if not isinstance(doc, dict):
+            continue
+        rel = str(p.relative_to(root))
+        if doc.get("$schema") != SCHEMA_DRAFT:
+            rep.add("id", rel, f"$schema {doc.get('$schema')!r} != {SCHEMA_DRAFT}")
+        want = ID_BASE + str(p.relative_to(sdir)).replace("\\", "/")
+        if doc.get("$id") != want:
+            rep.add("id", rel, f"$id {doc.get('$id')!r} != {want!r}")
+
     # semantic registry checks
     statuses = {s["id"] for s in outcomes_doc["statuses"]}
     fixture_only = {s["id"] for s in outcomes_doc["fixture_only_statuses"]}
@@ -254,6 +293,21 @@ def main(argv=None):
         for mem in c["members"]:
             if mem not in reasons and mem not in statuses:
                 rep.add("registry", f"conflict {c['id']}", f"member {mem} not in registry")
+    conflicts = {c.get("id"): c for c in outcomes_doc["aliases_conflicts"]}
+    for cid, members in REQUIRED_CONFLICTS.items():
+        c = conflicts.get(cid)
+        if c is None:
+            rep.add("conflict", f"outcomes.v0.json:{cid}", "required name conflict record missing (must not be silently removed)")
+        elif set(c.get("members", [])) != set(members):
+            rep.add("conflict", f"outcomes.v0.json:{cid}", f"members {c.get('members')} != recorded {list(members)}")
+        elif not str(c.get("resolution", "")).startswith("UNRESOLVED"):
+            rep.add("conflict", f"outcomes.v0.json:{cid}", f"resolution {c.get('resolution')!r} must stay UNRESOLVED*")
+    for r in reasons.values():
+        prop = r.get("proposed_status")
+        if prop is not None and (prop not in statuses or prop == "VALID"):
+            rep.add("proposal", f"outcomes.v0.json:{r['code']}", f"proposed_status {prop} not a failure status")
+        if r["code"] in PINNED_PROPOSALS and prop != PINNED_PROPOSALS[r["code"]]:
+            rep.add("proposal", f"outcomes.v0.json:{r['code']}", f"proposed_status {prop} != pinned {PINNED_PROPOSALS[r['code']]}")
     spec_map = check_spec_outcomes(root, rep, statuses, reasons)
     for code, r in reasons.items():
         if r["status"] is not None and r["status"] not in statuses:
@@ -276,9 +330,15 @@ def main(argv=None):
         exp = fx.get("expected", {})
         fid = fx.get("fixture_id", "?")
         profile_count[fx.get("profile")] += 1
+        if not isinstance(exp, dict):
+            rep.add("fixture", where, "expected is not an object")
+            continue
         st, rs = exp.get("status"), exp.get("reason")
-        if st not in statuses | fixture_only:
-            rep.add("fixture", where, f"expected.status {st} not in registry")
+        if not isinstance(st, str) or st not in statuses | fixture_only:
+            rep.add("fixture", where, f"expected.status {st!r} not in registry")
+            continue
+        if rs is not None and not isinstance(rs, str):
+            rep.add("fixture", where, f"expected.reason {rs!r} is not a string")
             continue
         if st == CONTINUE:
             if rs is not None:
@@ -362,6 +422,113 @@ def main(argv=None):
         "spec_mapped_codes": len(spec_map),
     }
     return finish(rep, root, counts)
+
+
+def _mutate_json(base, rel, fn):
+    path = base / rel
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    fn(doc)
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def _mut_illegal_edge(doc):
+    m = next(m for m in doc["machines"] if m["status"] == "provisional")
+    for ev in m["events"]:
+        if not any(e["from"] == m["initial"] and e["event"] == ev for e in m["edges"]):
+            m["edges"].append({"from": m["initial"], "event": ev, "to": m["initial"]})
+            return
+    raise AssertionError("no free event for illegal edge")
+
+
+def _mut_flip_terminal(doc):
+    m = next(m for m in doc["machines"] if m["status"] == "provisional")
+    if m["terminal"]:
+        m["terminal"].pop()
+    else:
+        m["terminal"].append(m["initial"])
+
+
+def _mut_snapshot_null(doc):
+    m = next(m for m in doc["machines"] if m["status"] == "undecided")
+    m["status"] = "provisional"  # edges stays null: must be a finding, not a crash
+
+
+def _mut_conflict_resolved(doc):
+    next(c for c in doc["aliases_conflicts"] if c["id"] == "C1")["resolution"] = "RESOLVED"
+
+
+def _mut_drop_conflict(doc):
+    doc["aliases_conflicts"] = [c for c in doc["aliases_conflicts"] if c["id"] != "C1"]
+
+
+def _mut_strip_id(doc):
+    doc.pop("$id", None)
+
+
+def _mut_remove_reason(doc):
+    doc["reasons"] = [r for r in doc["reasons"] if r["code"] != "INVALID_ENCODING"]
+
+
+def _mut_proposed(code, value):
+    def fn(doc):
+        next(r for r in doc["reasons"] if r["code"] == code)["proposed_status"] = value
+    return fn
+
+
+def _mut_fixture_expected_string(base):
+    fdir = base / "tests/fixtures"
+    for p in sorted(fdir.rglob("*.json")):
+        if "schema" in p.relative_to(fdir).parts:
+            continue
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and isinstance(doc.get("expected"), dict):
+            doc["expected"] = "not-an-object"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            return
+    raise AssertionError("no fixture to mutate")
+
+
+SELFTEST_CASES = [
+    # (name, mutator(base) or None for baseline, expect_findings)
+    ("baseline-clean", None, False),
+    ("strip-outcomes-id", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_strip_id), True),
+    ("remove-reason", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_remove_reason), True),
+    ("drop-conflict-C1", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_drop_conflict), True),
+    ("conflict-C1-resolved", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_conflict_resolved), True),
+    ("proposed-used-VALID", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_proposed("TRUST_DATA_UNAVAILABLE", "VALID")), True),
+    ("proposed-unused-VALID", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_proposed("INVALID_PROOF", "VALID")), True),
+    ("illegal-edge", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_illegal_edge), True),
+    ("flip-terminal", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_flip_terminal), True),
+    ("skeleton-provisional-null-edges", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_snapshot_null), True),
+    ("fixture-expected-not-object", _mut_fixture_expected_string, True),
+]
+
+
+def run_selftest():
+    """Mutation harness: each case edits a scratch copy of spec/ and tests/fixtures/ and must
+    (baseline) produce 0 findings or (mutation) produce >=1 FINDING and no traceback."""
+    src = ROOT
+    failed = 0
+    for name, mutate, expect in SELFTEST_CASES:
+        with tempfile.TemporaryDirectory(prefix="vsch-") as td:
+            base = Path(td)
+            shutil.copytree(src / "spec", base / "spec")
+            shutil.copytree(src / "tests/fixtures", base / "tests/fixtures")
+            if mutate is not None:
+                mutate(base)
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["--root", str(base)])
+                crashed = False
+            except Exception as exc:  # any traceback is a harness failure
+                rc, crashed = None, repr(exc)
+        found = "FINDING" in buf.getvalue()
+        ok = (not crashed) and ((rc == 1 and found) if expect else (rc == 0 and not found))
+        print(f"SELFTEST {'PASS' if ok else 'FAIL'} {name}" + (f" crashed={crashed}" if crashed else ""))
+        failed += 0 if ok else 1
+    print(f"selftest cases={len(SELFTEST_CASES)} failed={failed}")
+    return 1 if failed else 0
 
 
 def finish(rep, root, counts):

@@ -1,4 +1,6 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/outcomes.v0.json",
   "registry_id": "outcomes",
   "registry_version": "0",
   "stability": "provisional",

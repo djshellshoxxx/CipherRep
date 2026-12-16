@@ -4,9 +4,11 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 ## 06.1 Suite evaluation
 
-### Requirements and design notes
+Class and readiness: deferred (research). Readiness: defer.
 
-Compare ZK, blind signatures, BBS-style credentials, Pedersen commitments, Merkle trees, accumulators, threshold signatures, anonymous credentials, MPC, additive HE, experimental FHE and post-quantum primitives. No suite selected.
+### Design notes (informative; requirements are PROPOSED until reconciled)
+
+Compare ZK, blind signatures, BBS-style credentials, Pedersen commitments, Merkle trees, accumulators, threshold signatures, unlinkable-presentation credentials (not anonymity), MPC, additive HE, experimental FHE and post-quantum primitives. No suite selected.
 
 ### Workflow
 
@@ -27,13 +29,22 @@ flowchart TD
 
 Require authenticated set completeness, bounds, revocation, leakage analysis, independent vectors and audit.
 
+PROPOSED measurable form (N not calibrated): suite selection gate: independent vectors and audit complete before any suite name appears in a normative profile; the commitment profile is not labelled homomorphic (protocol.md §7).
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: no suite is selected. Any selection needs independent review and audit.
+- Set completeness is an open decision (protocol.md §12; aggregation-integrity.md). The authenticated-set requirement above is not satisfiable until it is decided; no complete-set claim is made here.
+- Homomorphic aggregation does not prove correctness (protocol.md §7); the commitment profile must not be labelled homomorphic.
+- Experimental FHE and post-quantum candidates: research only.
+- No custom cryptography; candidate list is not a recommendation.
+
 
 ## 06.2 Cryptographic agility
 
-### Requirements and design notes
+Class and readiness: core-required (suite pinning, protocol.md §5 and §11); migration detail optional. Readiness: needs-decision (suite-status state machine absent).
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Pin versioned suites and parameters; authenticated migration, explicit downgrade rejection and compromise recovery.
 
@@ -54,7 +65,24 @@ flowchart TD
 
 Test downgrade, unsupported suite, key compromise and cross-version confusion.
 
+PROPOSED measurable form (N not calibrated): 100% of downgrade attempts (suite_id lower than pinned) return UNSUPPORTED_SUITE (verifier-outcomes.md); 0 implicit fallbacks across N=10 negotiation tests.
+
+### Proposed state table (PROPOSAL, not normative)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Active
+  Active --> Deprecated
+  Deprecated --> Rejected
+  Rejected --> [*]
+```
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- SuiteStatus source: where retirement data comes from (pinned local configuration, protocol.md; or a signed registry). OWNER DECISION REQUIRED.
+- Authenticated migration mechanism: undefined.
+- Compromise-recovery procedure: undefined.
+- No implicit negotiation or downgrade (cryptographic-suites.md).
+- Overlaps cryptographic-suites.md; choose one owner for suite-status rules.
+
 

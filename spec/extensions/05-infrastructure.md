@@ -4,9 +4,11 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 ## 05.1 Transport independence
 
-### Requirements and design notes
+Class and readiness: core-required (principle: protocol.md §1); adapters optional. Readiness: needs-decision (canonical encoding).
 
-Define canonical messages independent of local storage, direct P2P, federation, Tor, I2P and optional blockchain adapters; no mandatory token or service.
+### Design notes (informative; requirements are PROPOSED until reconciled)
+
+Define canonical messages independent of local storage, direct P2P, federation, Tor, I2P and optional blockchain adapters; no mandatory token or service. Tor and I2P are transport options only; they are not an anonymity or censorship-resistance guarantee (protocol.md §9; charter Limits).
 
 ### Workflow
 
@@ -23,13 +25,20 @@ flowchart TD
 
 Cross-adapter byte equivalence; assess metadata, availability and censorship limitations.
 
+PROPOSED measurable form (N not calibrated): cross-adapter byte-identical canonical envelope across N=20 vectors; 0 adapter-specific fields in canonical bytes.
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- Canonical encoding (protocol.md §6, wire-format.md): blocking.
+- Adapter interface: undefined.
+- Per-adapter metadata exposure and availability limits: to be declared per adapter.
+
 
 ## 05.2 Synchronization
 
-### Requirements and design notes
+Class and readiness: core-required (snapshot authentication, protocol.md §8 step 4). Readiness: needs-decision (completeness blocker).
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Authenticate snapshots and updates, detect rollback and conflicts; never silently choose a conflicting history.
 
@@ -48,13 +57,22 @@ flowchart TD
 
 Test partition, replay, stale state, malicious peer and recovery.
 
+PROPOSED measurable form (N not calibrated): 100% of forked-history inputs flagged as conflict and none accepted silently; 100% of rollbacks to an older snapshot rejected with STALE_SNAPSHOT (verifier-outcomes.md).
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- Set completeness: open blocker (protocol.md §12).
+- Synchronization protocol: not specified.
+- Rollback detection needs an authenticated monotonic reference; undefined.
+- Conflict handling: flag and surface, never auto-select (lifecycle-contracts.md: corrections create an auditable replacement).
+- Schema: AggregateSnapshot (protocol.md §5).
+
 
 ## 05.3 Optional blockchain
 
-### Requirements and design notes
+Class and readiness: optional. Readiness: defer.
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Evaluate commitments or verification only; no personal data or stable identifiers on public chains by default; disclose permanence, cost and correlation.
 
@@ -75,7 +93,12 @@ flowchart TD
 
 Test reorg, unavailable chain and adapter isolation; no mandatory chain dependency.
 
+PROPOSED measurable form (N not calibrated): with the chain unavailable, 100% of verifications return TRUST_DATA_UNAVAILABLE or INDETERMINATE, never VALID by default (verifier-outcomes.md).
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- Scope: commitments or verification data only; no personal data or stable identifiers on public chains by default.
+- Disclosure format for permanence, cost and correlation: undefined.
+- OWNER DECISION REQUIRED: reorg-depth policy.
+
 

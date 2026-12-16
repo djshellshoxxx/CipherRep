@@ -4,7 +4,9 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 ## 08.1 Specification and governance
 
-### Requirements and design notes
+Class and readiness: core-required (governance gate). Readiness: needs-decision.
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 CRPS and proposed CRIP process; public versioning, transparent review, independent implementations and open licensing decision pending.
 
@@ -25,13 +27,20 @@ flowchart TD
 
 No normative release without approved suite, encoding and independent conformance.
 
+PROPOSED measurable form (N not calibrated): no normative release without approved suite, encoding and independent conformance (conformance.md).
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: licence (charter S02 requires review before fork-rights claims).
+- CRPS and CRIP are not defined in this file; definitions needed.
+- Public review process and rationale requirements: see charter Governance.
+
 
 ## 08.2 SDKs and tools
 
-### Requirements and design notes
+Class and readiness: optional. Readiness: defer.
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Rust reference core, WASM, TypeScript/JS, Python, Go, C ABI, CLI, local wallet, QR exchange, offline verifier, policy simulator and integration templates.
 
@@ -52,15 +61,22 @@ flowchart TD
 
 Cross-language golden vectors, parser fuzzing, browser/Tor tests, stress tests and independent audits.
 
+PROPOSED measurable form (N not calibrated): 100% of conformance vectors (conformance.md) pass per SDK; N fuzz iterations with 0 crashes; audit scope TBD.
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- SDK list is roadmap only; no commitment or qualification is implied.
+- Conformance vectors per SDK: conformance.md.
+- Fuzzing targets and audit scope: undefined.
+
 
 ## 08.3 Roadmap and safety gates
 
-### Requirements and design notes
+Class and readiness: process and documentation only. Readiness: n/a.
 
-Sequence sovereignty, credentials, integrity, decentralized transport, integrations and advanced research. Keep research profiles non-production until qualified.
+### Design notes (informative; requirements are PROPOSED until reconciled)
+
+Sequence sovereignty, credentials, integrity, decentralized transport, integrations and advanced research (PROPOSED order; not reconciled with README.md release gates, which put completeness first). Keep research profiles non-production until qualified.
 
 ### Workflow
 
@@ -83,7 +99,11 @@ flowchart TD
 
 No security claim based on docs; track implementation and qualification separately.
 
+PROPOSED measurable form (N not calibrated): no security claim based on docs; implementation and qualification tracked separately.
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: order of the sequence. README.md release gates require completeness, issuer trust, revocation, privacy, key lifecycle and canonical encoding before normative adoption, so integrity is a blocker, not a later step. Reconcile.
+- Keep research profiles non-production until qualified (kept as written).
+
 

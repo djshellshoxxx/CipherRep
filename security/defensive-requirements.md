@@ -66,7 +66,7 @@ Legend: **Req** = requirement keyword and status. **Outcome** = expected status/
 | Requirement | **PROPOSED** (cites draft line, non-normative; draft says MUST): `spec/protocol.md:44`: v1 specifies whether a canonical issuer-controlled append-only snapshot or another verifiable completeness mechanism defines the full set; until then, claims MUST NOT be described as complete. **MUST** (PROPOSED): verifier rejects a set that does not match an authenticated snapshot root. Cites `spec/aggregation-integrity.md:11` (critical blocker). |
 | Verifier outcome expected | INVALID / INCOMPLETE_SNAPSHOT (suggested, `spec/verifier-outcomes.md:11`). Schema reason enum has no INCOMPLETE_SNAPSHOT (`tests/fixtures/schema/fixture-v0.1.schema.json:21`). New code needed in schema. |
 | Existing fixtures | None. **GAP**. Blocker: **D1** (`PLAN.md:30`), ADR 0004 proposed. |
-| Residual risk | **High, open.** No candidate mechanism in the draft solves this alone; Merkle or accumulator binding does not prove completeness by itself (see `docs/adr/0004-reputation-completeness.md`). |
+| Residual risk | **High, open.** No candidate mechanism in the draft solves this alone; binding a snapshot with a Merkle tree or accumulator is a candidate mechanism, but whether it proves completeness is an open question under decision gate D1 (see `docs/adr/0004-reputation-completeness.md`; the ADR does not itself state this inference). |
 
 ### T05 Invalid aggregate claims
 

@@ -14,6 +14,10 @@ Define deterministic errors, cancellation, resource limits, input validation, by
 
 Status: PROPOSED. Aligns the API error codes required by [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md) (Interface contract) with the verifier status and reason vocabulary in [verifier outcomes](../spec/verifier-outcomes.md). Those reason codes are provisional, and the verifier outcomes are draft. Nothing here is normative until the owner accepts it.
 
+The draft error taxonomy in [spec/error-codes.md](../spec/error-codes.md) uses a different vocabulary (for example `INVALID_ENCODING`, `POLICY_MISMATCH`, `REVOKED`, `INDETERMINATE`, and no `CAPABILITY_UNAVAILABLE`). This table does not yet reconcile with it. Both documents are drafts; neither is normative.
+
+OWNER DECISION REQUIRED: which error vocabulary is authoritative for the SDK (this table, or [spec/error-codes.md](../spec/error-codes.md)), or whether to retire one. Recommendation: adopt this table as the SDK surface and fold the spec/error-codes.md reason codes into its reason column, after the owner accepts it.
+
 Two vocabularies are kept separate:
 
 - **API error codes** are returned by an operation that cannot complete or was rejected before verification.

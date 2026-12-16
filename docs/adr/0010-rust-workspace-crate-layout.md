@@ -22,7 +22,7 @@ At most eight crates. This is not one crate per CR-ENG-001 module (CR-ENG-001 do
 | `cipherrep-policy` | domain | trust-policy | Name collision; see Decision 2. |
 | `cipherrep-reputation` | domain | aggregation, diversity | Suite-independent aggregation. Diversity stays a separate row unless cohesion evidence supports a merge (CR-ENG-001 §3: package splits require documented cohesion and extraction evidence). |
 | `cipherrep-lifecycle` | domain | none | Lifecycle state machines (see `spec/lifecycle-contracts.md`). Closest rows are credentials and revocation. **Needs a CR-ENG-001 row; see Q2.** |
-| `cipherrep-verifier` | domain | verifier | Consumes trust and clock by injection. Consumes proofs only through an approved suite adapter. |
+| `cipherrep-verifier` | domain | verifier | Consumes trust and clock by injection. Reaches proof backends only through a crypto-api trait, implemented by an approved suite adapter injected at composition. |
 | `cipherrep-conformance` | tooling | conformance | Depends only on public interfaces. Never a runtime dependency. |
 
 Modules with no crate yet (identity, credentials, commitments, proofs, diversity, revocation, disputes, recovery, storage, transport, wallet, QR, SDK bindings, UI components, simulator) are deliberately unmapped. Identity, credentials and proofs carry the cryptographic suite decision (PLAN.md D3) and MUST NOT get a crate before the owner approves a suite.
@@ -55,6 +55,26 @@ Edges are workspace-internal dependencies. A checker (not yet written) enforces 
 
 The concrete cryptographic suite adapter reaches domain only through the crypto-api trait, and is wired in by composition. This is the rule that corrects the earlier `core → crypto suite adapter` edge in `docs/diagrams/development/dependency-boundaries.md`.
 
+### Proposed checker rules (PROPOSED, not implemented)
+
+These rules are the intended fail-closed checks for MOD-02 and related gates in [the gate status](../engineering/cr-eng-001-gate-status.md). No checker exists on this branch. Rule IDs are stable for reference.
+
+- **R1 (cycle):** the workspace graph over normal, build and development edges is acyclic. Any strongly connected component larger than one crate, or any self-loop, fails.
+- **R2 (layer map):** every workspace crate has a `cipherrep.module.json` and a layer in `{contract, domain, adapter, composition, tooling}`. Unknown or missing values fail closed (CR-ENG-002).
+- **R3 (contract edges):** contract crates depend only on the standard library and the allowlisted foundational crates. Any edge from contract to another workspace layer fails.
+- **R4 (domain edges):** domain crates depend on contract crates and declared portable domain crates. Edges to adapter, composition or tooling fail. Edges to network, storage or logging crates fail (CR-ENG-001 §5 pure modules).
+- **R5 (adapter edges):** adapter crates depend on contract crates, and on domain crates only for ports they implement, each with a manifest exception. Edges to composition or tooling fail.
+- **R6 (composition and tooling):** nothing depends on composition. Tooling is depended on only through development edges.
+- **R7 (tooling interfaces):** tooling uses only public interfaces (`publicInterfaces` in the manifest). Path dependencies into another crate's internal source, and `#[path]` escapes, fail (CR-ENG-001 §4 "no deep imports").
+- **R8 (test-dependency leak):** no crate reached through a development edge may appear in any runtime (normal or build) closure (CR-ENG-002 "test-only dependencies cannot leak").
+- **R9 (external sources):** every non-workspace dependency has a version constraint and a manifest entry with classification `runtime`, `build` or `test`. Path dependencies outside the package root and git dependencies not on an allowlist fail.
+- **R10 (manifest and Cargo parity):** the manifest `dependencies` set equals the declared workspace dependencies. Undeclared dependencies fail.
+- **R11 (license):** a manifest `license` of `UNDECIDED` passes internal builds and fails the packaging step (CR-ENG-002). This check belongs to the packaging gate, not to MOD-02.
+- **R12 (capabilities):** a crate that depends on a capability-providing crate (randomness, clock, network, environment) declares that capability. Undeclared capabilities fail. Source-level token scans are supplementary warnings only, because `cargo metadata` cannot see `std` calls.
+- **R13 (targets):** every target in the manifest `targets` list has evidence in the evidence record. Unsupported target claims fail (CR-ENG-001 §7 MOD-07).
+
+Feature-set limitation: transitive dependencies can come from Cargo features. Checks run per feature set (for example `cargo tree -e normal --features ...`), not only default features.
+
 ## Decisions
 
 ### Decision 1: Supersede the crates/README.md names
@@ -86,7 +106,16 @@ Recommendation: wallet and SDK bindings as composition; UI components and QR as 
 
 ### Decision 4: Add rows for lifecycle and crypto-api
 
-OWNER DECISION REQUIRED (Q2). Adding rows changes the CR-ENG-001 §3 boundary table, which requires owner approval and cohesion evidence (CR-ENG-001 §3). Recommendation: add both rows, because lifecycle and crypto-api are already needed by the protocol fixtures and the trait-based routing rule.
+OWNER DECISION REQUIRED (Q2). Adding rows changes the CR-ENG-001 §3 boundary table, which requires owner approval and cohesion evidence (CR-ENG-001 §3). Recommendation: add both rows, on the basis of the trait-based routing rule (crypto-api) and the lifecycle state machines in `spec/lifecycle-contracts.md` (lifecycle).
+
+### Decision 5: ARCHITECTURE.md conceptual flow versus CR-ENG-001 component names
+
+OWNER DECISION REQUIRED. [ARCHITECTURE.md](../../ARCHITECTURE.md) (lines 15-25) draws a conceptual flow (contribution validator, snapshot, encrypted aggregator, proof, verifier) whose component names do not match the CR-ENG-001 §3 rows. ARCHITECTURE.md itself says to record the accepted design in an ADR before treating it as normative.
+- Option A: keep ARCHITECTURE.md as a planning sketch and map each of its component names to a CR-ENG-001 row in a later ADR (recommended).
+- Option B: amend ARCHITECTURE.md to use CR-ENG-001 row names now.
+- Option C: amend CR-ENG-001 §3 to add the ARCHITECTURE.md names. Requires owner approval and cohesion evidence (CR-ENG-001 §3).
+
+No edit to ARCHITECTURE.md is made by this ADR.
 
 ## Consequences
 

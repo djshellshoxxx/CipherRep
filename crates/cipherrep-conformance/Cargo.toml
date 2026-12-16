@@ -1,0 +1,17 @@
+[package]
+name = "cipherrep-conformance"
+description = "Tooling: independent Rust conformance runner for the mock fixture profiles. Noncryptographic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cipherrep-types = { path = "../cipherrep-types" }
+cipherrep-reputation = { path = "../cipherrep-reputation" }
+serde_json = "1.0.157"
+serde = "1.0.230"
+
+[lints]
+workspace = true

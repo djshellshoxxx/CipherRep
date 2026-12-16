@@ -1,0 +1,18 @@
+[package]
+name = "cipherrep-reputation"
+description = "Exact integer arithmetic for the R0 reputation threshold profile. Noncryptographic reference; no crypto, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cipherrep-types = { path = "../cipherrep-types" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+num-bigint = "0.5.1"
+proptest = "1.12.0"

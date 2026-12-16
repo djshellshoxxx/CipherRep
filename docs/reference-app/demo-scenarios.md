@@ -14,8 +14,8 @@
 
 | ID | Scenario | Mock inputs (synthetic) | Expected status / reason | Fixture | Notes |
 |---|---|---|---|---|---|
-| DS-001 | Threshold met (boundary) | 20 ratings all 90; T=90; M=20 (sum 1800, count 20) | Fixture: `VALID`. App: `arithmetic_gate: PASS` (PROPOSED field), no `status` printed / (none) | `arithmetic-spec-pass-1800-of-20` | Fixture stores bare `VALID` as historical evidence. The app must not print `VALID` in `status` on the arithmetic-only path (architecture.md, rule 6). Not a proof. |
-| DS-002 | Threshold not met (one point short) | 19 ratings of 90 and one of 89; T=90; M=20 (sum 1799) | INVALID / POLICY_MISMATCH | `arithmetic-spec-fail-1799-of-20` | Reason is PROVISIONAL (`verifier-outcomes.md` suggests the code, no line maps threshold failure to it). |
+| DS-001 | Threshold met (boundary) | 20 ratings all 90; T=90; M=20 (sum 1800, count 20) | App: `arithmetic_gate: PASS` (PROPOSED field); arithmetic only, no verifier `status` printed. (The fixture stores bare `VALID`; see Notes.) | `arithmetic-spec-pass-1800-of-20` | Fixture stores bare `VALID` as historical evidence. The app must not print `VALID` in `status` on the arithmetic-only path (architecture.md, rule 6). Not a proof. |
+| DS-002 | Threshold not met (one point short) | 19 ratings of 90 and one of 89; T=90; M=20 (sum 1799) | INVALID / POLICY_MISMATCH | `arithmetic-spec-fail-1799-of-20` | Reason is PROVISIONAL: `POLICY_MISMATCH` is on the suggested list in `verifier-outcomes.md`; no spec line maps threshold failure to it. |
 | DS-003 | Minimum count not met | one rating of 100; T=90; M=20 | INVALID / POLICY_MISMATCH | `arithmetic-min-count-not-met` | Same PROVISIONAL reason as DS-002. |
 | DS-004 | Empty set | zero ratings; T=0; M=1 | INVALID / POLICY_MISMATCH | `arithmetic-empty-set-fails` | Follows from N >= M with M >= 1 (spec/reputation-arithmetic-v0.md:5,8). The reason is PROVISIONAL. |
 | DS-005 | Stale snapshot | snapshot older than `max_snapshot_age` | STALE / STALE_SNAPSHOT | `fresh-snapshot-too-old` | Snapshot age check runs after presentation expiry. |
@@ -28,11 +28,11 @@
 | DS-012 | Unsupported suite | presentation `suite_id` not in verifier allow-list | UNSUPPORTED / UNSUPPORTED_SUITE | `policy-suite-not-allowed` | Suite identifiers are mock strings. The suite is not chosen (D3). |
 | DS-013 | Policy mismatch (policy id) | presentation `policy_id` differs from verifier-selected id | INVALID / POLICY_MISMATCH | `policy-id-mismatch` | Verifier-selected value is trusted, user-supplied value is not. |
 | DS-014 | Audience mismatch | presentation `audience_id` differs from verifier's | INVALID / AUDIENCE_MISMATCH | `policy-audience-mismatch` | Identifiers are compared exactly. |
-| DS-015 | Authorization issued then revoked | events `issued`, `revoked` on `authorization` machine | CONTINUE (final_state `revoked`); verifier mapping GAP | `life-auth-issue-revoke` | The lifecycle gate accepts the edge. No verifier-level revocation status exists. See GAP-R. |
+| DS-015 | Authorization issued then revoked | events `issued`, `revoked` on `authorization` machine | CONTINUE (fixture-only gate, not a verifier outcome; final_state `revoked`); verifier mapping GAP | `life-auth-issue-revoke` | The lifecycle gate accepts the edge. No verifier-level revocation status exists. See GAP-R. |
 | DS-016 | Revoke after expiry is refused | events `issued`, `expired`, `revoked` | INVALID / INVALID_TRANSITION (printed under `lifecycle_gate`) | `life-auth-expire-then-revoke` | INVALID_TRANSITION is PROVISIONAL. Terminal states absorb events. |
 | DS-017 | Authorization consumed twice | events `issued`, `consumed`, `consumed` | INVALID / DUPLICATE_AUTHORIZATION (printed under `lifecycle_gate`) | `life-auth-double-consume` | DUPLICATE_AUTHORIZATION is PROVISIONAL. |
-| DS-018 | Authorization expires unused | events `issued`, `expired` | CONTINUE (final_state `expired`); verifier mapping GAP | `life-auth-issue-expire` | Expired authorization is not the same as an expired presentation (DS-006). No mapping exists. |
-| DS-019 | Included contribution later revoked | events `validated`, `included`, `revoked` on `contribution` machine | CONTINUE (final_state `revoked`); verifier mapping GAP | `life-contrib-included-revoked` | Revocation policy is D5. Snapshot governance is undecided. |
+| DS-018 | Authorization expires unused | events `issued`, `expired` | CONTINUE (fixture-only gate, not a verifier outcome; final_state `expired`); verifier mapping GAP | `life-auth-issue-expire` | Expired authorization is not the same as an expired presentation (DS-006). No mapping exists. |
+| DS-019 | Included contribution later revoked | events `validated`, `included`, `revoked` on `contribution` machine | CONTINUE (fixture-only gate, not a verifier outcome; final_state `revoked`); verifier mapping GAP | `life-contrib-included-revoked` | Revocation policy is D5. Snapshot governance is undecided. |
 | DS-020 | Rating out of range | two ratings, 101 and 90; T=50; M=1 | INVALID / INVALID_ENCODING | `arithmetic-rating-out-of-range-high` | Ratings are integers in [0, 100]. |
 | DS-021 | Omitted rating (incomplete snapshot) | eligible set missing one rating (no mock input yet) | GAP: INCOMPLETE_SNAPSHOT (suggested reason, no status mapping in spec) | (none) | Blocked by D1 (complete eligible set). Mock cannot detect omission without a defined completeness rule. |
 | DS-022 | Credential revoked | presentation referencing a revoked credential | GAP: REVOKED_CREDENTIAL (spec suggested list, verifier-outcomes.md:11) | (none) | Blocked by D5 (revocation policy). The revocation trust source is listed as an open owner question in [tests/README.md](../../tests/README.md). |
@@ -60,7 +60,7 @@
 | Replayed | DS-007 |
 | Unsupported version | DS-009, DS-010 |
 | Revoked or expired lifecycle path | DS-015, DS-018, DS-019 (CONTINUE plus `final_state`); DS-016, DS-017 (INVALID). Fixture level only; verifier mapping is GAP-R. |
-| Policy mismatch | DS-012, DS-013, DS-014 |
+| Policy binding (DS-012 `UNSUPPORTED_SUITE`, DS-013 `POLICY_MISMATCH`, DS-014 `AUDIENCE_MISMATCH`) | DS-012, DS-013, DS-014 |
 
 Verification of this table is manual and one-off. It is not part of `tools/validate_docs.py`. Re-run after any fixture change.
 

@@ -69,7 +69,7 @@ Operation names come from `sdk/contracts/contract.v0.json`. "Status" is the cont
 | Operation | Contract status | Existing counterpart on this branch | Plan reading |
 |---|---|---|---|
 | `init` | unblocked | none explicit | Could be a constructor that takes explicit config and no global state. PROPOSED. |
-| `negotiate_version` | unblocked | version gate in `cipherrep-verifier` | Exists for fixtures (`P06-version-gate`). Multi-major negotiation is undecided. |
+| `negotiate_version` | unblocked | version gate in `cipherrep-verifier` | Exists for fixtures (profile `P06-version-gate`). Multi-major negotiation is undecided. |
 | `load_policy` | unblocked | policy values are passed as arguments in fixtures | Parsing of a local policy document is PROPOSED. Not implemented. |
 | `evaluate_policy` | unblocked | R0 arithmetic in `cipherrep-reputation` | Exists as a **mock, non-cryptographic** evaluation over an input summary. |
 | `verify_presentation` | blocked: D3, D4 | policy, freshness and replay checks exist; no cryptographic check | Only the noncryptographic gates can run. A full VALID is not reachable. |

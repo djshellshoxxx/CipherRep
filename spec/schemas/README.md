@@ -33,10 +33,14 @@ by definition, so the validator asserts they FAIL the schema and every other fix
 A schema that accepts a malformed fixture is "too loose" (finding); a schema that rejects a
 well-formed fixture is "too strict" (finding). Fixture files are never edited to fit a schema.
 
-Known gaps (`KNOWN_SCHEMA_GAPS` in `tools/validate_schemas.py`) are listed as `GAP`, not failed:
-- `fresh-expires-before-issued` (`spec/identifiers-and-policy.md:11`): needs `expires_at > issued_at`,
-  a cross-property comparison that JSON Schema 2020-12 cannot express. An entry becomes a finding
-  when the schema starts rejecting it, and a finding when no fixture matches it.
+Cross-property rules JSON Schema 2020-12 cannot express run as `SEMANTIC_RULES` in
+`tools/validate_schemas.py` after schema validation. Currently: P02-freshness
+`presentation.expires_at > presentation.issued_at` (`spec/identifiers-and-policy.md:11`,
+half-open `[issued_at, expires_at)`). No INVALID_ENCODING fixture is left unchecked.
+
+Time members (`now`, `issued_at`, `expires_at`, `snapshot_time`, `max_snapshot_age`) are integer
+seconds as a FIXTURE-ONLY stand-in, not a normative time encoding (time encoding is D4/D5,
+`spec/identifiers-and-policy.md:11`, blocker B5). Do not read the `integer` type as a wire choice.
 
 Other known limits (not fixture-tested, so not checked): JSON Schema `integer` accepts `90.0`
 (B26, canonical integers are D4); time minimum `0` is a stand-in (B5); `critical` is

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P02-freshness.input.schema.json",
   "title": "P02-freshness mock input (fixture-level; integer-seconds stand-in time)",
-  "description": "Well-formed shape of tests/fixtures/freshness/*. Time is an integer-seconds stand-in (B5; identifiers-and-policy.md:11). Times and max_snapshot_age are non-negative integers. Cross-field validity order (expires_at > issued_at) is NOT expressible here: see KNOWN_SCHEMA_GAPS in tools/validate_schemas.py.",
+  "description": "Well-formed shape of tests/fixtures/freshness/*. Time is an integer-seconds stand-in (B5; identifiers-and-policy.md:11). Times and max_snapshot_age are non-negative integers. Cross-field validity order (expires_at > issued_at) is NOT expressible here: enforced by SEMANTIC_RULES in tools/validate_schemas.py.",
   "x-status": "PROVISIONAL",
   "type": "object",
   "additionalProperties": false,

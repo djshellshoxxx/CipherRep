@@ -19,8 +19,9 @@ Checks:
      record table in spec/message-contracts.md, carry x-blocked on every member, and invent no
      type/bounds keys (crypto fields stay untyped);
   8. per-profile input schemas under spec/schemas/profiles/ accept every well-formed fixture
-     input and reject every INVALID_ENCODING fixture input (KNOWN_SCHEMA_GAPS are listed, not
-     failed); lifecycle machine/event enums must equal the provisional registry machines/events.
+     input and reject every INVALID_ENCODING fixture input; cross-property rules JSON Schema
+     cannot express run as SEMANTIC_RULES in the validator; lifecycle machine/event enums must
+     equal the provisional registry machines/events.
 
 Uncovered fixture profiles are listed, not failed, unless --strict.
 Exit status 1 on any finding (fail closed). All registry facts are PROVISIONAL.
@@ -252,14 +253,20 @@ def check_state_machines(root, rep, sm, reasons):
 
 PROFILE_DIR = SCHEMA_DIR / "profiles"
 RECORD_DIR = SCHEMA_DIR / "records"
-# Fixture-evidenced constraints JSON Schema 2020-12 cannot express (cross-property comparison).
-# Reported as GAP, not failed. Each entry must stay INVALID_ENCODING and stay accepted by the
-# schema; if the schema starts rejecting it the entry is stale (finding).
-KNOWN_SCHEMA_GAPS = {
-    "fresh-expires-before-issued": (
-        "spec/identifiers-and-policy.md:11",
-        "validity is half-open [issued_at, expires_at): needs expires_at > issued_at, a cross-property comparison",
-    ),
+# Cross-property constraints JSON Schema 2020-12 cannot express, checked in the validator on the
+# fixture input after schema validation. Each returns a list of failure messages (empty = ok).
+def _sem_freshness(inp):
+    pres = inp.get("presentation") if isinstance(inp, dict) else None
+    if not isinstance(pres, dict):
+        return []
+    iss, exp = pres.get("issued_at"), pres.get("expires_at")
+    if type(iss) is int and type(exp) is int and exp <= iss:
+        return ["presentation.expires_at must be > issued_at: validity is half-open [issued_at, expires_at) (spec/identifiers-and-policy.md:11)"]
+    return []
+
+
+SEMANTIC_RULES = {
+    "P02-freshness": _sem_freshness,
 }
 # skeleton file under spec/schemas/records/ -> logical record name in spec/message-contracts.md.
 # "credential" is the task label; the spec names this record RatingCredential (message-contracts.md:8).
@@ -362,39 +369,30 @@ def check_profile_inputs(root, rep, fixture_docs, profiles, sm):
         stats[prof] = Counter()
         if prof == "P05-lifecycle":
             check_lifecycle_enums(rel, doc, sm, rep)
-    seen_gaps = set()
     for where, fx in fixture_docs:
         prof = fx.get("profile")
         if prof not in validators:
             continue
-        fid = fx.get("fixture_id", "?")
         exp = fx.get("expected") if isinstance(fx.get("expected"), dict) else {}
-        errs = sorted(validators[prof].iter_errors(fx.get("input")), key=lambda e: list(e.absolute_path))
+        inp = fx.get("input")
+        failures = [(("/".join(str(x) for x in e.absolute_path) or "<input>"), e.message[:160])
+                    for e in sorted(validators[prof].iter_errors(inp), key=lambda e: list(e.absolute_path))]
+        failures += [("<semantic>", m) for m in SEMANTIC_RULES.get(prof, lambda _i: [])(inp)]
         s = stats[prof]
         s["total"] += 1
         if exp.get("reason") == "INVALID_ENCODING":
             s["invalid_encoding"] += 1
-            if errs:
+            if failures:
                 s["rejected"] += 1
-                if fid in KNOWN_SCHEMA_GAPS:
-                    rep.add("profile-schema", where, f"{fid} is in KNOWN_SCHEMA_GAPS but the schema now rejects it: remove the stale entry")
-            elif fid in KNOWN_SCHEMA_GAPS:
-                seen_gaps.add(fid)
-                s["gap"] += 1
-                spec, why = KNOWN_SCHEMA_GAPS[fid]
-                print(f"GAP [{prof}] {where}: schema accepts INVALID_ENCODING fixture ({spec}): {why}")
             else:
                 rep.add("profile-schema", where, "INVALID_ENCODING fixture passes its input schema: schema too loose or fixture mislabelled")
         else:
             s["well_formed"] += 1
-            if errs:
-                e = errs[0]
-                loc = "/".join(str(x) for x in e.absolute_path) or "<input>"
-                rep.add("profile-schema", where, f"well-formed fixture (expected {exp.get('status')}) rejected at {loc}: {e.message[:160]}")
+            if failures:
+                loc, msg = failures[0]
+                rep.add("profile-schema", where, f"well-formed fixture (expected {exp.get('status')}) rejected at {loc}: {msg}")
             else:
                 s["accepted"] += 1
-    for fid in sorted(set(KNOWN_SCHEMA_GAPS) - seen_gaps):
-        rep.add("profile-schema", "KNOWN_SCHEMA_GAPS", f"{fid} matches no INVALID_ENCODING fixture: stale entry")
     return stats
 
 
@@ -729,6 +727,14 @@ def _mut_record_member_dropped(doc):
     doc["required"].remove("signature")
 
 
+def _mut_fresh_expiry_after_issue(doc):
+    doc["input"]["presentation"]["expires_at"] = 2500  # fixture becomes valid while labelled INVALID_ENCODING
+
+
+def _mut_fresh_expiry_before_issue(doc):
+    doc["input"]["presentation"]["expires_at"] = 999  # issued_at is 1000: well-formed fixture now violates half-open order
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -759,6 +765,9 @@ SELFTEST_CASES = [
     # record skeletons: no invented types (B1 blocks version); members must match message-contracts.md
     ("record-type-invented", lambda b: _mutate_json(b, "spec/schemas/records/authorization.skeleton.schema.json", _mut_record_type_invented), True),
     ("record-member-dropped", lambda b: _mutate_json(b, "spec/schemas/records/authorization.skeleton.schema.json", _mut_record_member_dropped), True),
+    # regression (B2-R1): expires_at > issued_at is enforced by the validator, not a KNOWN_SCHEMA_GAPS entry
+    ("fresh-invalid-order-accepted", lambda b: _mutate_json(b, "tests/fixtures/freshness/fresh-expires-before-issued.json", _mut_fresh_expiry_after_issue), True),
+    ("fresh-wellformed-order-broken", lambda b: _mutate_json(b, "tests/fixtures/freshness/fresh-within-bounds.json", _mut_fresh_expiry_before_issue), True),
 ]
 
 
@@ -801,7 +810,7 @@ def finish(rep, root, counts):
         for prof, s in counts["profile_stats"].items():
             print(f"profile input schema {prof}: fixtures={s['total']} well_formed={s['well_formed']} "
                   f"accepted={s['accepted']} invalid_encoding={s['invalid_encoding']} "
-                  f"rejected={s['rejected']} gap={s['gap']}")
+                  f"rejected={s['rejected']}")
         print(f"record skeletons checked: {counts['record_skeletons']} (crypto members untyped, x-blocked)")
         print(f"fixtures cross-checked: {counts['fixtures']} (mapping proposal-only: {counts['mapping_pending']})")
         print(f"lifecycle fixtures simulated={counts['lifecycle']} matched={counts['simulated']}")

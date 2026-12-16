@@ -18,4 +18,6 @@ This document fixes language-independent concepts, not cryptographic choices.
 - **Suite:** pinned algorithms, parameters, encodings and verification semantics.
 - **Policy:** versioned constraints on issuer trust, domain, threshold, count, snapshot freshness and revocation.
 
+**Note on "policy" vs "trust-policy" (PROPOSED, not normative):** the **Policy** entry above is the protocol term for versioned constraints. CR-ENG-001 §3 uses **trust-policy** for the deterministic multidimensional scoring module. A crate named `cipherrep-policy` would collide with the protocol term. Naming is an OWNER DECISION REQUIRED; see [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) Decision 2. Until decided, use "policy" for the protocol term and "trust-policy" only when quoting CR-ENG-001.
+
 The terms MUST NOT be conflated: encryption is not authenticity; a proof of a threshold is not a proof of completeness; pseudonymity is not Sybil resistance.

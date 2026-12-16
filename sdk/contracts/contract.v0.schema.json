@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cipherrep.invalid/sdk/contracts/contract.v0.schema.json",
+  "title": "CipherRep SDK language-neutral contract, v0 meta-schema",
+  "description": "Meta-schema for sdk/contracts/contract.v0.json. Status: CONTRACT-ONLY / PROVISIONAL. Uses only keywords supported by tools/validate_sdk_contracts.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractId", "contractVersion", "maturity", "normativeStatus", "sourceSpecs", "targets", "operations", "types", "errorModel", "versioning", "ownership", "serialization", "blockedDecisions", "blockedItems"],
+  "properties": {
+    "contractId": {"type": "string", "pattern": "^[a-z][a-z0-9.-]*$"},
+    "contractVersion": {"type": "string", "pattern": "^0\\.[0-9]+\\.[0-9]+$"},
+    "normativeStatus": {"type": "string", "minLength": 1},
+    "maturity": {"enum": ["CONTRACT-ONLY", "PROVISIONAL"]},
+    "sourceSpecs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "targets": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operation"}},
+    "types": {"type": "object", "additionalProperties": {"$ref": "#/$defs/typeDef"}},
+    "errorModel": {"$ref": "#/$defs/errorModel"},
+    "versioning": {"$ref": "#/$defs/versioning"},
+    "ownership": {"$ref": "#/$defs/ownership"},
+    "serialization": {"$ref": "#/$defs/serialization"},
+    "blockedDecisions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/blockedDecision"}},
+    "blockedItems": {"type": "array", "items": {"$ref": "#/$defs/blockedItem"}}
+  },
+  "$defs": {
+    "maturity": {"enum": ["CONTRACT-ONLY", "PROVISIONAL"]},
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "purpose", "maturity", "status", "blockedBy", "inputs", "outputs", "errors"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
+        "purpose": {"type": "string", "minLength": 1},
+        "maturity": {"$ref": "#/$defs/maturity"},
+        "status": {"enum": ["blocked", "unblocked"]},
+        "blockedBy": {"type": "array", "items": {"type": "string"}},
+        "scope": {"type": "string"},
+        "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
+        "outputs": {"type": "object", "additionalProperties": {"type": "string"}},
+        "errors": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
+        "notes": {"type": "string"}
+      }
+    },
+    "typeDef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields"],
+      "properties": {
+        "description": {"type": "string"},
+        "fields": {"type": "object", "additionalProperties": {"$ref": "#/$defs/field"}}
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "required": {"type": "boolean"},
+        "x-blocked": {"type": "array", "items": {"type": "string"}},
+        "description": {"type": "string"}
+      }
+    },
+    "errorModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["categories", "verifierStatuses", "codes"],
+      "properties": {
+        "categories": {"type": "array", "minItems": 6, "items": {"type": "string"}},
+        "verifierStatuses": {"type": "array", "minItems": 5, "items": {"type": "string"}},
+        "codes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/errorEntry"}}
+      }
+    },
+    "errorEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "category", "verifierStatus", "mappingStatus", "proposed", "source"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "category": {"type": "string"},
+        "verifierStatus": {"type": ["string", "null"]},
+        "mappingStatus": {"enum": ["explicit-in-spec", "implied-by-status-definition", "undecided", "sdk-only"]},
+        "proposed": {"type": "boolean"},
+        "source": {"type": "string", "minLength": 1}
+      }
+    },
+    "versioning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheme", "major", "minor", "critical", "negotiation"],
+      "properties": {
+        "scheme": {"type": "string"},
+        "major": {"type": "string"},
+        "minor": {"type": "string"},
+        "critical": {"type": "string"},
+        "negotiation": {"type": "string"},
+        "status": {"$ref": "#/$defs/maturity"}
+      }
+    },
+    "ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cAbi", "threadSafety", "globalState", "zeroization"],
+      "properties": {
+        "cAbi": {"type": "object"},
+        "threadSafety": {"type": "string", "minLength": 1},
+        "globalState": {"type": "string", "minLength": 1},
+        "zeroization": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string"}}}
+      }
+    },
+    "serialization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "status", "canonicalBytes"],
+      "properties": {
+        "format": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/maturity"},
+        "integerRange": {"type": "string"},
+        "canonicalBytes": {"type": "object", "required": ["status", "blockedBy"], "properties": {"status": {"type": "string"}, "blockedBy": {"type": "array", "items": {"type": "string"}}}}
+      }
+    },
+    "blockedDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "status"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "source": {"type": "string"}
+      }
+    },
+    "blockedItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "item", "blockedBy"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+        "item": {"type": "string", "minLength": 1},
+        "blockedBy": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

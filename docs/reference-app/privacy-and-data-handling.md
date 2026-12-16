@@ -25,7 +25,7 @@
    - Never log witness-like values, challenge values or any future proof bytes.
    - The MOCK banner is written to every output channel.
    - No network logging, because R-B has no network access.
-6. **Output reasons do not reveal inputs.** Reason codes are fixed vocabulary from `spec/verifier-outcomes.md`. Free-text detail is not added. The "public error detail policy" is undecided, so no detail beyond the code is shown.
+6. **Reason codes are fixed vocabulary and are intended not to reveal private witness information** ([spec/verifier-outcomes.md](../../spec/verifier-outcomes.md), line 13). Input-property leakage through reason codes is not assessed (D5). For example, a fixed `STALE_SNAPSHOT` or `REPLAYED_CHALLENGE` discloses something about the input. Free-text detail is not added. The "public error detail policy" is undecided, so no detail beyond the code is shown.
 7. **No retention of verifier state.** The `ChallengeStore` in R-B is an in-memory test double. It is not persisted. Replay state across runs is undecided.
 8. **Fail closed on unknown input.** Unknown fields, unknown suites or unknown versions produce UNSUPPORTED or INVALID, never a silent accept. (Matches the existing gate behavior.)
 

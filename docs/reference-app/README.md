@@ -45,17 +45,17 @@ The plan cannot move past the stage noted for each item without an owner decisio
 | W | Dependency policy for the app's CLI (any parser or library). Requires a `THIRD-PARTY-NOTICES.md` entry and a license check | PROPOSED here; [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) | R-B |
 | A | Layer for the app crate. The PROVISIONAL map cites ADR-0010, which is not on this branch | [crates/layers.json](../../crates/layers.json) | R-B |
 | M | Mock output banner wording and the rule that a real-mode envelope is a different schema | PROPOSED in [architecture.md](architecture.md) | R-B |
-
+| LC | Field that carries a lifecycle `INVALID` result. PROPOSED default: `lifecycle_gate`, never `status` | PROPOSED in [architecture.md](architecture.md), section 5.1, rule 7 | R-B |
 ## How to check this plan
 
 These are the repository checks that apply to this directory:
 
 ```text
 python3 -I tools/validate_docs.py
-grep -rniE "anonymous|unlinkab|unbreakable|guarantee|production-ready|/home/user|/tmp/" docs/reference-app/
+grep -rniE "anonymous|unlinkab|unbreakable|guarantee|production-ready|secure|private|/home/user|/tmp/" docs/reference-app/
 ```
 
-The second command is expected to return only negated or qualified uses (for example "no unlinkability claim"). Every hit must be read in context.
+The second command is expected to return only negated or qualified uses (for example "no unlinkability claim"). Every hit must be read in context. The grep is manual. `validate_docs.py` does not run it and does not detect fixture-citation drift either.
 
 The fixture-to-scenario check (each fixture id in [demo-scenarios.md](demo-scenarios.md) exists, and its expected status and reason match the fixture) is a manual one-off check. It is not committed to the repository and is not part of `validate_docs.py`.
 

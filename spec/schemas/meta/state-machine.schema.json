@@ -11,7 +11,7 @@
     "$id": {"type": "string"},
     "registry_id": {"const": "state-machines"},
     "registry_version": {"const": "0"},
-    "stability": {"enum": ["normative", "provisional", "proposed"]},
+    "stability": {"enum": ["provisional", "proposed"]},
     "source": {"type": "array", "minItems": 1, "items": {"type": "string"}},
     "machines": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/machine"}}
   },
@@ -46,7 +46,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/name"},
         "status": {"enum": ["provisional", "undecided"]},
-        "stability": {"enum": ["normative", "provisional", "proposed"]},
+        "stability": {"enum": ["provisional", "proposed"]},
         "provisional": {"type": "boolean"},
         "states": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
         "initial": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/name"}]},
@@ -79,6 +79,7 @@
           "else": {
             "properties": {
               "provisional": {"const": true},
+              "stability": {"const": "provisional"},
               "initial": {"$ref": "#/$defs/name"},
               "events": {"type": "array", "minItems": 1},
               "edges": {"type": "array", "minItems": 1},

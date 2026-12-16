@@ -30,7 +30,7 @@ migrated here.
 
 | class | meaning |
 |---|---|
-| `normative` | Not used. Nothing is normative until a decision is accepted (ADR). |
+| `normative` | Rejected by both meta-schemas (`enum` is `provisional`, `proposed`). Nothing is normative until an ADR is accepted and the meta-schemas are changed in the same reviewed change. |
 | `provisional` | Stated in a draft spec, or fixed by the executable fixtures, but unreviewed. Labelled PROVISIONAL. |
 | `proposed` | Derived by analysis or only mentioned in a non-authoritative place (e.g. `error-codes.md` draft categories). Needs a decision before use. |
 
@@ -69,9 +69,14 @@ python3 -m venv /path/outside/repo/venv
 /path/outside/repo/venv/bin/python -I tools/validate_schemas.py --selftest   # mutation regression cases
 ```
 
-Checks: (1) every `*.schema.json` is a valid Draft 2020-12 schema; (2) the
-registries validate against their meta-schemas; (3) the spec's status set, suggested
-codes and explicit outcome mappings match the registry; (4) every status/reason in
+Checks: (0) the installed `jsonschema` equals the exact `jsonschema==` pin in
+`tools/requirements.txt` (mismatch is a finding); (1) every `*.schema.json` is a valid
+Draft 2020-12 schema; (2) the registries validate against their meta-schemas (a registry
+that fails this is not semantically checked, so no traceback; findings only); (3) the spec's status set, suggested
+codes and explicit outcome mappings match the registry. Proposals (`proposed_status`) live
+only in the registry: the validator requires a failure status, never `VALID`, and does not
+pin any proposal in code (the `TRUST_DATA_UNAVAILABLE` -> `INDETERMINATE` inference is
+PROVISIONAL until B9c is decided); (4) every status/reason in
 fixture expectations is in the registry, with a matching mapping where one is stated,
 and `fixtures_using` is current; (5) a table-driven simulator replays every
 `P05-lifecycle` fixture against `state-machines.v0.json`; (6) machine edges, states,
@@ -93,8 +98,9 @@ The simulator is independent of `tools/check_fixtures.*` and does not read it.
 4. For a machine, add edges that appear in the mermaid diagram. A new edge that
    is not in the diagram fails the validator. Change the diagram in the same
    (reviewed) change if the spec itself is updated.
-5. Keep `stability` at `provisional` or `proposed`. Promotion to `normative` needs an
-   accepted ADR (see `docs/decision-register.md`).
+5. Keep `stability` at `provisional` or `proposed`. The meta-schemas reject `normative`;
+   promotion needs an accepted ADR (see `docs/decision-register.md`) and a reviewed
+   meta-schema change. Machines with `status: provisional` must carry `stability: provisional`.
 
 ## Blocked (cannot be written as final schemas yet)
 

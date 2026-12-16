@@ -21,7 +21,7 @@ Exit status 1 on any finding (fail closed). All registry facts are PROVISIONAL.
 """
 import argparse
 import contextlib
-import copy
+import importlib.metadata
 import io
 import json
 import re
@@ -43,8 +43,6 @@ REQUIRED_CONFLICTS = {
     "C3": ("POLICY_MISMATCH", "INVALID_ENCODING"),
     "C4": ("INVALID_TRANSITION", "INVALID_ENCODING"),
 }
-# Proposals pinned to the analysis in spec/verifier-outcomes.md (PROVISIONAL).
-PINNED_PROPOSALS = {"TRUST_DATA_UNAVAILABLE": "INDETERMINATE"}
 MACHINE_LIST_KEYS = ("states", "events", "edges", "terminal", "transition_failures")
 
 try:
@@ -61,6 +59,27 @@ class Report:
     def add(self, category, where, msg):
         self.findings.append((category, where, msg))
         print(f"FINDING [{category}] {where}: {msg}")
+
+
+def check_pin(root, rep):
+    """Assert the installed jsonschema equals the exact pin in tools/requirements.txt (fail closed)."""
+    req = root / "tools/requirements.txt"
+    try:
+        text = req.read_text(encoding="utf-8")
+    except OSError as exc:
+        rep.add("setup", "tools/requirements.txt", f"cannot read pin file: {exc}")
+        return
+    pins = re.findall(r"^\s*jsonschema==([A-Za-z0-9.+!_-]+)\s*$", text, flags=re.MULTILINE)
+    if len(pins) != 1:
+        rep.add("setup", "tools/requirements.txt", f"expected exactly one 'jsonschema==' pin, found {len(pins)}")
+        return
+    try:
+        installed = importlib.metadata.version("jsonschema")
+    except importlib.metadata.PackageNotFoundError:
+        rep.add("setup", "jsonschema", "not installed; run: pip install -r tools/requirements.txt")
+        return
+    if installed != pins[0]:
+        rep.add("setup", "jsonschema", f"installed {installed} != pinned {pins[0]} in tools/requirements.txt")
 
 
 def load_json(path, rep):
@@ -237,6 +256,8 @@ def main(argv=None):
     rep = Report()
     sdir = root / SCHEMA_DIR
 
+    check_pin(root, rep)
+
     # 1. metaschema-check every schema; every JSON under spec/schemas must parse
     schema_files = sorted(sdir.rglob("*.schema.json"))
     for p in sorted(sdir.rglob("*.json")):
@@ -259,6 +280,7 @@ def main(argv=None):
             if not (sdir / "registry" / name).exists():
                 rep.add("registry", f"spec/schemas/registry/{name}", "missing registry file")
         return finish(rep, root, counts=None)
+    meta_before = len(rep.findings)
     pairs = [(outcomes_doc, meta_dir / "registry-outcomes.schema.json", "outcomes.v0.json"),
              (sm_doc, meta_dir / "state-machine.schema.json", "state-machines.v0.json")]
     for doc, meta_path, name in pairs:
@@ -281,7 +303,12 @@ def main(argv=None):
         if doc.get("$id") != want:
             rep.add("id", rel, f"$id {doc.get('$id')!r} != {want!r}")
 
+    # fail closed: a registry that violates its meta-schema is not semantically checked (no KeyError)
+    meta_failed = any(f[0] == "registry-schema" for f in rep.findings[meta_before:])
+
     # semantic registry checks
+    if meta_failed:
+        return finish(rep, root, counts=None)
     statuses = {s["id"] for s in outcomes_doc["statuses"]}
     fixture_only = {s["id"] for s in outcomes_doc["fixture_only_statuses"]}
     reasons = {}
@@ -306,8 +333,6 @@ def main(argv=None):
         prop = r.get("proposed_status")
         if prop is not None and (prop not in statuses or prop == "VALID"):
             rep.add("proposal", f"outcomes.v0.json:{r['code']}", f"proposed_status {prop} not a failure status")
-        if r["code"] in PINNED_PROPOSALS and prop != PINNED_PROPOSALS[r["code"]]:
-            rep.add("proposal", f"outcomes.v0.json:{r['code']}", f"proposed_status {prop} != pinned {PINNED_PROPOSALS[r['code']]}")
     spec_map = check_spec_outcomes(root, rep, statuses, reasons)
     for code, r in reasons.items():
         if r["status"] is not None and r["status"] not in statuses:
@@ -488,6 +513,38 @@ def _mut_fixture_expected_string(base):
     raise AssertionError("no fixture to mutate")
 
 
+def _mut_machine_stability(mid, value):
+    def fn(doc):
+        next(m for m in doc["machines"] if m["id"] == mid)["stability"] = value
+    return fn
+
+
+def _mut_reason_stability(code, value):
+    def fn(doc):
+        next(r for r in doc["reasons"] if r["code"] == code)["stability"] = value
+    return fn
+
+
+def _mut_top_stability(value):
+    def fn(doc):
+        doc["stability"] = value
+    return fn
+
+
+def _mut_drop_key(key):
+    def fn(doc):
+        doc.pop(key, None)
+    return fn
+
+
+def _mutate_text(base, rel, old, new):
+    path = base / rel
+    text = path.read_text(encoding="utf-8")
+    if old not in text:
+        raise AssertionError(f"{old!r} not in {rel}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -501,6 +558,16 @@ SELFTEST_CASES = [
     ("flip-terminal", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_flip_terminal), True),
     ("skeleton-provisional-null-edges", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_snapshot_null), True),
     ("fixture-expected-not-object", _mut_fixture_expected_string, True),
+    # regression: stability promotion to normative must be rejected by the meta-schemas (B1-F1)
+    ("machine-stability-normative", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_machine_stability("authorization", "normative")), True),
+    ("reason-stability-normative", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_reason_stability("TRUST_DATA_UNAVAILABLE", "normative")), True),
+    ("registry-stability-normative", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_top_stability("normative")), True),
+    # regression: a meta-schema failure must be reported as a finding, not a KeyError traceback (B1-F2)
+    ("missing-reasons-key", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_drop_key("reasons")), True),
+    # regression: jsonschema pin is asserted against tools/requirements.txt (B1-F4)
+    ("jsonschema-pin-mismatch", lambda b: _mutate_text(b, "tools/requirements.txt", "jsonschema==4.26.0", "jsonschema==0.0.0"), True),
+    # regression: proposals live in the registry only; a non-pinned failure-status proposal is not a finding (B1-F3)
+    ("proposal-registry-only", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_proposed("TRUST_DATA_UNAVAILABLE", "UNSUPPORTED")), False),
 ]
 
 
@@ -514,6 +581,8 @@ def run_selftest():
             base = Path(td)
             shutil.copytree(src / "spec", base / "spec")
             shutil.copytree(src / "tests/fixtures", base / "tests/fixtures")
+            (base / "tools").mkdir()
+            shutil.copy(src / "tools/requirements.txt", base / "tools/requirements.txt")
             if mutate is not None:
                 mutate(base)
             buf = io.StringIO()

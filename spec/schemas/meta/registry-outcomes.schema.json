@@ -19,7 +19,7 @@
     "aliases_conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}
   },
   "$defs": {
-    "stability": {"enum": ["normative", "provisional", "proposed"]},
+    "stability": {"enum": ["provisional", "proposed"], "description": "normative is rejected until an accepted ADR changes this meta-schema."},
     "outcome": {"enum": ["VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE"]},
     "status_entry": {
       "type": "object",

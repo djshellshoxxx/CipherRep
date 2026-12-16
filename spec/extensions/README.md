@@ -52,7 +52,7 @@ PROPOSED: optional extensions MUST NOT be required for basic interoperability. T
 | 05.1 Transport independence | core-required (principle); adapters optional | needs-decision | canonical encoding |
 | 05.2 Synchronization | core-required | needs-decision | set completeness; sync protocol; rollback reference |
 | 05.3 Optional blockchain | optional | defer | commitment-only scope; reorg policy |
-| 06.1 Suite evaluation | deferred | defer | no suite selected; audit gate |
+| 06.1 Suite evaluation | deferred | defer | set completeness; no suite selected; audit gate |
 | 06.2 Cryptographic agility | core-required (pinning); migration optional | needs-decision | SuiteStatus source; migration authentication |
 | 07.1 Economic use cases | optional | defer | DomainPolicy; adverse reason codes |
 | 07.2 Project interoperability | optional | needs-decision | OWNER: approval clause vs native-issuance-policy.md:13; project names |

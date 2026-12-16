@@ -85,7 +85,7 @@ flowchart TD
  A[Receive policy request] --> B[Inspect purpose and disclosure]
  B --> C{Voluntary consent?}
  C -->|No| D[Decline without presentation]
- C -->|Yes| E[Validate policy and evidence (completeness is an open decision)]
+ C -->|Yes| E["Validate policy and evidence (completeness is an open decision)"]
  E --> F{Supported and fresh?}
  F -->|No| G[Return explicit failure or indeterminate]
  F -->|Yes| H[Generate scoped proof]

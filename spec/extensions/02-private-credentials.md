@@ -27,7 +27,7 @@ flowchart TD
 
 Reject omitted ratings, invalid witnesses, replay and changed audience; measure metadata leakage.
 
-PROPOSED measurable form (N not calibrated): 100% of N fixtures with an omitted rating return INCOMPLETE_SNAPSHOT (verifier-outcomes.md); changed audience or replay fail with AUDIENCE_MISMATCH or a replay code still to be defined (REPLAYED_CHALLENGE is not in verifier-outcomes.md); leakage measurement method TBD.
+PROPOSED measurable form (N not calibrated): 100% of N fixtures with an omitted rating return INCOMPLETE_SNAPSHOT (verifier-outcomes.md); changed audience fails with AUDIENCE_MISMATCH and replay fails with REPLAYED_CHALLENGE (INVALID; verifier-outcomes.md); leakage measurement method TBD.
 
 ### Open decisions
 

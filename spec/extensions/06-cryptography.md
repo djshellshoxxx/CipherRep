@@ -34,6 +34,7 @@ PROPOSED measurable form (N not calibrated): suite selection gate: independent v
 ### Open decisions
 
 - OWNER DECISION REQUIRED: no suite is selected. Any selection needs independent review and audit.
+- Set completeness is an open decision (protocol.md §12; aggregation-integrity.md). The authenticated-set requirement above is not satisfiable until it is decided; no complete-set claim is made here.
 - Homomorphic aggregation does not prove correctness (protocol.md §7); the commitment profile must not be labelled homomorphic.
 - Experimental FHE and post-quantum candidates: research only.
 - No custom cryptography; candidate list is not a recommendation.

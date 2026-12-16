@@ -23,7 +23,7 @@ Fixture files MUST clearly distinguish arithmetic/mock fixtures from cryptograph
 |---|---|---|---|---|
 | R0-arithmetic | `arithmetic/` | 14 | 7 | 21 |
 | P06-version-gate | `version-gate/` | 15 | 6 | 21 |
-| P05-lifecycle | `lifecycle/` | 18 | 6 | 24 |
-| P02-policy-binding | `policy/` | 15 | 6 | 21 |
+| P05-lifecycle | `lifecycle/` | 18 | 4 | 22 |
+| P02-policy-binding | `policy/` | 15 | 7 | 22 |
 | P02-freshness | `freshness/` | 16 | 5 | 21 |
-| **all** | | **78** | **30** | **108** |
+| **all** | | **78** | **29** | **107** |

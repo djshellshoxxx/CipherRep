@@ -22,6 +22,6 @@
     "status": "INVALID",
     "reason": "INVALID_ENCODING"
   },
-  "spec_ref": "spec/identifiers-and-policy.md:3",
-  "notes": "Typed identifier suite_id is required. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+  "spec_ref": "spec/verifier-outcomes.md:24",
+  "notes": "Typed identifier suite_id is required (identifiers-and-policy.md:3). Missing field is an encoding failure, first in the provisional check precedence (verifier-outcomes.md:24). PROVISIONAL mapping. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
 }

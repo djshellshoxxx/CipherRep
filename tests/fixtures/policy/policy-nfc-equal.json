@@ -1,6 +1,6 @@
 {
   "fixture_version": "0.2",
-  "fixture_id": "policy-nfc-equal-both",
+  "fixture_id": "policy-nfc-equal",
   "profile": "P02-policy-binding",
   "kind": "policy-binding-mock",
   "input": {
@@ -23,5 +23,5 @@
     "status": "CONTINUE"
   },
   "spec_ref": "spec/identifiers-and-policy.md:13",
-  "notes": "Equal NFC strings on both sides pass; normalization is not applied. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+  "notes": "Both sides carry the same NFC bytes (precomposed e-acute). Equal bytes pass; normalization is not applied. The NFD-vs-NFC mismatch is policy-id-unicode-nfd-vs-nfc. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
 }

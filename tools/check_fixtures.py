@@ -275,6 +275,7 @@ def main(argv):
     errors = []
     schema = load_strict(SCHEMA.read_bytes())
     seen = {}
+    dedupe = {}
     paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
     for p in paths:
         rel = p.relative_to(ROOT)
@@ -305,6 +306,12 @@ def main(argv):
         got, want = (status, reason, final), (exp["status"], exp.get("reason"), exp.get("final_state"))
         if got != want:
             errors.append(f"{rel}: evaluator gave {got}, fixture expects {want}")
+        # Regression guard (R4 C2 review F2): a fixture that repeats another's profile, input and
+        # expected adds no coverage. Notes/ids may differ; the checked tuple may not repeat.
+        dup_key = (doc["profile"], json.dumps(doc["input"], sort_keys=True), json.dumps(exp, sort_keys=True))
+        if dup_key in dedupe:
+            errors.append(f"{rel}: duplicates {dedupe[dup_key]} (same profile, input and expected)")
+        dedupe.setdefault(dup_key, rel)
     for e in errors:
         print(e)
     print(f"checked {len(paths)} fixture(s); {len(errors)} finding(s)")

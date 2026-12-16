@@ -1,0 +1,21 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "gate-major-zero-supported",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 0
+    },
+    "message": {
+      "major": 0,
+      "minor": 0,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/versioning-and-compatibility.md:41",
+  "notes": "Version numbers are non-negative integers; 0 is valid and matches exactly. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

@@ -1,0 +1,106 @@
+# rust-ci: Rust format, lint, tests, boundary and license checks, and the cross-evaluator comparison.
+#
+# Build discipline: the release conformance runner is built ONCE in job rust, uploaded as an artifact,
+# and reused by job cross-eval via tools/compare_evaluators.py --rust-bin (no second cargo build there).
+# First-party actions only, read-only token, no secrets, no release or publish steps.
+#
+# PATH FILTER / REQUIRED CHECKS: this workflow is path-filtered, so a docs-only change does NOT start it
+# and reports no rust or cross-eval check at all. Do not mark rust or cross-eval as required status
+# checks in branch protection unless they can be satisfied when skipped. The always-running
+# docs-validation workflow is the check that is always reported. Within this file, cross-eval uses
+# needs: rust; if rust fails, cross-eval is skipped (not failed).
+#
+# Runtime budget estimate: rust ~10 min cold cache / ~5 min warm; cross-eval ~3 min. UNVERIFIED until first run.
+# Toolchain: uses the runner's preinstalled stable cargo. Workspace rust-version is 1.97; if the runner
+# stable is older the build fails (UNVERIFIED; no toolchain action is allowed by the first-party allowlist).
+name: rust-ci
+
+on:
+  push:
+    branches: [main, "dev/**"]
+    paths:
+      - "crates/**"
+      - "Cargo.*"
+      - "tests/**"
+      - "tools/**"
+      - "spec/schemas/**"
+      - "THIRD-PARTY-NOTICES.md"
+      - ".github/workflows/rust-ci.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.*"
+      - "tests/**"
+      - "tools/**"
+      - "spec/schemas/**"
+      - "THIRD-PARTY-NOTICES.md"
+      - ".github/workflows/rust-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Restore cargo registry and git cache (never target/)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}"
+          restore-keys: "cargo-${{ runner.os }}-"
+      - name: Toolchain versions
+        run: rustc --version && cargo --version
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked --jobs 2 -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked --jobs 2
+      - name: Build conformance runner (release, built once, reused by cross-eval)
+        run: cargo build --release --locked -p cipherrep-conformance --jobs 2
+      - name: Module boundary check
+        run: python3 tools/check_module_boundaries.py
+      - name: License and notices check
+        run: python3 tools/check_licenses.py
+      - name: Upload conformance runner artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cipherrep-conformance
+          path: target/release/cipherrep-conformance
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-eval:
+    needs: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Download conformance runner artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cipherrep-conformance
+          path: "${{ runner.temp }}/conformance"
+      - name: Restore execute bit (artifacts do not keep it)
+        run: chmod +x "$RUNNER_TEMP/conformance/cipherrep-conformance"
+      - name: Cross-evaluator comparison (python, node, rust)
+        run: python3 tools/compare_evaluators.py --rust-bin "$RUNNER_TEMP/conformance/cipherrep-conformance"

@@ -9,6 +9,8 @@ Files:
 - `contract.v0.json`: machine-readable contract (operations, types, error model, versioning, ownership, serialization, blocked items).
 - `contract.v0.schema.json`: meta-schema for the contract.
 - `targets/*.md`: one document per target (`rust`, `wasm-typescript`, `python`, `go`, `c-abi`, `evm`).
+- `targets/*.md` tables: one row per operation; the row status and blockers must match the contract (after `targetOverrides`).
+- `tests/test_validate_sdk_contracts.py`: regression tests for the validator (mutation tests on a copy). Run with `python3 -I sdk/contracts/tests/test_validate_sdk_contracts.py`.
 - `../../tools/validate_sdk_contracts.py`: checks the contract, error references, blocked items and target coverage.
 
 ## Architecture
@@ -58,7 +60,17 @@ Blocked items name the decision that blocks them:
 | D3 | Crypto suite: encryption, commitments, proof system, setup, key lifecycle | verify_presentation, validate_credential, zeroization hooks, EVM verifier |
 | D4 | Canonical wire encoding and transcript | verify_presentation, validate_credential, canonical bytes |
 | D5 | Leakage, freshness and revocation policy | privacy, freshness and revocation claims |
-| B1, B2 | Not defined anywhere in this repository (reserved placeholders) | nothing currently |
+| B1, B2 | Not defined anywhere in this repository (reserved placeholders) | nothing; the validator rejects them as blockers while their status is UNDEFINED |
+
+## Operation interface fields (CR-ENG-002)
+
+Every operation carries the eight `crEng002` fields that CR-ENG-002 requires for interface contracts: preconditions, cancellation, concurrency, resource limits, side effects, atomicity, retry semantics and unknown-outcome recovery. Values are PROVISIONAL SDK proposals where no spec fixes them. A value starting with `UNDECIDED` names an owner in brackets. A value starting with `BLOCKED` names the blocking decisions in brackets, and the operation must be blocked by them.
+
+Error categories follow the CR-ENG-002 category names. The assignment of a category to each error code is an SDK proposal (`categoryStatus: PROVISIONAL`). CR-ENG-002 gives the category names only and no code-to-category table.
+
+## Per-target overrides
+
+`targetOverrides` lets one target block an operation that is unblocked in the reference contract. The EVM verifier uses it for every operation, because it is an interface stub blocked by D3. Overrides can only add blockers, never remove them. The target doc table must show the effective status.
 
 ## Stability policy
 
@@ -75,4 +87,4 @@ Blocked items name the decision that blocks them:
 - Only VALID authorizes a positive claim. UNSUPPORTED, STALE and INDETERMINATE must never be coerced to true.
 - `evaluate_policy` is a mock, non-cryptographic evaluation for fixtures.
 - Clock-skew tolerance, snapshot governance, multi-major negotiation and revocation semantics are undecided and are not modelled.
-- The CR-ENG-002 error categories come from an external draft (PR #10), not from this repository's `main`.
+- The CR-ENG-002 interface fields and error categories come from an external draft (PR #10), not from this repository's `main`. Its category-to-code assignments are an SDK proposal.

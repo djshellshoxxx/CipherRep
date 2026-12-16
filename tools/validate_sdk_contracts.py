@@ -10,9 +10,16 @@ Checks the language-neutral SDK contract under sdk/contracts/:
     errorModel code is either in the reason list of spec/verifier-outcomes.md or is
     flagged "proposed": true. Explicit spec status mappings are cross-checked.
   * every operation has status blocked|unblocked; blocked items name blocking decisions
-    drawn from blockedDecisions (D3, D4, D5, B1, B2); opaque-bytes fields are x-blocked.
-  * every target doc in sdk/contracts/targets/ has the required sections and mentions
-    every operation id.
+    drawn from blockedDecisions (D3, D4, D5, B1, B2). A decision whose status is UNDEFINED
+    cannot block anything. opaque-bytes fields are x-blocked, and any operation whose
+    inputs/outputs transitively reference such a type must be blocked by all of them.
+  * every operation carries the CR-ENG-002 interface fields (crEng002). UNDECIDED values
+    name an owner or blocker; BLOCKED values name blockers the operation is blocked by.
+  * ownership.zeroization.blockedItem and serialization.canonicalBytes.blockedBy resolve.
+  * targetOverrides only narrow an operation (add blockers); the effective status per
+    target is checked against that target's operation table row.
+  * every target doc in sdk/contracts/targets/ has the required sections and one table row
+    per operation whose status and blocker cells match the effective contract status.
 Exit status is 1 on any finding (fail closed). Use --root DIR to validate a copy, for
 mutation tests. Contains no cryptographic code.
 """
@@ -35,7 +42,14 @@ MAPPING_STATUSES = ("explicit-in-spec", "implied-by-status-definition", "undecid
 MATURITY_LABELS = ("CONTRACT-ONLY", "PROVISIONAL")
 REQUIRED_OPERATIONS = (
     "init", "negotiate_version", "load_policy", "evaluate_policy", "verify_presentation",
-    "validate_credential", "lifecycle_apply_event", "conformance_run",
+    "validate_credential", "lifecycle_apply_event", "conformance_run", "handle_release",
+)
+REQUIRED_ERRORS = {
+    "lifecycle_apply_event": ("AUTHORIZATION_ALREADY_CONSUMED",),  # spec/lifecycle-contracts.md: MUST NOT consume twice
+}
+CRENG_KEYS = (
+    "preconditions", "cancellation", "concurrency", "resourceLimits",
+    "sideEffects", "atomicity", "retrySemantics", "unknownOutcomeRecovery",
 )
 TARGETS = {
     "rust": "rust.md",
@@ -175,13 +189,73 @@ def check_type_expr(expr, type_names, where, findings):
     findings.append(f"{where}: unknown type expression {expr!r}")
 
 
-def check_blockers(ids, where, findings):
+def check_blockers(ids, where, decisions, findings):
     if not isinstance(ids, list) or not ids:
         findings.append(f"{where}: blocked item must name a blocking decision ({'/'.join(BLOCKERS)})")
         return
     for b in ids:
         if b not in BLOCKERS:
             findings.append(f"{where}: unknown blocking decision {b!r}")
+        elif (decisions.get(b) or {}).get("status") == "UNDEFINED":
+            findings.append(f"{where}: blocking decision {b} is UNDEFINED and cannot block anything")
+
+
+def bracket_tokens(text):
+    """Tokens of the first [...] group in a CR-ENG-002 value, or None."""
+    m = re.search(r"\[([^\]]*)\]", text)
+    return None if m is None else [t.strip() for t in m.group(1).split(",") if t.strip()]
+
+
+def type_refs(expr):
+    if expr.startswith("ref:"):
+        return [expr[len("ref:"):]]
+    if expr.startswith("list:"):
+        return type_refs(expr[len("list:"):])
+    return []
+
+
+def closure_blockers(types, tname, seen=None):
+    """x-blocked decisions reachable from a type through ref:/list: edges."""
+    seen = set() if seen is None else seen
+    if tname in seen or tname not in types:
+        return set()
+    seen.add(tname)
+    out = set()
+    for fdef in types[tname].get("fields", {}).values():
+        ftype = fdef.get("type", "")
+        if ftype in ("opaque-bytes", "list:opaque-bytes"):
+            out.update(fdef.get("x-blocked", []))
+        for ref in type_refs(ftype):
+            out |= closure_blockers(types, ref, seen)
+    return out
+
+
+def effective_status(contract, target, oid):
+    """(status, blockers) for an operation as seen by one target, after targetOverrides."""
+    op = next(o for o in contract["operations"] if o.get("id") == oid)
+    status, blockers = op.get("status"), list(op.get("blockedBy", []))
+    ov = contract.get("targetOverrides", {}).get(target, {}).get(oid)
+    if ov:
+        status = "blocked"
+        blockers = blockers + [b for b in ov.get("blockedBy", []) if b not in blockers]
+    return status, blockers
+
+
+def check_creng(op, where, findings):
+    creng = op.get("crEng002", {})
+    for key in CRENG_KEYS:
+        value = creng.get(key)
+        if not isinstance(value, str) or not value:
+            findings.append(f"{where}.crEng002.{key}: missing or empty")
+            continue
+        if value.startswith("UNDECIDED"):
+            tokens = bracket_tokens(value) or []
+            if not any(t.startswith("owner:") or t in BLOCKERS for t in tokens):
+                findings.append(f"{where}.crEng002.{key}: UNDECIDED must name a blocker or owner in [...]")
+        elif value.startswith("BLOCKED"):
+            tokens = bracket_tokens(value)
+            if op.get("status") != "blocked" or not tokens or not all(t in op.get("blockedBy", []) for t in tokens):
+                findings.append(f"{where}.crEng002.{key}: BLOCKED must name blockers the operation is blocked by")
 
 
 def check_error_model(contract, spec_codes, findings):
@@ -232,8 +306,9 @@ def check_contract(root, findings):
     if outcomes is None:
         return contract
     spec_codes = spec_reason_codes(outcomes)
+    decisions = contract.get("blockedDecisions", {})
 
-    if set(contract.get("blockedDecisions", {})) != set(BLOCKERS):
+    if set(decisions) != set(BLOCKERS):
         findings.append(f"{CONTRACT_REL}: blockedDecisions keys must equal {'/'.join(BLOCKERS)}")
     for rel in contract.get("sourceSpecs", []):
         if not (root / rel).exists():
@@ -249,7 +324,17 @@ def check_contract(root, findings):
             where = f"{CONTRACT_REL}: types.{tname}.{fname}"
             check_type_expr(fdef.get("type", ""), types, where, findings)
             if fdef.get("type") in ("opaque-bytes", "list:opaque-bytes"):
-                check_blockers(fdef.get("x-blocked"), where + " (opaque-bytes)", findings)
+                check_blockers(fdef.get("x-blocked"), where + " (opaque-bytes)", decisions, findings)
+
+    verifier_enum = "enum:" + "|".join(STATUSES)
+    target_enum = "enum:" + "|".join(TARGETS)
+    for tname, fname, want, label in (
+        ("ConformanceResult", "status", verifier_enum, "ConformanceResult.status must be the verifier status enum"),
+        ("ConformanceRequest", "target", target_enum, "ConformanceRequest.target must be the target enum"),
+    ):
+        got = types.get(tname, {}).get("fields", {}).get(fname, {}).get("type")
+        if got != want:
+            findings.append(f"{CONTRACT_REL}: {label} (got {got!r})")
 
     ops = contract.get("operations", [])
     op_ids = [op.get("id") for op in ops]
@@ -264,27 +349,57 @@ def check_contract(root, findings):
         if status not in ("blocked", "unblocked"):
             findings.append(f"{where}: status must be blocked or unblocked, got {status!r}")
         if status == "blocked":
-            check_blockers(op.get("blockedBy"), where, findings)
+            check_blockers(op.get("blockedBy"), where, decisions, findings)
         elif op.get("blockedBy"):
             findings.append(f"{where}: unblocked operation must have empty blockedBy")
         if op.get("maturity") not in MATURITY_LABELS:
             findings.append(f"{where}: maturity must be CONTRACT-ONLY or PROVISIONAL")
+        required = set()
         for field in ("inputs", "outputs"):
             for pname, ptype in op.get(field, {}).items():
                 pwhere = f"{where}.{field}.{pname}"
                 check_type_expr(ptype, types, pwhere, findings)
                 if ptype == "opaque-bytes":
                     findings.append(f"{pwhere}: opaque-bytes must be wrapped in a types field with x-blocked")
+                for tref in type_refs(ptype):
+                    required |= closure_blockers(types, tref)
+        if required:
+            if status == "unblocked":
+                findings.append(f"{where}: references x-blocked types ({', '.join(sorted(required))}) and must be blocked")
+            for missing_dec in sorted(required - set(op.get("blockedBy", []))):
+                findings.append(f"{where}: missing x-blocked decision {missing_dec}")
         for ref in op.get("errors", []):
             if ref not in codes:
                 findings.append(f"{where}: references unknown error code {ref!r}")
+        for required_code in REQUIRED_ERRORS.get(oid, ()):
+            if required_code not in op.get("errors", []):
+                findings.append(f"{where}: must reference {required_code} (spec/lifecycle-contracts.md)")
+        check_creng(op, where, findings)
 
+    blocked_item_ids = {item.get("id") for item in contract.get("blockedItems", [])}
     for item in contract.get("blockedItems", []):
-        check_blockers(item.get("blockedBy"), f"{CONTRACT_REL}: blockedItems[{item.get('id')}]", findings)
+        check_blockers(item.get("blockedBy"), f"{CONTRACT_REL}: blockedItems[{item.get('id')}]", decisions, findings)
+    zblock = contract.get("ownership", {}).get("zeroization", {}).get("blockedItem")
+    if zblock not in blocked_item_ids:
+        findings.append(f"{CONTRACT_REL}: ownership.zeroization.blockedItem {zblock!r} is not a blockedItems id")
+    check_blockers(contract.get("serialization", {}).get("canonicalBytes", {}).get("blockedBy"),
+                   f"{CONTRACT_REL}: serialization.canonicalBytes", decisions, findings)
+
+    overrides = contract.get("targetOverrides", {})
+    for tgt, per_op in overrides.items():
+        if tgt not in TARGETS:
+            findings.append(f"{CONTRACT_REL}: targetOverrides names unknown target {tgt!r}")
+        for oid, ov in per_op.items():
+            if oid not in op_ids:
+                findings.append(f"{CONTRACT_REL}: targetOverrides.{tgt} names unknown operation {oid!r}")
+            check_blockers(ov.get("blockedBy"), f"{CONTRACT_REL}: targetOverrides.{tgt}.{oid}", decisions, findings)
 
     if sorted(contract.get("targets", [])) != sorted(TARGETS):
         findings.append(f"{CONTRACT_REL}: targets must equal {sorted(TARGETS)}")
     return contract
+
+
+ROW_RE = re.compile(r"^\|\s*`([a-z_]+)`\s*\|([^|\n]*)\|([^|\n]*)\|\s*$", re.M)
 
 
 def check_targets(root, contract, findings):
@@ -302,9 +417,23 @@ def check_targets(root, contract, findings):
         for section in TARGET_SECTIONS:
             if not re.search(rf"^{re.escape(section)}\b", text, re.M):
                 findings.append(f"{rel}: missing section '{section}'")
+        rows = {m.group(1): (m.group(2).strip(), m.group(3).strip()) for m in ROW_RE.finditer(text)}
         for oid in op_ids:
-            if f"`{oid}`" not in text:
-                findings.append(f"{rel}: does not cover operation `{oid}`")
+            if oid not in rows:
+                findings.append(f"{rel}: does not cover operation `{oid}` (no table row)")
+                continue
+            if contract is None:
+                continue
+            want_status, want_blockers = effective_status(contract, name, oid)
+            cell_status, cell_blockers = rows[oid]
+            if not cell_status.startswith(want_status):
+                findings.append(f"{rel}: row for `{oid}` status {cell_status!r} does not match contract ({want_status})")
+            if want_status == "blocked":
+                got = {t.strip() for t in cell_blockers.split(",") if t.strip()}
+                if got != set(want_blockers):
+                    findings.append(f"{rel}: row for `{oid}` blockers {sorted(got)} do not match contract {sorted(want_blockers)}")
+            elif cell_blockers != "none" or want_blockers:
+                findings.append(f"{rel}: row for `{oid}` must show no blockers")
         if "CONTRACT-ONLY" not in text:
             findings.append(f"{rel}: must state maturity label CONTRACT-ONLY")
 

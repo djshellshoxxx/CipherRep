@@ -5,138 +5,521 @@
   "description": "Meta-schema for sdk/contracts/contract.v0.json. Status: CONTRACT-ONLY / PROVISIONAL. Uses only keywords supported by tools/validate_sdk_contracts.py.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["contractId", "contractVersion", "maturity", "normativeStatus", "sourceSpecs", "targets", "operations", "types", "errorModel", "versioning", "ownership", "serialization", "blockedDecisions", "blockedItems"],
+  "required": [
+    "contractId",
+    "contractVersion",
+    "maturity",
+    "normativeStatus",
+    "sourceSpecs",
+    "targets",
+    "operations",
+    "types",
+    "errorModel",
+    "versioning",
+    "ownership",
+    "serialization",
+    "blockedDecisions",
+    "blockedItems",
+    "targetOverrides"
+  ],
   "properties": {
-    "contractId": {"type": "string", "pattern": "^[a-z][a-z0-9.-]*$"},
-    "contractVersion": {"type": "string", "pattern": "^0\\.[0-9]+\\.[0-9]+$"},
-    "normativeStatus": {"type": "string", "minLength": 1},
-    "maturity": {"enum": ["CONTRACT-ONLY", "PROVISIONAL"]},
-    "sourceSpecs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "targets": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-    "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operation"}},
-    "types": {"type": "object", "additionalProperties": {"$ref": "#/$defs/typeDef"}},
-    "errorModel": {"$ref": "#/$defs/errorModel"},
-    "versioning": {"$ref": "#/$defs/versioning"},
-    "ownership": {"$ref": "#/$defs/ownership"},
-    "serialization": {"$ref": "#/$defs/serialization"},
-    "blockedDecisions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/blockedDecision"}},
-    "blockedItems": {"type": "array", "items": {"$ref": "#/$defs/blockedItem"}}
+    "contractId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.-]*$"
+    },
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^0\\.[0-9]+\\.[0-9]+$"
+    },
+    "normativeStatus": {
+      "type": "string",
+      "minLength": 1
+    },
+    "maturity": {
+      "enum": [
+        "CONTRACT-ONLY",
+        "PROVISIONAL"
+      ]
+    },
+    "sourceSpecs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    },
+    "types": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/typeDef"
+      }
+    },
+    "errorModel": {
+      "$ref": "#/$defs/errorModel"
+    },
+    "versioning": {
+      "$ref": "#/$defs/versioning"
+    },
+    "ownership": {
+      "$ref": "#/$defs/ownership"
+    },
+    "serialization": {
+      "$ref": "#/$defs/serialization"
+    },
+    "blockedDecisions": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/blockedDecision"
+      }
+    },
+    "blockedItems": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/blockedItem"
+      }
+    },
+    "targetOverrides": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/override"
+        }
+      }
+    }
   },
   "$defs": {
-    "maturity": {"enum": ["CONTRACT-ONLY", "PROVISIONAL"]},
+    "maturity": {
+      "enum": [
+        "CONTRACT-ONLY",
+        "PROVISIONAL"
+      ]
+    },
     "operation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "purpose", "maturity", "status", "blockedBy", "inputs", "outputs", "errors"],
+      "required": [
+        "id",
+        "purpose",
+        "maturity",
+        "status",
+        "blockedBy",
+        "inputs",
+        "outputs",
+        "errors",
+        "crEng002"
+      ],
       "properties": {
-        "id": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
-        "purpose": {"type": "string", "minLength": 1},
-        "maturity": {"$ref": "#/$defs/maturity"},
-        "status": {"enum": ["blocked", "unblocked"]},
-        "blockedBy": {"type": "array", "items": {"type": "string"}},
-        "scope": {"type": "string"},
-        "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
-        "outputs": {"type": "object", "additionalProperties": {"type": "string"}},
-        "errors": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
-        "notes": {"type": "string"}
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z_]*$"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maturity": {
+          "$ref": "#/$defs/maturity"
+        },
+        "status": {
+          "enum": [
+            "blocked",
+            "unblocked"
+          ]
+        },
+        "blockedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scope": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          }
+        },
+        "notes": {
+          "type": "string"
+        },
+        "crEng002": {
+          "$ref": "#/$defs/crEng002"
+        }
       }
     },
     "typeDef": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["fields"],
+      "required": [
+        "fields"
+      ],
       "properties": {
-        "description": {"type": "string"},
-        "fields": {"type": "object", "additionalProperties": {"$ref": "#/$defs/field"}}
+        "description": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/field"
+          }
+        }
       }
     },
     "field": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": {"type": "string", "minLength": 1},
-        "required": {"type": "boolean"},
-        "x-blocked": {"type": "array", "items": {"type": "string"}},
-        "description": {"type": "string"}
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "x-blocked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        }
       }
     },
     "errorModel": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["categories", "verifierStatuses", "codes"],
+      "required": [
+        "categories",
+        "verifierStatuses",
+        "codes"
+      ],
       "properties": {
-        "categories": {"type": "array", "minItems": 6, "items": {"type": "string"}},
-        "verifierStatuses": {"type": "array", "minItems": 5, "items": {"type": "string"}},
-        "codes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/errorEntry"}}
+        "categories": {
+          "type": "array",
+          "minItems": 6,
+          "items": {
+            "type": "string"
+          }
+        },
+        "verifierStatuses": {
+          "type": "array",
+          "minItems": 5,
+          "items": {
+            "type": "string"
+          }
+        },
+        "codes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/errorEntry"
+          }
+        }
       }
     },
     "errorEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["code", "category", "verifierStatus", "mappingStatus", "proposed", "source"],
+      "required": [
+        "code",
+        "category",
+        "verifierStatus",
+        "mappingStatus",
+        "proposed",
+        "source",
+        "categoryStatus"
+      ],
       "properties": {
-        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
-        "category": {"type": "string"},
-        "verifierStatus": {"type": ["string", "null"]},
-        "mappingStatus": {"enum": ["explicit-in-spec", "implied-by-status-definition", "undecided", "sdk-only"]},
-        "proposed": {"type": "boolean"},
-        "source": {"type": "string", "minLength": 1}
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "category": {
+          "type": "string"
+        },
+        "verifierStatus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mappingStatus": {
+          "enum": [
+            "explicit-in-spec",
+            "implied-by-status-definition",
+            "undecided",
+            "sdk-only"
+          ]
+        },
+        "proposed": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "categoryStatus": {
+          "enum": [
+            "PROVISIONAL"
+          ]
+        }
       }
     },
     "versioning": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scheme", "major", "minor", "critical", "negotiation"],
+      "required": [
+        "scheme",
+        "major",
+        "minor",
+        "critical",
+        "negotiation"
+      ],
       "properties": {
-        "scheme": {"type": "string"},
-        "major": {"type": "string"},
-        "minor": {"type": "string"},
-        "critical": {"type": "string"},
-        "negotiation": {"type": "string"},
-        "status": {"$ref": "#/$defs/maturity"}
+        "scheme": {
+          "type": "string"
+        },
+        "major": {
+          "type": "string"
+        },
+        "minor": {
+          "type": "string"
+        },
+        "critical": {
+          "type": "string"
+        },
+        "negotiation": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/maturity"
+        }
       }
     },
     "ownership": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cAbi", "threadSafety", "globalState", "zeroization"],
+      "required": [
+        "cAbi",
+        "threadSafety",
+        "globalState",
+        "zeroization"
+      ],
       "properties": {
-        "cAbi": {"type": "object"},
-        "threadSafety": {"type": "string", "minLength": 1},
-        "globalState": {"type": "string", "minLength": 1},
-        "zeroization": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string"}}}
+        "cAbi": {
+          "type": "object"
+        },
+        "threadSafety": {
+          "type": "string",
+          "minLength": 1
+        },
+        "globalState": {
+          "type": "string",
+          "minLength": 1
+        },
+        "zeroization": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string"
+            }
+          }
+        }
       }
     },
     "serialization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["format", "status", "canonicalBytes"],
+      "required": [
+        "format",
+        "status",
+        "canonicalBytes"
+      ],
       "properties": {
-        "format": {"type": "string", "minLength": 1},
-        "status": {"$ref": "#/$defs/maturity"},
-        "integerRange": {"type": "string"},
-        "canonicalBytes": {"type": "object", "required": ["status", "blockedBy"], "properties": {"status": {"type": "string"}, "blockedBy": {"type": "array", "items": {"type": "string"}}}}
+        "format": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/maturity"
+        },
+        "integerRange": {
+          "type": "string"
+        },
+        "canonicalBytes": {
+          "type": "object",
+          "required": [
+            "status",
+            "blockedBy"
+          ],
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "blockedBy": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     },
     "blockedDecision": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["title", "status"],
+      "required": [
+        "title",
+        "status"
+      ],
       "properties": {
-        "title": {"type": "string", "minLength": 1},
-        "status": {"type": "string", "minLength": 1},
-        "source": {"type": "string"}
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string"
+        }
       }
     },
     "blockedItem": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "item", "blockedBy"],
+      "required": [
+        "id",
+        "item",
+        "blockedBy"
+      ],
       "properties": {
-        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-        "item": {"type": "string", "minLength": 1},
-        "blockedBy": {"type": "array", "items": {"type": "string"}}
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blockedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "crEng002": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preconditions",
+        "cancellation",
+        "concurrency",
+        "resourceLimits",
+        "sideEffects",
+        "atomicity",
+        "retrySemantics",
+        "unknownOutcomeRecovery"
+      ],
+      "properties": {
+        "preconditions": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cancellation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "concurrency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resourceLimits": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sideEffects": {
+          "type": "string",
+          "minLength": 1
+        },
+        "atomicity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retrySemantics": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unknownOutcomeRecovery": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "blockedBy"
+      ],
+      "properties": {
+        "status": {
+          "const": "blocked"
+        },
+        "blockedBy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
       }
     }
   }

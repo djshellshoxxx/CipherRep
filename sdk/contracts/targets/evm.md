@@ -16,6 +16,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `validate_credential` | blocked | D3, D4 |
 | `lifecycle_apply_event` | blocked (interface stub only) | D3 |
 | `conformance_run` | blocked (interface stub only) | D3 |
+| `handle_release` | blocked (interface stub only) | D3 |
 
 ## Packaging
 

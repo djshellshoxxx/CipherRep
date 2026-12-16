@@ -16,6 +16,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `validate_credential` | blocked | D3, D4 |
 | `lifecycle_apply_event` | unblocked (PROVISIONAL) | none |
 | `conformance_run` | unblocked | none |
+| `handle_release` | unblocked (PROVISIONAL) | none |
 
 ## Packaging
 

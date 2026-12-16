@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/records/reputation-presentation.skeleton.schema.json",
+  "title": "ReputationPresentation logical record skeleton (PROVISIONAL; no types)",
+  "description": "Field names of the ReputationPresentation logical record from spec/message-contracts.md:12. Every member is untyped and carries x-blocked: no type, bound, format or encoding is invented. The skeleton checks member presence only.",
+  "x-status": "skeleton",
+  "x-global-blocked": "B2: no critical/extension member exists in any record; fail-closed rule at spec/message-contracts.md:3,15",
+  "type": "object",
+  "required": [
+    "version",
+    "suite",
+    "snapshot_reference",
+    "policy",
+    "public_inputs",
+    "proof",
+    "audience",
+    "challenge",
+    "expiration"
+  ],
+  "properties": {
+    "version": {
+      "x-blocked": "B1",
+      "description": "version: representation undecided: single version vs {major,minor} (versioning-and-compatibility.md:41). Spec: spec/message-contracts.md:12."
+    },
+    "suite": {
+      "x-blocked": "D3, B8",
+      "description": "suite: suite identifier format and registry undecided (cryptographic-suites.md). Spec: spec/message-contracts.md:12."
+    },
+    "snapshot_reference": {
+      "x-blocked": "B4",
+      "description": "snapshot_reference: snapshot identifier form undecided; fixtures use snapshot_id naming (B18). Spec: spec/message-contracts.md:12."
+    },
+    "policy": {
+      "x-blocked": "B4",
+      "description": "policy: policy identifier form undecided; fixtures use policy_id. Spec: spec/message-contracts.md:12."
+    },
+    "public_inputs": {
+      "x-blocked": "D3 (B7)",
+      "description": "public_inputs: public input bytes; undecided. Spec: spec/message-contracts.md:12."
+    },
+    "proof": {
+      "x-blocked": "D3 (B7)",
+      "description": "proof: proof bytes; proof system undecided. Spec: spec/message-contracts.md:12."
+    },
+    "audience": {
+      "x-blocked": "B4",
+      "description": "audience: audience identifier form undecided; fixtures use audience_id. Spec: spec/message-contracts.md:12."
+    },
+    "challenge": {
+      "x-blocked": "B4",
+      "description": "challenge: challenge is unpredictable; length/entropy TBD (identifiers-and-policy.md:7); fixtures use challenge_id. Spec: spec/message-contracts.md:12."
+    },
+    "expiration": {
+      "x-blocked": "B5",
+      "description": "expiration: expiry time; fixtures use expires_at; time encoding undecided. Spec: spec/message-contracts.md:12."
+    }
+  }
+}

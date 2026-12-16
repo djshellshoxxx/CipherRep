@@ -1,0 +1,7 @@
+# Pinned validator dependencies (tools/validate_schemas.py). Install into a venv, not the repo:
+#   python3 -m venv <venv> && <venv>/bin/pip install -r tools/requirements.txt
+jsonschema==4.26.0
+attrs==26.1.0
+jsonschema-specifications==2025.9.1
+referencing==0.37.0
+rpds-py==2026.9.1

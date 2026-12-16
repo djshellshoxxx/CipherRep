@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/records/aggregate-snapshot.skeleton.schema.json",
+  "title": "AggregateSnapshot logical record skeleton (PROVISIONAL; no types)",
+  "description": "Field names of the AggregateSnapshot logical record from spec/message-contracts.md:10. Every member is untyped and carries x-blocked: no type, bound, format or encoding is invented. The skeleton checks member presence only.",
+  "x-status": "skeleton",
+  "x-global-blocked": "B2: no critical/extension member exists in any record; fail-closed rule at spec/message-contracts.md:3,15",
+  "type": "object",
+  "required": [
+    "version",
+    "suite",
+    "domain",
+    "epoch",
+    "policy",
+    "eligible_set_root",
+    "aggregate_ciphertext",
+    "count_representation",
+    "completeness_evidence"
+  ],
+  "properties": {
+    "version": {
+      "x-blocked": "B1",
+      "description": "version: representation undecided: single version vs {major,minor} (versioning-and-compatibility.md:41). Spec: spec/message-contracts.md:10."
+    },
+    "suite": {
+      "x-blocked": "D3, B8",
+      "description": "suite: suite identifier format and registry undecided (cryptographic-suites.md). Spec: spec/message-contracts.md:10."
+    },
+    "domain": {
+      "x-blocked": "B4",
+      "description": "domain: domain identifier form undecided; fixtures use domain_id (B18 naming). Spec: spec/message-contracts.md:10."
+    },
+    "epoch": {
+      "x-blocked": "B4, B5",
+      "description": "epoch: epoch identifier form and time bound undecided. Spec: spec/message-contracts.md:10."
+    },
+    "policy": {
+      "x-blocked": "B4",
+      "description": "policy: policy identifier form undecided; fixtures use policy_id. Spec: spec/message-contracts.md:10."
+    },
+    "eligible_set_root": {
+      "x-blocked": "D3 (B7)",
+      "description": "eligible_set_root: root bytes; structure undecided. Spec: spec/message-contracts.md:10."
+    },
+    "aggregate_ciphertext": {
+      "x-blocked": "D3 (B7)",
+      "description": "aggregate_ciphertext: ciphertext bytes; scheme undecided. Spec: spec/message-contracts.md:10."
+    },
+    "count_representation": {
+      "x-blocked": "D1, D3, B6 (B7)",
+      "description": "count_representation: representation undecided; N maximum and integer width undecided (reputation-arithmetic-v0.md:13). Spec: spec/message-contracts.md:10."
+    },
+    "completeness_evidence": {
+      "x-blocked": "D1, D3 (B7)",
+      "description": "completeness_evidence: evidence bytes; completeness rule undecided. Spec: spec/message-contracts.md:10."
+    }
+  }
+}

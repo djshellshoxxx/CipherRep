@@ -1,10 +1,88 @@
 //! Integration tests for the strict JSON layer and the R0 conformance run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use cipherrep_conformance::json::{Json, parse_strict};
-use cipherrep_conformance::runner::{RunOptions, run};
+use cipherrep_conformance::runner::{Report, RunOptions, run};
+
+/// Baseline fixture paths (relative to `tests/fixtures/`) that existed at commit 96145ed,
+/// excluding `schema/`. Pinned so that a deleted baseline fixture fails closed. Noncryptographic
+/// test data. Adding fixtures is allowed; removing or renaming a baseline entry is a failure.
+const BASELINE: &str = include_str!("baseline_fixtures.txt");
+const BASELINE_COUNT: usize = 74;
+
+fn fixtures_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+}
+
+/// Forward-slash paths of every `*.json` under `root`, skipping `schema/` dirs.
+/// Walks the filesystem directly, independent of the runner's collector.
+fn json_files_on_disk(root: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "schema") {
+                    continue;
+                }
+                walk(root, &path, out);
+            } else if path.extension().is_some_and(|e| e == "json") {
+                let rel = path.strip_prefix(root).unwrap();
+                let parts: Vec<String> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.push(parts.join("/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// Count of `*.json` fixtures in one profile directory (top-level dir name under `root`).
+fn profile_dir_count(root: &Path, profile_dir: &str) -> usize {
+    let prefix = format!("{profile_dir}/");
+    json_files_on_disk(root)
+        .iter()
+        .filter(|p| p.starts_with(&prefix))
+        .count()
+}
+
+fn baseline_ids() -> Vec<&'static str> {
+    BASELINE
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Baseline ids that are missing from `root` or were not checked by `report`. Empty means pass.
+fn missing_baseline(root: &Path, report: &Report) -> Vec<String> {
+    let checked: BTreeSet<&str> = report.results().iter().map(|r| r.rel.as_str()).collect();
+    baseline_ids()
+        .into_iter()
+        .filter(|id| !root.join(id).is_file() || !checked.contains(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn copy_tree(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
 
 #[test]
 fn rejects_duplicate_keys() {
@@ -43,12 +121,14 @@ fn integer_valued_float_literals_are_not_integers() {
 
 #[test]
 fn r0_run_over_checked_in_fixtures_is_clean() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let dir = fixtures_root();
     let opts = RunOptions {
         profiles: Some(vec!["R0-arithmetic".to_owned()]),
     };
     let report = run(&dir, &opts).unwrap();
-    assert_eq!(report.checked(), 14);
+    let expected = profile_dir_count(&dir, "arithmetic");
+    assert!(expected > 0, "no arithmetic fixtures on disk (fail closed)");
+    assert_eq!(report.checked(), expected);
     assert!(report.findings().is_empty(), "{:?}", report.findings());
 }
 
@@ -131,21 +211,100 @@ fn lifecycle_profile_is_skipped_under_filter_and_evaluated_when_selected() {
 
 #[test]
 fn p05_run_over_checked_in_fixtures_is_clean() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let dir = fixtures_root();
     let opts = RunOptions {
         profiles: Some(vec!["P05-lifecycle".to_owned()]),
     };
     let report = run(&dir, &opts).unwrap();
-    assert_eq!(report.checked(), 17);
+    let expected = profile_dir_count(&dir, "lifecycle");
+    assert!(expected > 0, "no lifecycle fixtures on disk (fail closed)");
+    assert_eq!(report.checked(), expected);
     assert!(report.findings().is_empty(), "{:?}", report.findings());
 }
 
 #[test]
 fn full_run_over_all_profiles_is_clean() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let dir = fixtures_root();
     let report = run(&dir, &RunOptions::default()).unwrap();
-    assert!(report.checked() >= 74, "checked {}", report.checked());
+    let on_disk = json_files_on_disk(&dir).len();
+    assert_eq!(
+        report.checked(),
+        on_disk,
+        "every on-disk fixture must be checked"
+    );
+    assert!(
+        report.checked() >= BASELINE_COUNT,
+        "checked {}",
+        report.checked()
+    );
     assert!(report.findings().is_empty(), "{:?}", report.findings());
+}
+
+#[test]
+fn baseline_pin_list_is_intact() {
+    assert_eq!(baseline_ids().len(), BASELINE_COUNT);
+    let unique: BTreeSet<&str> = baseline_ids().into_iter().collect();
+    assert_eq!(unique.len(), BASELINE_COUNT, "duplicate baseline entries");
+}
+
+#[test]
+fn baseline_fixtures_are_all_present_and_checked() {
+    let dir = fixtures_root();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let missing = missing_baseline(&dir, &report);
+    assert!(missing.is_empty(), "baseline fixtures missing: {missing:?}");
+}
+
+#[test]
+fn deleted_baseline_fixture_fails_presence_check() {
+    let dir = scratch_dir("del-baseline");
+    let root = dir.join("fixtures");
+    copy_tree(&fixtures_root(), &root);
+    let victim = "arithmetic/arithmetic-empty-set-fails.json";
+    std::fs::remove_file(root.join(victim)).unwrap();
+    let report = run(&root, &RunOptions::default()).unwrap();
+    let missing = missing_baseline(&root, &report);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(missing, vec![victim.to_owned()]);
+}
+
+#[test]
+fn clean_copy_has_no_missing_baseline_and_no_findings() {
+    // Control for the mutation tests below: an unmodified copy passes both checks.
+    let dir = scratch_dir("clean-copy");
+    let root = dir.join("fixtures");
+    copy_tree(&fixtures_root(), &root);
+    let report = run(&root, &RunOptions::default()).unwrap();
+    let missing = missing_baseline(&root, &report);
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn changed_expected_status_in_copy_produces_finding() {
+    // Noncryptographic mock: flip one expected.status VALID -> INVALID in a temp copy.
+    let dir = scratch_dir("mut-status");
+    let root = dir.join("fixtures");
+    copy_tree(&fixtures_root(), &root);
+    let victim = root.join("arithmetic/arithmetic-count-equals-min-valid.json");
+    let text = std::fs::read_to_string(&victim).unwrap();
+    assert!(
+        text.contains("\"status\": \"VALID\""),
+        "mutation anchor missing"
+    );
+    let mutated = text.replacen("\"status\": \"VALID\"", "\"status\": \"INVALID\"", 1);
+    std::fs::write(&victim, mutated).unwrap();
+    let report = run(&root, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("arithmetic-count-equals-min-valid.json")),
+        "{findings:?}"
+    );
 }
 
 #[test]

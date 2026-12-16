@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P06-version-gate.input.schema.json",
+  "title": "P06-version-gate mock input (fixture-level)",
+  "description": "Well-formed shape of tests/fixtures/version-gate/*. Version = non-negative integer (versioning-and-compatibility.md:41). 'critical' is fixture-only: no spec record defines it (B2).",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "local",
+    "message"
+  ],
+  "properties": {
+    "local": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "major",
+        "known_critical"
+      ],
+      "properties": {
+        "major": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "known_critical": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "major",
+        "minor",
+        "critical"
+      ],
+      "properties": {
+        "major": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "critical": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

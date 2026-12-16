@@ -14,7 +14,13 @@ Checks:
      state-machines.v0.json and compared with its expectation. This script does not
      read tools/check_fixtures.* and shares no code with it;
   6. machine edges/states/terminal sets are compared with the mermaid diagrams in
-     spec/protocol-state-machines.md.
+     spec/protocol-state-machines.md;
+  7. record skeletons under spec/schemas/records/ name exactly the members of the logical
+     record table in spec/message-contracts.md, carry x-blocked on every member, and invent no
+     type/bounds keys (crypto fields stay untyped);
+  8. per-profile input schemas under spec/schemas/profiles/ accept every well-formed fixture
+     input and reject every INVALID_ENCODING fixture input (KNOWN_SCHEMA_GAPS are listed, not
+     failed); lifecycle machine/event enums must equal the provisional registry machines/events.
 
 Uncovered fixture profiles are listed, not failed, unless --strict.
 Exit status 1 on any finding (fail closed). All registry facts are PROVISIONAL.
@@ -244,6 +250,154 @@ def check_state_machines(root, rep, sm, reasons):
     return machines
 
 
+PROFILE_DIR = SCHEMA_DIR / "profiles"
+RECORD_DIR = SCHEMA_DIR / "records"
+# Fixture-evidenced constraints JSON Schema 2020-12 cannot express (cross-property comparison).
+# Reported as GAP, not failed. Each entry must stay INVALID_ENCODING and stay accepted by the
+# schema; if the schema starts rejecting it the entry is stale (finding).
+KNOWN_SCHEMA_GAPS = {
+    "fresh-expires-before-issued": (
+        "spec/identifiers-and-policy.md:11",
+        "validity is half-open [issued_at, expires_at): needs expires_at > issued_at, a cross-property comparison",
+    ),
+}
+# skeleton file under spec/schemas/records/ -> logical record name in spec/message-contracts.md.
+# "credential" is the task label; the spec names this record RatingCredential (message-contracts.md:8).
+RECORD_SKELETONS = {
+    "authorization.skeleton.schema.json": "Authorization",
+    "encrypted-contribution.skeleton.schema.json": "EncryptedContribution",
+    "aggregate-snapshot.skeleton.schema.json": "AggregateSnapshot",
+    "reputation-presentation.skeleton.schema.json": "ReputationPresentation",
+    "credential.skeleton.schema.json": "RatingCredential",
+}
+# member keys allowed in a skeleton: no types, bounds, formats, enums or patterns (none decided)
+SKELETON_MEMBER_KEYS = {"x-blocked", "description"}
+
+
+def spec_record_members(root, rep):
+    """Parse the logical record table in spec/message-contracts.md into {record: [member, ...]}."""
+    out = {}
+    text = (root / "spec/message-contracts.md").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 2 or cells[0] == "Record" or cells[0].startswith("-"):
+            continue
+        out[cells[0]] = [m.strip() for m in cells[1].split(",") if m.strip()]
+    if not out:
+        rep.add("record", "spec/message-contracts.md", "no logical record table parsed")
+    return out
+
+
+def check_record_skeletons(root, rep, members):
+    rdir = root / RECORD_DIR
+    for p in sorted(rdir.glob("*.skeleton.schema.json")):
+        if p.name not in RECORD_SKELETONS:
+            rep.add("record", str(p.relative_to(root)), "skeleton not mapped to a spec record (RECORD_SKELETONS)")
+    checked = 0
+    for fname, rec in RECORD_SKELETONS.items():
+        p = rdir / fname
+        rel = str(p.relative_to(root))
+        if not p.exists():
+            rep.add("record", rel, "missing record skeleton")
+            continue
+        doc = load_json(p, rep)
+        if not isinstance(doc, dict):
+            continue
+        if rec not in members:
+            rep.add("record", rel, f"record {rec} not in spec/message-contracts.md table")
+            continue
+        want = set(members[rec])
+        props = doc.get("properties", {})
+        if set(doc.get("required", [])) != want or set(props) != want:
+            rep.add("record", rel, f"members {sorted(props)} / required {sorted(doc.get('required', []))} "
+                                   f"!= message-contracts {rec} {sorted(want)}")
+        for name, sch in props.items():
+            where = f"{rel}:{name}"
+            if not isinstance(sch, dict):
+                rep.add("record", where, "member schema is not an object")
+                continue
+            note = sch.get("x-blocked")
+            if not isinstance(note, str) or not note.strip():
+                rep.add("record", where, "missing x-blocked annotation naming the blocking decision")
+            extra = sorted(set(sch) - SKELETON_MEMBER_KEYS)
+            if extra:
+                rep.add("record", where, f"invented constraint keys {extra}: skeleton members stay untyped")
+        checked += 1
+    return checked
+
+
+def check_lifecycle_enums(rel, doc, sm, rep):
+    """Lifecycle input enums must equal the provisional registry machines and their event tokens."""
+    prov = [m for m in sm["machines"] if m.get("status") == "provisional"]
+    want_machines = {m["id"] for m in prov}
+    want_events = {e for m in prov for e in m.get("events", [])}
+    try:
+        got_machines = set(doc["properties"]["machine"]["enum"])
+        got_events = set(doc["properties"]["events"]["items"]["enum"])
+    except (KeyError, TypeError):
+        rep.add("profile-schema", rel, "lifecycle machine/events enum missing")
+        return
+    if got_machines != want_machines:
+        rep.add("profile-schema", rel, f"machine enum {sorted(got_machines)} != provisional registry {sorted(want_machines)}")
+    if got_events != want_events:
+        rep.add("profile-schema", rel, f"events enum {sorted(got_events)} != provisional registry {sorted(want_events)}")
+
+
+def check_profile_inputs(root, rep, fixture_docs, profiles, sm):
+    """Each profile input schema: accepts well-formed fixture inputs, rejects INVALID_ENCODING ones."""
+    pdir = root / PROFILE_DIR
+    validators, stats = {}, {}
+    for prof in profiles:
+        p = pdir / f"{prof}.input.schema.json"
+        rel = str(p.relative_to(root))
+        if not p.exists():
+            rep.add("profile-schema", rel, "missing input schema for profile")
+            continue
+        doc = load_json(p, rep)
+        if not isinstance(doc, dict):
+            continue
+        validators[prof] = Draft202012Validator(doc)
+        stats[prof] = Counter()
+        if prof == "P05-lifecycle":
+            check_lifecycle_enums(rel, doc, sm, rep)
+    seen_gaps = set()
+    for where, fx in fixture_docs:
+        prof = fx.get("profile")
+        if prof not in validators:
+            continue
+        fid = fx.get("fixture_id", "?")
+        exp = fx.get("expected") if isinstance(fx.get("expected"), dict) else {}
+        errs = sorted(validators[prof].iter_errors(fx.get("input")), key=lambda e: list(e.absolute_path))
+        s = stats[prof]
+        s["total"] += 1
+        if exp.get("reason") == "INVALID_ENCODING":
+            s["invalid_encoding"] += 1
+            if errs:
+                s["rejected"] += 1
+                if fid in KNOWN_SCHEMA_GAPS:
+                    rep.add("profile-schema", where, f"{fid} is in KNOWN_SCHEMA_GAPS but the schema now rejects it: remove the stale entry")
+            elif fid in KNOWN_SCHEMA_GAPS:
+                seen_gaps.add(fid)
+                s["gap"] += 1
+                spec, why = KNOWN_SCHEMA_GAPS[fid]
+                print(f"GAP [{prof}] {where}: schema accepts INVALID_ENCODING fixture ({spec}): {why}")
+            else:
+                rep.add("profile-schema", where, "INVALID_ENCODING fixture passes its input schema: schema too loose or fixture mislabelled")
+        else:
+            s["well_formed"] += 1
+            if errs:
+                e = errs[0]
+                loc = "/".join(str(x) for x in e.absolute_path) or "<input>"
+                rep.add("profile-schema", where, f"well-formed fixture (expected {exp.get('status')}) rejected at {loc}: {e.message[:160]}")
+            else:
+                s["accepted"] += 1
+    for fid in sorted(set(KNOWN_SCHEMA_GAPS) - seen_gaps):
+        rep.add("profile-schema", "KNOWN_SCHEMA_GAPS", f"{fid} matches no INVALID_ENCODING fixture: stale entry")
+    return stats
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--root", default=str(ROOT), help="repository root (default: this repo)")
@@ -292,7 +446,8 @@ def main(argv=None):
             rep.add("registry-schema", f"registry/{name}:{path}", err.message[:200])
 
     # 2b. every registry and meta-schema carries $schema and $id under ID_BASE (record §f)
-    for p in sorted(list(sdir.glob("registry/*.json")) + list(meta_dir.glob("*.json"))):
+    for p in sorted(list(sdir.glob("registry/*.json")) + list(meta_dir.glob("*.json"))
+                    + list(sdir.glob("profiles/*.json")) + list(sdir.glob("records/*.json"))):
         doc = load_json(p, rep)
         if not isinstance(doc, dict):
             continue
@@ -346,12 +501,14 @@ def main(argv=None):
     used_by = defaultdict(list)
     profile_count = Counter()
     lifecycle = []
+    fixture_docs = []
     mapping_pending = 0
     for p in fixture_files:
         fx = load_json(p, rep)
         if not isinstance(fx, dict):
             continue
         where = str(p.relative_to(root))
+        fixture_docs.append((where, fx))
         exp = fx.get("expected", {})
         fid = fx.get("fixture_id", "?")
         profile_count[fx.get("profile")] += 1
@@ -429,7 +586,14 @@ def main(argv=None):
         if args.strict:
             rep.add("uncovered", prof, f"{profile_count[prof]} fixtures not simulated (--strict)")
 
+    # 7. record skeletons vs spec/message-contracts.md
+    record_count = check_record_skeletons(root, rep, spec_record_members(root, rep))
+    # 8. per-profile input schemas vs fixtures
+    profile_stats = check_profile_inputs(root, rep, fixture_docs, profiles, sm_doc)
+
     counts = {
+        "record_skeletons": record_count,
+        "profile_stats": profile_stats,
         "schemas": len(schema_files),
         "statuses": len(statuses),
         "fixture_only": len(fixture_only),
@@ -545,6 +709,26 @@ def _mutate_text(base, rel, old, new):
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def _mut_loosen_ratings_max(doc):
+    del doc["properties"]["ratings"]["items"]["maximum"]  # rating 101 then passes: must be a finding
+
+
+def _mut_tighten_threshold_max(doc):
+    doc["properties"]["threshold"]["maximum"] = 99  # threshold 100 well-formed fixtures then rejected
+
+
+def _mut_lifecycle_extra_machine(doc):
+    doc["properties"]["machine"]["enum"].append("snapshot")  # undecided machine must stay rejected
+
+
+def _mut_record_type_invented(doc):
+    doc["properties"]["version"]["type"] = "integer"  # version representation is B1: no type allowed
+
+
+def _mut_record_member_dropped(doc):
+    doc["required"].remove("signature")
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -568,6 +752,13 @@ SELFTEST_CASES = [
     ("jsonschema-pin-mismatch", lambda b: _mutate_text(b, "tools/requirements.txt", "jsonschema==4.26.0", "jsonschema==0.0.0"), True),
     # regression: proposals live in the registry only; a non-pinned failure-status proposal is not a finding (B1-F3)
     ("proposal-registry-only", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_proposed("TRUST_DATA_UNAVAILABLE", "UNSUPPORTED")), False),
+    # profile input schemas: loosening/tightening one bound must surface as a fixture disagreement (check 8)
+    ("profile-R0-ratings-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/R0-arithmetic.input.schema.json", _mut_loosen_ratings_max), True),
+    ("profile-R0-threshold-tightened", lambda b: _mutate_json(b, "spec/schemas/profiles/R0-arithmetic.input.schema.json", _mut_tighten_threshold_max), True),
+    ("profile-P05-undecided-machine-allowed", lambda b: _mutate_json(b, "spec/schemas/profiles/P05-lifecycle.input.schema.json", _mut_lifecycle_extra_machine), True),
+    # record skeletons: no invented types (B1 blocks version); members must match message-contracts.md
+    ("record-type-invented", lambda b: _mutate_json(b, "spec/schemas/records/authorization.skeleton.schema.json", _mut_record_type_invented), True),
+    ("record-member-dropped", lambda b: _mutate_json(b, "spec/schemas/records/authorization.skeleton.schema.json", _mut_record_member_dropped), True),
 ]
 
 
@@ -607,6 +798,11 @@ def finish(rep, root, counts):
               f"reasons={counts['reasons']} conflicts={counts['conflicts']} machines={counts['machines']} "
               f"(simulated={counts['simulated_machines']} skeleton={counts['skeleton_machines']})")
         print(f"spec-mapped reason codes cross-checked: {counts['spec_mapped_codes']}")
+        for prof, s in counts["profile_stats"].items():
+            print(f"profile input schema {prof}: fixtures={s['total']} well_formed={s['well_formed']} "
+                  f"accepted={s['accepted']} invalid_encoding={s['invalid_encoding']} "
+                  f"rejected={s['rejected']} gap={s['gap']}")
+        print(f"record skeletons checked: {counts['record_skeletons']} (crypto members untyped, x-blocked)")
         print(f"fixtures cross-checked: {counts['fixtures']} (mapping proposal-only: {counts['mapping_pending']})")
         print(f"lifecycle fixtures simulated={counts['lifecycle']} matched={counts['simulated']}")
         unc = ", ".join(f"{p}(n={n})" for p, n in counts["uncovered"]) or "none"

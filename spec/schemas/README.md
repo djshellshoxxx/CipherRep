@@ -16,7 +16,43 @@ spec/schemas/
   registry/
     outcomes.v0.json                         verifier statuses, fixture-only CONTINUE, 20 candidate reason codes, name/category conflicts
     state-machines.v0.json                   authorization + contribution (simulated), snapshot + presentation (skeletons)
+  profiles/
+    <profile>.input.schema.json              one per mock profile (R0-arithmetic, P06-version-gate, P05-lifecycle,
+                                             P02-policy-binding, P02-freshness): well-formed input shape, PROVISIONAL
+  records/
+    <record>.skeleton.schema.json           spec/message-contracts.md logical records: member names only,
+                                             every member untyped with x-blocked (Authorization, EncryptedContribution,
+                                             AggregateSnapshot, ReputationPresentation, credential = RatingCredential)
 ```
+
+### Profile input schemas (fixture-level, not wire)
+
+Each `profiles/*.input.schema.json` describes the WELL-FORMED shape of the `input` object
+of that profile's fixtures. Fixtures with `expected.reason` `INVALID_ENCODING` are malformed
+by definition, so the validator asserts they FAIL the schema and every other fixture PASSES it.
+A schema that accepts a malformed fixture is "too loose" (finding); a schema that rejects a
+well-formed fixture is "too strict" (finding). Fixture files are never edited to fit a schema.
+
+Known gaps (`KNOWN_SCHEMA_GAPS` in `tools/validate_schemas.py`) are listed as `GAP`, not failed:
+- `fresh-expires-before-issued` (`spec/identifiers-and-policy.md:11`): needs `expires_at > issued_at`,
+  a cross-property comparison that JSON Schema 2020-12 cannot express. An entry becomes a finding
+  when the schema starts rejecting it, and a finding when no fixture matches it.
+
+Other known limits (not fixture-tested, so not checked): JSON Schema `integer` accepts `90.0`
+(B26, canonical integers are D4); time minimum `0` is a stand-in (B5); `critical` is
+fixture-only, no spec record defines it (B2); `machine` and `events` enums must equal the
+provisional registry machines and event tokens (checked). `snapshot` is rejected as an
+undecided machine.
+
+### Record skeletons (names only, blocked)
+
+`records/*.skeleton.schema.json` carry the member names of `spec/message-contracts.md:7-13`
+(the validator parses that table and fails on any member drift). No member has a `type`, bound,
+format, enum or pattern: the validator rejects any such key. Each member carries `x-blocked`
+naming its decision (D1, D3, D4, B1, B2, B4-B8, or `UNASSIGNED` where the spec is silent, e.g.
+`one_use_scope`). Crypto fields (commitments, ciphertexts, nullifiers, proofs, signatures,
+evidence) are not typed here. The file `credential.skeleton.schema.json` covers the spec's
+`RatingCredential`; the spec has no record named `Credential`.
 
 Validation and cross-checking: `tools/validate_schemas.py` (see below).
 
@@ -115,6 +151,5 @@ The simulator is independent of `tools/check_fixtures.*` and does not read it.
   no record defines field types or bounds (B3); snapshot and presentation edges and
   the presentation-to-outcome mapping (B15); SDK error model (B23, `sdk/API_SPEC.md:11`).
 
-Record and field-level schemas (`records/*.schema.json`, `inputs/*.schema.json`) are not
-written yet. They depend on the blockers above; field names alone can be
-written as skeletons once B1-B3 are decided.
+Typed record-level schemas are not written yet. Only the member-name skeletons under
+`records/` exist; they become typed once B1-B7 (and D1, D3, D4) are decided.

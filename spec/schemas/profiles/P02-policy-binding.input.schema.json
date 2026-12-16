@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P02-policy-binding.input.schema.json",
+  "title": "P02-policy-binding mock input (fixture-level)",
+  "description": "Well-formed shape of tests/fixtures/policy/*. All ids are strings compared exactly (identifiers-and-policy.md:11). allowed_suites may be empty (empty allow-list is UNSUPPORTED_SUITE, not encoding). Identifier is a non-empty string; wire form undecided (B4, D4).",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verifier",
+    "presentation"
+  ],
+  "properties": {
+    "verifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "domain_id",
+        "allowed_suites",
+        "audience_id"
+      ],
+      "properties": {
+        "policy_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "domain_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowed_suites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "audience_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "presentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "domain_id",
+        "suite_id",
+        "audience_id"
+      ],
+      "properties": {
+        "policy_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "domain_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suite_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audience_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

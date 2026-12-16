@@ -1,0 +1,272 @@
+{
+ "packages": [
+  {
+   "dependencies": [
+    {
+     "kind": null,
+     "name": "outside-helper",
+     "path": null,
+     "req": "*",
+     "source": null
+    }
+   ],
+   "id": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0",
+   "license": "UNLICENSED",
+   "manifest_path": "/synthetic/ws/crates/cipherrep-types/Cargo.toml",
+   "name": "cipherrep-types",
+   "source": null,
+   "version": "0.1.0"
+  },
+  {
+   "dependencies": [
+    {
+     "kind": null,
+     "name": "cipherrep-types",
+     "path": null,
+     "req": "*",
+     "source": null
+    },
+    {
+     "kind": "dev",
+     "name": "num-bigint",
+     "path": null,
+     "req": "=0.5.1",
+     "source": "registry+https://github.com/rust-lang/crates.io-index"
+    }
+   ],
+   "id": "path+file:///synthetic/ws/crates/cipherrep-reputation#0.1.0",
+   "license": "UNLICENSED",
+   "manifest_path": "/synthetic/ws/crates/cipherrep-reputation/Cargo.toml",
+   "name": "cipherrep-reputation",
+   "source": null,
+   "version": "0.1.0"
+  },
+  {
+   "dependencies": [
+    {
+     "kind": null,
+     "name": "cipherrep-types",
+     "path": null,
+     "req": "*",
+     "source": null
+    }
+   ],
+   "id": "path+file:///synthetic/ws/crates/cipherrep-verifier#0.1.0",
+   "license": "UNLICENSED",
+   "manifest_path": "/synthetic/ws/crates/cipherrep-verifier/Cargo.toml",
+   "name": "cipherrep-verifier",
+   "source": null,
+   "version": "0.1.0"
+  },
+  {
+   "dependencies": [
+    {
+     "kind": null,
+     "name": "cipherrep-types",
+     "path": null,
+     "req": "*",
+     "source": null
+    }
+   ],
+   "id": "path+file:///synthetic/ws/crates/cipherrep-lifecycle#0.1.0",
+   "license": "UNLICENSED",
+   "manifest_path": "/synthetic/ws/crates/cipherrep-lifecycle/Cargo.toml",
+   "name": "cipherrep-lifecycle",
+   "source": null,
+   "version": "0.1.0"
+  },
+  {
+   "dependencies": [
+    {
+     "kind": null,
+     "name": "cipherrep-reputation",
+     "path": null,
+     "req": "*",
+     "source": null
+    },
+    {
+     "kind": null,
+     "name": "cipherrep-verifier",
+     "path": null,
+     "req": "*",
+     "source": null
+    },
+    {
+     "kind": null,
+     "name": "cipherrep-lifecycle",
+     "path": null,
+     "req": "*",
+     "source": null
+    },
+    {
+     "kind": null,
+     "name": "cipherrep-types",
+     "path": null,
+     "req": "*",
+     "source": null
+    }
+   ],
+   "id": "path+file:///synthetic/ws/crates/cipherrep-conformance#0.1.0",
+   "license": "UNLICENSED",
+   "manifest_path": "/synthetic/ws/crates/cipherrep-conformance/Cargo.toml",
+   "name": "cipherrep-conformance",
+   "source": null,
+   "version": "0.1.0"
+  },
+  {
+   "dependencies": [],
+   "id": "registry+https://github.com/rust-lang/crates.io-index#num-bigint@0.5.1",
+   "license": "MIT OR Apache-2.0",
+   "manifest_path": "/home/x/.cargo/registry/src/num-bigint-0.5.1/Cargo.toml",
+   "name": "num-bigint",
+   "source": "registry+https://github.com/rust-lang/crates.io-index",
+   "version": "0.5.1"
+  },
+  {
+   "dependencies": [],
+   "id": "path+file:///synthetic/outside/outside-helper#0.1.0",
+   "license": "MIT OR Apache-2.0",
+   "manifest_path": "/synthetic/outside/outside-helper/Cargo.toml",
+   "name": "outside-helper",
+   "source": null,
+   "version": "0.1.0"
+  }
+ ],
+ "resolve": {
+  "nodes": [
+   {
+    "deps": [
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "outside_helper",
+      "pkg": "path+file:///synthetic/outside/outside-helper#0.1.0"
+     }
+    ],
+    "id": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0"
+   },
+   {
+    "deps": [
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_types",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0"
+     },
+     {
+      "dep_kinds": [
+       {
+        "kind": "dev",
+        "target": null
+       }
+      ],
+      "name": "num_bigint",
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#num-bigint@0.5.1"
+     }
+    ],
+    "id": "path+file:///synthetic/ws/crates/cipherrep-reputation#0.1.0"
+   },
+   {
+    "deps": [
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_types",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0"
+     }
+    ],
+    "id": "path+file:///synthetic/ws/crates/cipherrep-verifier#0.1.0"
+   },
+   {
+    "deps": [
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_types",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0"
+     }
+    ],
+    "id": "path+file:///synthetic/ws/crates/cipherrep-lifecycle#0.1.0"
+   },
+   {
+    "deps": [
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_reputation",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-reputation#0.1.0"
+     },
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_verifier",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-verifier#0.1.0"
+     },
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_lifecycle",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-lifecycle#0.1.0"
+     },
+     {
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ],
+      "name": "cipherrep_types",
+      "pkg": "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0"
+     }
+    ],
+    "id": "path+file:///synthetic/ws/crates/cipherrep-conformance#0.1.0"
+   },
+   {
+    "deps": [],
+    "id": "registry+https://github.com/rust-lang/crates.io-index#num-bigint@0.5.1"
+   },
+   {
+    "deps": [],
+    "id": "path+file:///synthetic/outside/outside-helper#0.1.0"
+   }
+  ],
+  "root": null
+ },
+ "version": 1,
+ "workspace_members": [
+  "path+file:///synthetic/ws/crates/cipherrep-types#0.1.0",
+  "path+file:///synthetic/ws/crates/cipherrep-reputation#0.1.0",
+  "path+file:///synthetic/ws/crates/cipherrep-verifier#0.1.0",
+  "path+file:///synthetic/ws/crates/cipherrep-lifecycle#0.1.0",
+  "path+file:///synthetic/ws/crates/cipherrep-conformance#0.1.0"
+ ],
+ "workspace_root": "/synthetic/ws"
+}

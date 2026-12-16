@@ -6,6 +6,7 @@ dir, stdout/stderr split, ERROR rows (exit 1), computed-not-expected output on a
 wrong-expectation fixture, and unchanged normal-mode output.
 """
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,41 @@ class ListModeTests(unittest.TestCase):
             self.assertEqual(cells[1], "ERROR")
             self.assertTrue(cells[2].startswith("JSONDecodeError"), cells[2])
             self.assertEqual(cells[3], "-")
+
+
+    def test_relocated_tree_with_schema_is_not_parsed_as_fixture(self):
+        # F1: the schema lives under <fixtures>/schema/ in every copy, not only the real tree.
+        with tempfile.TemporaryDirectory() as td:
+            dst = Path(td) / "fixtures"
+            shutil.copytree(FIXTURES, dst)
+            self.assertTrue((dst / "schema" / "fixture-v0.1.schema.json").is_file())
+            r = run("--list", "--fixtures", str(dst))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("\tERROR\t", r.stdout)
+            self.assertNotIn("schema", r.stdout)
+            self.assertEqual(len(r.stdout.splitlines()), 107)
+            self.assertEqual(r.stderr, "")
+
+    def test_missing_fixtures_dir_is_nonzero_with_stderr(self):
+        # F2: a typo'd --fixtures must not look like an empty, successful run.
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "no-such-dir"
+            r = run("--list", "--fixtures", str(missing))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("no-such-dir", r.stderr)
+
+    def test_missing_expected_block_still_computes_row(self):
+        # F3: the computed outcome does not depend on the expected block.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_fixture(root, "arithmetic/no-expect.json", {
+                "fixture_version": "0.1", "fixture_id": "no-expect", "profile": "R0-arithmetic",
+                "kind": "arithmetic-mock", "input": ARITH_INPUT})
+            r = run("--list", "--fixtures", str(root))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout, "no-expect\tVALID\t-\t-\n")
+            self.assertIn("no-expect", r.stderr)
 
 
 class NormalModeTests(unittest.TestCase):

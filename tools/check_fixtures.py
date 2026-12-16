@@ -280,9 +280,18 @@ def list_fixtures(base):
     """--list: print each fixture's COMPUTED outcome (evaluator output, not the expected block)
     as TSV: <fixture_id>\\t<status>\\t<reason or ->\\t<final_state or ->, sorted by path relative
     to base. A fixture that cannot be parsed or evaluated prints <stem>\\tERROR\\t<message>\\t-
-    and makes the exit code 1. Computed-vs-expected mismatches are findings: stderr only."""
+    and makes the exit code 1. Computed-vs-expected mismatches are findings: stderr only.
+    Evaluator-only: the fixture schema is NOT checked here (normal mode does that), and the
+    expected block is read only to produce stderr findings, never to decide a TSV row.
+    The schema is excluded by its location under base (base/schema/), so a relocated copy of
+    the fixture tree is handled like the real one. A missing or non-directory base is a usage
+    error: nothing on stdout, message on stderr, exit 2."""
     base = Path(base)
-    paths = sorted((p for p in base.rglob("*.json") if p != SCHEMA),
+    if not base.is_dir():
+        print(f"check_fixtures.py: --fixtures is not a directory: {base}", file=sys.stderr)
+        return 2
+    schema_rel = (Path("schema") / SCHEMA.name).as_posix()
+    paths = sorted((p for p in base.rglob("*.json") if p.relative_to(base).as_posix() != schema_rel),
                    key=lambda p: p.relative_to(base).as_posix())
     ok = True
     for p in paths:
@@ -293,13 +302,17 @@ def list_fixtures(base):
             status, reason = res[0], res[1]
             final = res[2] if len(res) > 2 else None
             fid = doc["fixture_id"]
-            exp = doc["expected"]
-            want = (exp["status"], exp.get("reason"), exp.get("final_state"))
         except Exception as e:  # any parse/evaluation failure of one fixture is reported, not fatal
             ok = False
             print(f"{_field(p.stem)}\tERROR\t{_field(f'{type(e).__name__}: {e}')}\t-")
             continue
         print(f"{_field(fid)}\t{_field(status)}\t{_field(reason)}\t{_field(final)}")
+        try:
+            exp = doc["expected"]
+            want = (exp["status"], exp.get("reason"), exp.get("final_state"))
+        except Exception as e:  # comparison-only defect: a finding, not an evaluation ERROR
+            print(f"{rel}: cannot read expected block ({type(e).__name__}: {e})", file=sys.stderr)
+            continue
         if (status, reason, final) != want:
             print(f"{rel}: evaluator gave {(status, reason, final)}, fixture expects {want}", file=sys.stderr)
     return 0 if ok else 1

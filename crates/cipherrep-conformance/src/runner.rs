@@ -1,0 +1,351 @@
+//! Fixture discovery, profile dispatch and comparison for the Rust conformance run.
+//!
+//! Fail closed: unknown profiles, kind mismatches, malformed fixtures and empty
+//! selections are findings. The R0 evaluator performs encoding checks and then
+//! calls the reputation domain crate.
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use cipherrep_types::{Outcome, Reason, Status};
+
+use crate::json::{Json, parse_strict};
+use crate::profiles;
+
+/// Profile name for the R0 arithmetic profile.
+pub const R0_PROFILE: &str = "R0-arithmetic";
+/// Required `kind` value for R0 fixtures.
+pub const R0_KIND: &str = "arithmetic-mock";
+/// Profile name for the P06 version-gate profile.
+pub const P06_PROFILE: &str = "P06-version-gate";
+/// Profile name for the P02 policy-binding profile.
+pub const P02_POLICY_PROFILE: &str = "P02-policy-binding";
+/// Profile name for the P02 freshness profile.
+pub const P02_FRESHNESS_PROFILE: &str = "P02-freshness";
+/// Profile name for the P05 lifecycle profile.
+pub const P05_PROFILE: &str = "P05-lifecycle";
+/// All profiles this runner can evaluate. Any other profile is an unknown or mistyped
+/// profile and is always a finding (fail closed).
+pub const KNOWN_PROFILES: &[&str] = &[
+    R0_PROFILE,
+    P06_PROFILE,
+    P02_POLICY_PROFILE,
+    P02_FRESHNESS_PROFILE,
+    P05_PROFILE,
+];
+
+/// Required fixture `kind` for a profile this runner evaluates.
+fn expected_kind(profile: &str) -> Option<&'static str> {
+    match profile {
+        R0_PROFILE => Some(R0_KIND),
+        P06_PROFILE => Some("version-gate-mock"),
+        P02_POLICY_PROFILE => Some("policy-binding-mock"),
+        P02_FRESHNESS_PROFILE => Some("freshness-mock"),
+        P05_PROFILE => Some("lifecycle-mock"),
+        _ => None,
+    }
+}
+
+/// Options for a conformance run.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// Restrict to fixtures whose `profile` is in this list. `None` selects all.
+    pub profiles: Option<Vec<String>>,
+}
+
+/// Observed (status, reason, final_state) triple.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    /// Primary status.
+    pub status: Status,
+    /// Reason, if any.
+    pub reason: Option<Reason>,
+    /// Final lifecycle state, if any (only for an accepted P05 sequence).
+    pub final_state: Option<String>,
+}
+
+/// Result for one selected fixture.
+#[derive(Debug, Clone)]
+pub struct FixtureResult {
+    /// Path relative to the fixtures root.
+    pub rel: String,
+    /// `fixture_id` if the document carried one.
+    pub fixture_id: Option<String>,
+    /// Evaluator verdict, if one could be produced.
+    pub verdict: Option<Verdict>,
+    /// Findings for this fixture.
+    pub findings: Vec<String>,
+}
+
+/// Outcome of a full run.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    results: Vec<FixtureResult>,
+    extra: Vec<String>,
+}
+
+impl Report {
+    /// Number of selected fixtures.
+    #[must_use]
+    pub fn checked(&self) -> usize {
+        self.results.len()
+    }
+
+    /// Per-fixture results in path order.
+    #[must_use]
+    pub fn results(&self) -> &[FixtureResult] {
+        &self.results
+    }
+
+    /// All findings as `rel: message` lines, plus run-level findings.
+    #[must_use]
+    pub fn findings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.results {
+            for f in &r.findings {
+                out.push(format!("{}: {f}", r.rel));
+            }
+        }
+        out.extend(self.extra.iter().cloned());
+        out
+    }
+}
+
+/// Errors that abort a run (exit status 2 in the CLI).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RunError {
+    /// The fixtures root is not a directory.
+    NotADirectory(String),
+    /// A directory or file could not be read.
+    Io {
+        /// Path that failed.
+        path: String,
+        /// Underlying error text.
+        message: String,
+    },
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotADirectory(p) => write!(f, "not a directory: {p}"),
+            Self::Io { path, message } => write!(f, "io error at {path}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// Render a verdict as `(STATUS,REASON,FINAL)` with `-` for absent parts.
+#[must_use]
+pub fn render(v: &Verdict) -> String {
+    format!(
+        "({},{},{})",
+        v.status,
+        v.reason.map_or("-", Reason::as_str),
+        v.final_state.as_deref().unwrap_or("-")
+    )
+}
+
+/// Run every `*.json` fixture under `dir` (skipping `schema/` directories).
+///
+/// # Errors
+/// Returns [`RunError`] if `dir` is not a directory or a directory or file cannot be read.
+pub fn run(dir: &Path, opts: &RunOptions) -> Result<Report, RunError> {
+    if !dir.is_dir() {
+        return Err(RunError::NotADirectory(dir.display().to_string()));
+    }
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files)?;
+    files.sort();
+
+    let mut report = Report::default();
+    if let Some(list) = &opts.profiles {
+        for p in list {
+            if !KNOWN_PROFILES.contains(&p.as_str()) {
+                report
+                    .extra
+                    .push(format!("--profiles: unknown profile {p:?} (fail closed)"));
+            }
+        }
+    }
+    for (rel, path) in files {
+        let text = fs::read_to_string(&path).map_err(|e| io_err(&path, &e))?;
+        if let Some(result) = check_text(&rel, &text, opts.profiles.as_deref()) {
+            report.results.push(result);
+        }
+    }
+    if report.results.is_empty() {
+        report
+            .extra
+            .push("no fixtures selected (fail closed)".to_owned());
+    }
+    Ok(report)
+}
+
+fn io_err(path: &Path, e: &std::io::Error) -> RunError {
+    RunError::Io {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    }
+}
+
+fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), RunError> {
+    let entries = fs::read_dir(dir).map_err(|e| io_err(dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_err(dir, &e))?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| io_err(&path, &e))?;
+        if file_type.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some("schema") {
+                continue;
+            }
+            collect(root, &path, out)?;
+        } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let rel = path
+                .strip_prefix(root)
+                .map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
+            out.push((rel, path));
+        }
+    }
+    Ok(())
+}
+
+fn str_field(doc: &Json, key: &str) -> Option<String> {
+    match doc.get(key) {
+        Some(Json::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Returns `None` when the fixture is outside the profile filter.
+fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<FixtureResult> {
+    let mut result = FixtureResult {
+        rel: rel.to_owned(),
+        fixture_id: None,
+        verdict: None,
+        findings: Vec::new(),
+    };
+    let doc = match parse_strict(text) {
+        Ok(d) => d,
+        Err(e) => {
+            result.findings.push(format!("strict parse failed: {e}"));
+            return Some(result);
+        }
+    };
+    if !matches!(doc, Json::Object(_)) {
+        result
+            .findings
+            .push("top-level value is not an object".to_owned());
+        return Some(result);
+    }
+    let profile = str_field(&doc, "profile");
+    // Fail closed before the selection filter: a profile this suite does not know
+    // (e.g. a typo such as "R0-arithmetik") is a finding even when --profiles would
+    // otherwise skip it.
+    if let Some(p) = &profile
+        && !KNOWN_PROFILES.contains(&p.as_str())
+    {
+        result.fixture_id = str_field(&doc, "fixture_id");
+        result
+            .findings
+            .push(format!("unknown profile {p:?} (fail closed)"));
+        return Some(result);
+    }
+    if let (Some(list), Some(p)) = (filter, &profile)
+        && !list.iter().any(|x| x == p)
+    {
+        return None;
+    }
+    result.fixture_id = str_field(&doc, "fixture_id");
+    if result.fixture_id.is_none() {
+        result.findings.push("missing fixture_id".to_owned());
+    }
+    let Some(profile) = profile else {
+        result.findings.push("missing profile".to_owned());
+        return Some(result);
+    };
+    if !KNOWN_PROFILES.contains(&profile.as_str()) {
+        result.findings.push(format!(
+            "profile {profile:?} has no evaluator in this runner (fail closed)"
+        ));
+        return Some(result);
+    }
+    let kind = str_field(&doc, "kind");
+    if kind.as_deref() != expected_kind(&profile) {
+        result
+            .findings
+            .push(format!("kind {kind:?} does not match profile {profile}"));
+    }
+    let expected = match parse_expected(doc.get("expected")) {
+        Ok(v) => v,
+        Err(msg) => {
+            result.findings.push(msg);
+            return Some(result);
+        }
+    };
+    let verdict = evaluate_profile(&profile, doc.get("input"));
+    if verdict != expected {
+        result.findings.push(format!(
+            "rust gave {}, fixture expects {}",
+            render(&verdict),
+            render(&expected)
+        ));
+    }
+    result.verdict = Some(verdict);
+    Some(result)
+}
+
+fn parse_expected(doc: Option<&Json>) -> Result<Verdict, String> {
+    let Some(exp @ Json::Object(_)) = doc else {
+        return Err("missing expected object".to_owned());
+    };
+    let status = match str_field(exp, "status") {
+        Some(s) => Status::from_str(&s).map_err(|e| format!("expected.status: {e}"))?,
+        None => return Err("expected.status missing or not a string".to_owned()),
+    };
+    let reason = match exp.get("reason") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => {
+            Some(Reason::from_str(s).map_err(|e| format!("expected.reason: {e}"))?)
+        }
+        Some(_) => return Err("expected.reason is not a string".to_owned()),
+    };
+    let final_state = match exp.get("final_state") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s.clone()),
+        Some(_) => return Err("expected.final_state is not a string".to_owned()),
+    };
+    Ok(Verdict {
+        status,
+        reason,
+        final_state,
+    })
+}
+
+/// Dispatch to the profile adapter. Any decoding failure is `INVALID/INVALID_ENCODING`.
+fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
+    let decided = match profile {
+        P05_PROFILE => profiles::p05_lifecycle(input),
+        R0_PROFILE => profiles::r0_arithmetic(input).map(|o| (o, None)),
+        P06_PROFILE => profiles::p06_version_gate(input).map(|o| (o, None)),
+        P02_POLICY_PROFILE => profiles::p02_policy_binding(input).map(|o| (o, None)),
+        P02_FRESHNESS_PROFILE => profiles::p02_freshness(input).map(|o| (o, None)),
+        _ => None,
+    };
+    let (outcome, final_state) =
+        decided.unwrap_or((Outcome::invalid(Reason::InvalidEncoding), None));
+    Verdict {
+        status: outcome.status,
+        reason: outcome.reason,
+        final_state: final_state.map(str::to_owned),
+    }
+}
+
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&render(self))
+    }
+}

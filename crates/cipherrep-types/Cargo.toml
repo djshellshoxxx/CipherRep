@@ -1,0 +1,11 @@
+[package]
+name = "cipherrep-types"
+description = "Contract vocabulary (status and reason codes) for the CipherRep mock profiles. Noncryptographic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

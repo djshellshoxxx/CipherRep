@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: optional. Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Separate commercial, payment, participation, dispute, diversity, technical contribution and consistency dimensions; no universal score or political scoring.
 
@@ -41,7 +41,7 @@ PROPOSED measurable form (N not calibrated): 0 cross-domain sums in N=100 genera
 
 Class and readiness: core-required (policy binding; protocol.md §4, §5, §8). Readiness: needs-decision (weights, decay, rounding).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Version and hash policies; deterministic bounded integer arithmetic; explicit weights, decay, minimum sample and selection rules. Keep native CipherRep ratings only unless separately approved.
 
@@ -76,7 +76,7 @@ PROPOSED measurable form (N not calibrated): 100% of policies with weights or de
 
 Class and readiness: optional. Readiness: defer (depends on identity continuity).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Evaluate unique counterparty and event evidence, diminishing returns, web-of-trust (no schema defined) and issuer eligibility; no claim of unique humans without assumptions.
 
@@ -111,7 +111,7 @@ PROPOSED measurable form (N not calibrated): simulation with N ring and wash-tra
 
 Class and readiness: core-required for expiry and freshness (protocol.md §8 step 4); decay and tiers optional. Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Define time windows and decay without permitting selective omission; coarse claim tiers and consent to limit probing; no reputation purchasing.
 

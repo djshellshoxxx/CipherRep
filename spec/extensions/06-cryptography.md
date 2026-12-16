@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: deferred (research). Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Compare ZK, blind signatures, BBS-style credentials, Pedersen commitments, Merkle trees, accumulators, threshold signatures, unlinkable-presentation credentials (not anonymity), MPC, additive HE, experimental FHE and post-quantum primitives. No suite selected.
 
@@ -44,7 +44,7 @@ PROPOSED measurable form (N not calibrated): suite selection gate: independent v
 
 Class and readiness: core-required (suite pinning, protocol.md §5 and §11); migration detail optional. Readiness: needs-decision (suite-status state machine absent).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Pin versioned suites and parameters; authenticated migration, explicit downgrade rejection and compromise recovery.
 

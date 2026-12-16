@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: core-required (governance gate). Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 CRPS and proposed CRIP process; public versioning, transparent review, independent implementations and open licensing decision pending.
 
@@ -40,7 +40,7 @@ PROPOSED measurable form (N not calibrated): no normative release without approv
 
 Class and readiness: optional. Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Rust reference core, WASM, TypeScript/JS, Python, Go, C ABI, CLI, local wallet, QR exchange, offline verifier, policy simulator and integration templates.
 
@@ -74,7 +74,7 @@ PROPOSED measurable form (N not calibrated): 100% of conformance vectors (confor
 
 Class and readiness: process and documentation only. Readiness: n/a.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Sequence sovereignty, credentials, integrity, decentralized transport, integrations and advanced research (PROPOSED order; not reconciled with README.md release gates, which put completeness first). Keep research profiles non-production until qualified.
 

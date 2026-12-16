@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: core-required (principle: protocol.md §1); adapters optional. Readiness: needs-decision (canonical encoding).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Define canonical messages independent of local storage, direct P2P, federation, Tor, I2P and optional blockchain adapters; no mandatory token or service. Tor and I2P are transport options only; they are not an anonymity or censorship-resistance guarantee (protocol.md §9; charter Limits).
 
@@ -38,7 +38,7 @@ PROPOSED measurable form (N not calibrated): cross-adapter byte-identical canoni
 
 Class and readiness: core-required (snapshot authentication, protocol.md §8 step 4). Readiness: needs-decision (completeness blocker).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Authenticate snapshots and updates, detect rollback and conflicts; never silently choose a conflicting history.
 
@@ -72,7 +72,7 @@ PROPOSED measurable form (N not calibrated): 100% of forked-history inputs flagg
 
 Class and readiness: optional. Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Evaluate commitments or verification only; no personal data or stable identifiers on public chains by default; disclose permanence, cost and correlation.
 

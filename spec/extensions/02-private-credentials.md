@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: deferred (beyond protocol.md §4 profile; proof backend open per protocol.md §7). Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Prove threshold, minimum count, distinct counterparties, longevity and dispute criteria against authenticated policy-defined sets (set completeness is an open decision; see README.md); disclose only consented predicates.
 
@@ -43,7 +43,7 @@ PROPOSED measurable form (N not calibrated): 100% of N fixtures with an omitted 
 
 Class and readiness: deferred (research; blind issuance is not core). Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Use scoped eligibility credentials and one-use authorization; evaluate blind issuance and unlinkable presentations without bypassing rating completeness. Unlinkable is not anonymous: protocol.md §1 excludes anonymity against global traffic analysis, and deployment metadata can defeat unlinkability (protocol.md §9; workflows.md). Tor or I2P transport does not change this.
 
@@ -94,7 +94,7 @@ stateDiagram-v2
 
 Class and readiness: core-required (semantics already in verifier-outcomes.md; charter S12). Readiness: needs-decision (freshness values).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Use pinned trust material, signed snapshots and explicit freshness policy; return stale, indeterminate or unsupported (verifier-outcomes.md status set) when required status is unavailable.
 

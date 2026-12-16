@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: core-required (principle: charter S03, S11); pairwise-domain design optional. Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Holder-controlled keys; pairwise domain identities; no mandatory KYC or biometrics. Separate identities by default. Pairwise identities reduce cross-domain linkage only; they are not Sybil resistance (terminology.md).
 
@@ -40,7 +40,7 @@ PROPOSED measurable form (N not calibrated): 0 global identifiers in presentatio
 
 Class and readiness: core-required (charter S01, S09). Readiness: needs-decision (canonical encoding).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Document encrypted export/import, open formats, independent implementations, self-hosting and voluntary exit. No forced upgrades or developer kill switch. Encryption scheme for export is an open decision (see below).
 
@@ -88,7 +88,7 @@ stateDiagram-v2
 
 Class and readiness: core-required for encrypted backup (charter S08); threshold recovery optional. Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Evaluate local encrypted backup and optional threshold recovery; rotate compromised keys with authenticated continuity and scoped revocation. Threshold recovery is not decided; see the owner decision below.
 
@@ -137,7 +137,7 @@ stateDiagram-v2
 
 Class and readiness: core-required (charter). Readiness: needs-decision (dedupe).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Protect privacy, pseudonymity, exit, fork, self-hosting, trust choice, appeal, recovery, portability, disengagement, compartmentalization and independent verification.
 

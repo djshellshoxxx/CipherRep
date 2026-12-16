@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: optional. Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Optional adapters for mutual credit, escrow, lending, guarantees, trade, cooperatives, freelancing, community currencies and donations. Reputation is not a transferable asset; decisions remain with relying parties.
 
@@ -40,7 +40,7 @@ PROPOSED measurable form (N not calibrated): 0 cross-domain reuse of an economic
 
 Class and readiness: optional. Readiness: needs-decision (approval clause conflict).
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Circula, ProofOfTrade, P2P-Offramp, GhostPay, QuietVote, GhostEnvelope and GhosTip remain independent. PROPOSAL-CONFLICTING, NOT NORMATIVE: the earlier draft clause "without approval" conflicts with native-issuance-policy.md:13, which bars external ratings from CipherRep aggregates and defines no approval path. Adapters must not import external ratings as native credentials; see the owner decision below.
 

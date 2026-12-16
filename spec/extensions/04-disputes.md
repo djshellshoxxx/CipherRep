@@ -6,7 +6,7 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 Class and readiness: CONFLICT: optional (README.md dispute providers) vs core-required (charter S07). Readiness: needs-decision.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Support bilateral settlement, mutually selected arbitrators, independent panels and competing providers; encrypted evidence with explicit access, signed decisions and appeal status.
 
@@ -59,7 +59,7 @@ stateDiagram-v2
 
 Class and readiness: deferred. Readiness: defer.
 
-### Requirements and design notes
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Use scoped reviewer credentials and transparent selection policy; do not make CipherRep itself an arbitrator.
 

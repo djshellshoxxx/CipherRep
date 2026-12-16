@@ -29,18 +29,19 @@ Owner decisions D1 to D5 are defined in [docs/decision-register.md](../decision-
 - **Allowed claim:** planning documentation only.
 - **Exit evidence:**
   - `python3 -I tools/validate_docs.py` reports 0 findings.
-  - Manual one-off check: every fixture id in [demo-scenarios.md](demo-scenarios.md) exists in `tests/fixtures`, and its status and reason match the fixture's `expected` block.
+  - Manual one-off check (not committed, not drift-gated; re-run after any fixture change): every fixture id in [demo-scenarios.md](demo-scenarios.md) exists in `tests/fixtures`, and its status and reason match the fixture's `expected` block. The scope note in demo-scenarios.md says what it does not compare.
   - Grep for unqualified overclaims returns no hits (see [README.md](README.md)).
 
 ## R-B: Noncryptographic demo app (PROPOSED)
 
-- **Entry:** R-A exit. Owner approves the crate name and layer (PROVISIONAL map) and the dependency policy.
+- **Entry:** R-A exit. Owner approves the crate name and layer (PROVISIONAL map) and the dependency policy. Owner item A must also be closed: `docs/adr/0010-rust-workspace-crate-layout.md` is cited by `crates/layers.json` but is not on this branch. The owner either supplies ADR-0010 or accepts the PROVISIONAL map in `crates/README.md` in writing.
 - **Scope:** `cipherrep-refapp` CLI and library over existing crates. MOCK outputs only. No network, no persistence beyond explicit `--out`.
 - **Allowed claim:** "A MOCK demo of the noncryptographic gates." Not "a demonstration of privacy", "of security" or "of a reputation proof".
 - **Blocked by:** nothing structural. Review of PROVISIONAL reason codes is recommended but not a hard block for a MOCK demo.
 - **Exit evidence:**
   - `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass (commands in [crates/README.md](../../crates/README.md)).
-  - Every demo scenario with a fixture (DS-001 to DS-020 in [demo-scenarios.md](demo-scenarios.md)) gives the fixture's expected status and reason through the app.
+  - Demo scenarios DS-001 to DS-014 and DS-020 (in [demo-scenarios.md](demo-scenarios.md)) give the fixture's expected status and reason through the app. DS-001 prints as `VALID (R0 arithmetic gate only)`.
+  - Lifecycle scenarios DS-015 to DS-019 give `CONTINUE` plus the fixture's `final_state`, printed under `lifecycle_gate`. They are never shown as a verifier outcome. Their verifier mapping stays GAP-R.
   - `python3 -I tools/compare_evaluators.py --skip-rust` agrees on the same fixtures.
   - Every output carries the MOCK banner (test checks the banner text on each output path).
   - No new dependency without a `THIRD-PARTY-NOTICES.md` entry.
@@ -80,5 +81,5 @@ Listed only to show the gate order. Requires external review (PLAN.md M4), resol
 
 1. A stage's claim is the minimum of its allowed claim and the evidence present. Missing evidence means the claim is not made.
 2. PROVISIONAL reason codes and mappings in `spec/verifier-outcomes.md` stay PROVISIONAL until reviewed. A demo that relies on one says so in its output.
-3. `CONTINUE` is never shown as a verifier outcome.
+3. `CONTINUE` is never shown as a verifier outcome or in the `status` field. Lifecycle results print under `lifecycle_gate` and pending gates under `gate_pending` (see [architecture.md](architecture.md), section 5.1, rules 6 and 7).
 4. A GAP scenario is shown as GAP, never as a pass.

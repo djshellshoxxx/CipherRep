@@ -14,7 +14,7 @@
 
 | ID | Scenario | Mock inputs (synthetic) | Expected status / reason | Fixture | Notes |
 |---|---|---|---|---|---|
-| DS-001 | Threshold met (boundary) | 20 ratings all 90; T=90; M=20 (sum 1800, count 20) | VALID / (none) | `arithmetic-spec-pass-1800-of-20` | R0 arithmetic gate only. Not a proof. |
+| DS-001 | Threshold met (boundary) | 20 ratings all 90; T=90; M=20 (sum 1800, count 20) | VALID (R0 arithmetic gate only) / (none) | `arithmetic-spec-pass-1800-of-20` | Fixture stores bare `VALID`; the checker must add the qualifier. Not a proof. |
 | DS-002 | Threshold not met (one point short) | 19 ratings of 90 and one of 89; T=90; M=20 (sum 1799) | INVALID / POLICY_MISMATCH | `arithmetic-spec-fail-1799-of-20` | Reason is PROVISIONAL (`verifier-outcomes.md` suggests the code, no line maps threshold failure to it). |
 | DS-003 | Minimum count not met | one rating of 100; T=90; M=20 | INVALID / POLICY_MISMATCH | `arithmetic-min-count-not-met` | Same PROVISIONAL reason as DS-002. |
 | DS-004 | Empty set | zero ratings; T=0; M=1 | INVALID / POLICY_MISMATCH | `arithmetic-empty-set-fails` | Spec says N=0 always fails. The reason is PROVISIONAL. |
@@ -32,9 +32,9 @@
 | DS-016 | Revoke after expiry is refused | events `issued`, `expired`, `revoked` | INVALID / INVALID_TRANSITION | `life-auth-expire-then-revoke` | INVALID_TRANSITION is PROVISIONAL. Terminal states absorb events. |
 | DS-017 | Authorization consumed twice | events `issued`, `consumed`, `consumed` | INVALID / DUPLICATE_AUTHORIZATION | `life-auth-double-consume` | DUPLICATE_AUTHORIZATION is PROVISIONAL. |
 | DS-018 | Authorization expires unused | events `issued`, `expired` | CONTINUE (final_state `expired`); verifier mapping GAP | `life-auth-issue-expire` | Expired authorization is not the same as an expired presentation (DS-006). No mapping exists. |
-| DS-019 | Included contribution later revoked | events `submitted`, `validated`, `included`, `revoked` on `contribution` machine | CONTINUE (final_state `revoked`); verifier mapping GAP | `life-contrib-included-revoked` | Revocation policy is D5. Snapshot governance is undecided. |
-| DS-020 | Rating out of range | one rating of 101 | INVALID / INVALID_ENCODING | `arithmetic-rating-out-of-range-high` | Ratings are integers in [0, 100]. |
-| DS-021 | Omitted rating (incomplete snapshot) | eligible set missing one rating (no mock input yet) | GAP: INCOMPLETE_SNAPSHOT (suggested, not in vocabulary) | (none) | Blocked by D1 (complete eligible set). Mock cannot detect omission without a defined completeness rule. |
+| DS-019 | Included contribution later revoked | events `validated`, `included`, `revoked` on `contribution` machine | CONTINUE (final_state `revoked`); verifier mapping GAP | `life-contrib-included-revoked` | Revocation policy is D5. Snapshot governance is undecided. |
+| DS-020 | Rating out of range | two ratings, 101 and 90; T=50; M=1 | INVALID / INVALID_ENCODING | `arithmetic-rating-out-of-range-high` | Ratings are integers in [0, 100]. |
+| DS-021 | Omitted rating (incomplete snapshot) | eligible set missing one rating (no mock input yet) | GAP: INCOMPLETE_SNAPSHOT (suggested reason, no status mapping in spec) | (none) | Blocked by D1 (complete eligible set). Mock cannot detect omission without a defined completeness rule. |
 | DS-022 | Credential revoked | presentation referencing a revoked credential | GAP: REVOKED_CREDENTIAL (suggested) | (none) | Blocked by D5 (revocation policy). The revocation trust source is listed as an open owner question in [tests/README.md](../../tests/README.md). |
 | DS-023 | Invalid signature or proof | tampered signature or proof bytes | GAP: INVALID_SIGNATURE / INVALID_PROOF (suggested) | (none) | Blocked by D3 and D4. Mock output may not stand in for this check. |
 | DS-024 | Aggregate does not match committed set | encrypted sum inconsistent with snapshot root | GAP: AGGREGATE_MISMATCH (suggested) | (none) | Blocked by D1 and D3. |
@@ -63,3 +63,5 @@
 | Policy mismatch | DS-012, DS-013, DS-014 |
 
 Verification of this table is manual and one-off. It is not part of `tools/validate_docs.py`. Re-run after any fixture change.
+
+Scope of the manual check: each `fixture_id` exists exactly once under `tests/fixtures/`, and its `expected.status` and `expected.reason` match the row. Lifecycle rows (`CONTINUE`) are compared on `expected.status` only. Their `final_state` is checked by reading the fixture by hand. The check does not compare inputs, so mock-input text is reviewed by hand too.

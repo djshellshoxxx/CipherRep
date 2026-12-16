@@ -44,7 +44,7 @@ The following are **not** protected by the plan or the R-B app. Each is listed s
 
 | Gap | Why it is open | Blocked by |
 |---|---|---|
-| Linkage of presentations to one holder | Presentation unlinkability is not decided. | D5 |
+| Linkage of presentations to one holder | [spec/protocol.md](../../spec/protocol.md) section 9 (line 99) gives a draft SHOULD goal of unlinkability across verifier contexts. It is a goal, not an achieved property, and it is not decided. | D5 |
 | Exact aggregate or count disclosure | The public count and leakage policy are not decided. | D5, D2 |
 | Issuer or rater identity leakage | Issuer admission and collusion model are not decided. | D2 |
 | Omitted ratings (completeness) | Complete eligible set is not defined. | D1 |

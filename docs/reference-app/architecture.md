@@ -8,7 +8,7 @@ The reference app is a noncryptographic demonstration surface. It would:
 
 1. Load a local policy and a fixture-shaped input summary.
 2. Run the existing R0 arithmetic, version gate, policy-binding, freshness and lifecycle checks.
-3. Print a status and reason from the [verifier outcome vocabulary](../../spec/verifier-outcomes.md), always labelled MOCK.
+3. Print a status and reason from the [verifier outcome vocabulary](../../spec/verifier-outcomes.md), always labelled MOCK. Lifecycle gate results are not verifier outcomes. They print under a separate field (`lifecycle_gate`, PROPOSED) and never under `status` (see section 5.1, rule 7).
 
 It would not create, sign, encrypt, prove or verify anything cryptographic. It is a demo of the **logic** of the protocol, not of its security.
 
@@ -60,6 +60,8 @@ flowchart TD
 
 The dashed edge means the app may reuse operation names from the contract. It does not mean the app is an SDK binding.
 
+The diagram was checked by inspection only. `tools/validate_docs.py` checks just that the first non-comment line of a Mermaid block starts with a known diagram keyword. It does not parse the rest of the block, so an unbalanced bracket passes the check.
+
 ## 4. SDK contract operations and their status
 
 Operation names come from `sdk/contracts/contract.v0.json`. "Status" is the contract's own `status` field and the plan's reading of what exists on this branch.
@@ -84,7 +86,7 @@ Every mock is noncryptographic and every output it produces is labelled.
 |---|---|---|
 | MOCK issuer | Emit synthetic authorization events and synthetic rating records as plain JSON with `"mock": true`. | Create keys, sign, or attest eligibility. |
 | MOCK aggregator | Sum and count plain integers over synthetic ratings, then emit a snapshot summary. | Encrypt, commit, or bind a root. The "root" is a plain label. |
-| MOCK verifier | Run the existing gates on a mock presentation and report status and reason. | Verify a proof or signature. It returns `CONTINUE` where a real check would be needed, never VALID for a cryptographic claim. |
+| MOCK verifier | Run the existing gates on a mock presentation and report a status and reason from the verifier vocabulary. Where a real check would be needed, it reports the gate as pending in a separate field (`gate_pending`, PROPOSED), not in `status`. | Verify a proof or signature, or print VALID for any cryptographic claim. |
 
 ### 5.1 Making mock output distinguishable (PROPOSED rules)
 
@@ -93,7 +95,8 @@ Every mock is noncryptographic and every output it produces is labelled.
 3. A real-mode envelope, if ever added, must use a different `schema` value and must carry a non-null `suite_id`. A mock envelope must never be accepted by a real-mode verifier path. Real-mode output is blocked until D3 and D4 are resolved.
 4. The mock types are a separate Rust type from any future real types, so the compiler rejects mixing them (PROPOSED).
 5. The CLI exits nonzero if a `VALID` status would be printed without the `MOCK` banner (PROPOSED).
-6. The `VALID` status printed by an arithmetic-only path is shown as `VALID (R0 arithmetic gate only)`, never as a bare `VALID`.
+6. The `VALID` status printed by an arithmetic-only path is shown as `VALID (R0 arithmetic gate only)`, never as a bare `VALID`. Fixtures store bare `VALID` (for example `arithmetic-spec-pass-1800-of-20`), so the checker adds the qualifier.
+7. Fixture-only `CONTINUE` is never printed in the `status` field. A lifecycle result prints as `lifecycle_gate: CONTINUE` with `final_state` beside it. A pending gate prints as `gate_pending`. Neither is a verifier outcome and neither authorizes a claim (see [verifier-outcomes.md](../../spec/verifier-outcomes.md), Provisional additions).
 
 ## 6. Interfaces (PROPOSED sketch, not a stable API)
 

@@ -9,7 +9,7 @@ Plan a CLI and library reference application for CipherRep. The app would show, 
 ## Non-goals
 
 - **No production use.** The app and this plan are not for consequential trust, financial or identity decisions.
-- **No anonymity, unlinkability or security claim.** Neither the plan nor any MOCK output supports such a claim. The protocol itself makes no such claim yet (see [spec/protocol.md](../../spec/protocol.md) and [privacy and data handling](privacy-and-data-handling.md)).
+- **No anonymity, unlinkability or security claim.** Neither the plan nor any MOCK output supports such a claim. The protocol states unlinkability only as a draft goal: [spec/protocol.md](../../spec/protocol.md) section 9 says presentations SHOULD be unlinkable across verifier contexts. That is a goal, not an achieved property, and it is not decided (see [privacy and data handling](privacy-and-data-handling.md)).
 - **No cryptography.** No primitive, proof system, commitment, signature, key or encoding is selected or implemented. Decisions D3 and D4 are open.
 - **No real ratings or personal data.** All inputs are synthetic and labelled MOCK.
 - **No invented reputation formula.** The only arithmetic is the R0 profile in [spec/reputation-arithmetic-v0.md](../../spec/reputation-arithmetic-v0.md).

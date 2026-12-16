@@ -7,7 +7,7 @@
 | Domain and policy semantics | Yes | spec/identifiers-and-policy.md | Byte representation |
 | Logical message contracts | Yes | spec/message-contracts.md | Canonical encoding |
 | Verifier result taxonomy | Yes | spec/verifier-outcomes.md | Privacy-safe error details |
-| Lifecycle rules | Yes | spec/lifecycle-contracts.md | Snapshot governance |
+| Lifecycle rules | Partial | spec/lifecycle-contracts.md | Snapshot and presentation machines have no fixtures; snapshot governance (D1) |
 | Conformance fixture format | Yes | spec/conformance-fixtures.md | Crypto vectors after suite selection |
 | Complete eligible set | No | spec/aggregation-integrity.md | D1 |
 | Encryption and ZK construction | No | spec/cryptographic-design.md | D2/D3 |

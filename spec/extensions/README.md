@@ -30,7 +30,7 @@ Reconcile extensions with protocol.md, threat-model.md, conformance.md and workf
 
 ## Extension classes and readiness
 
-Reconciled against protocol.md, README release gates and the charter (PROPOSED classification; not normative). Class: core-required (principle already demanded by a core spec or the charter), optional, or deferred. Readiness: schema-ready, needs-decision, defer. No extension is schema-ready in full. OWNER DECISION REQUIRED items are listed in each extension's Open decisions.
+Checked against protocol.md, README release gates and the charter (PROPOSED classification; not normative). Class: core-required (principle already demanded by a core spec or the charter), optional, or deferred. Readiness: schema-ready, needs-decision, defer. No extension is schema-ready in full. OWNER DECISION REQUIRED items are listed in each extension's Open decisions.
 
 PROPOSED: optional extensions MUST NOT be required for basic interoperability. The interoperability core is protocol.md §10. Rows marked CONFLICT or OWNER DECISION REQUIRED are not settled by this table.
 

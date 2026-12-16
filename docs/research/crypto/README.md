@@ -2,7 +2,7 @@
 
 Status: research drafts. Every decision record here is PROPOSED. None is accepted. No suite is selected. No ADR is accepted or changed. No code, benchmark, or measured number is claimed.
 
-Source baseline: R6 recon (`/tmp/claude-0/s/531837180155/scratchpad/records/R6-LANE-H.md`, base commit 96145ed). Repo claims were re-read this session at: `docs/adr/0002-homomorphic-encryption.md:3,8`, `spec/protocol.md:84`, `spec/aggregation-integrity.md:11`.
+Source baseline: R6 recon (the lane R6 recon notes (working notes, not committed to this repository), base commit 96145ed). Repo claims were re-read this session at: `docs/adr/0002-homomorphic-encryption.md:3,8`, `spec/protocol.md:84`, `spec/aggregation-integrity.md:11`.
 
 Access date for all fetched sources: 2026-12-16.
 

@@ -45,7 +45,7 @@ No floating-point operations are used in consensus/proof arithmetic. Circuit and
 
 ## 5. Logical messages (not yet wire-stable)
 
-The following objects are abstract schemas, not finalized JSON serialization:
+The following objects are abstract schemas, not finalized JSON serialization. Field names here differ from the logical registry in spec/message-contracts.md; the two MUST be reconciled before fixtures or schemas use either (open item).
 
 | Object | Required logical fields |
 |---|---|

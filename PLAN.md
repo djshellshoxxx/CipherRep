@@ -61,6 +61,20 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
 
+### 2026-12-16 — Multi-lane Haiku engineering wave (PRs #11–#20, all draft, none merged)
+
+- **Base inspected:** `96145ed` (main, PR #8 merge). **Workers/model:** Claude Haiku 5.5 (`claude-haiku-5-5`) only, approx. 74 agent runs (recon, implement, independent review, remediate); the controlling session only orchestrated, verified and pushed. No other model was delegated work. Some agent commits carry a "Claude Haiku 5.5" co-author trailer, the controlling session's carry "Claude Sonnet 5.5"; the owner may normalize.
+- **Stack (merge in this order; retarget bases to `main` as each merges):**
+  - #11 spec reconcile on main (A1); #12 PR #9 reconciliation (A2, base = PR #9 branch); #13 PR #10 reconciliation (A3, base = PR #10 branch).
+  - #14 crypto research DR-0001..0005 (PROPOSED, no suite selected); #19 defensive security requirements (PROPOSED).
+  - #15 conformance expansion (107 fixtures; original 74 untouched; hardened evaluators) <- #17 schemas and registries <- #18 Rust reference core v0 (noncryptographic) <- #20 CI and qualification tooling.
+  - #16 SDK contracts (9 operations, 22 error codes, 6 target docs) on main.
+- **Verified by the controlling session before each push (local):** Python, Node and Rust evaluators each report 107 fixtures, 0 findings, and `tools/compare_evaluators.py` shows 107/107 agreement; `cargo fmt`, `clippy -D warnings`, `cargo test --workspace --locked` (75 Rust tests) clean; `validate_docs` 0 findings; `validate_schemas` 0 findings and selftest 30/0; module-boundary and license checks pass (5 workspace crates `UNLICENSED` = owner decision). GitHub `validate` check green on #11-#19 at their heads; #20 (first run of `rust-ci.yml`) was pending when this entry was written.
+- **Not done / unverified:** `rust-ci.yml` has never run on GitHub (runner Rust must satisfy `rust-version = 1.97`; do not mark `rust` or `cross-eval` required). No dependency advisory scan. No independent human or cryptographic review of anything. Trail of Bits guidance was not available in the plugin catalog; Context7 was used by the controlling session only (not reachable from workflow agents), so agent API claims were verified by compiling against pinned sources.
+- **Decisions:** none made. All new rules are marked PROVISIONAL or PROPOSED (safe-integer bound, duplicate-key rejection, invalid-UTF-8 rejection, M=0, layer map ADR-0010). **Owner decisions:** see `docs/owner-decisions.md` on #11 (19 items) plus license choice, D1-D5, and PR #9/#10 merge order. No suite selected; no anonymity, security or production-readiness claim is made anywhere.
+- **Maturity (own tally, not an audit):** Level 3 (executable specification, three independent evaluators) largely reached for the noncryptographic profiles; Level 2 (machine-readable) partial: 5/5 fixture-profile input schemas, outcome and state-machine registries, but the 5 protocol records are skeleton-only (0/5 fully typed, blocked on OD-C1, D3, D4, D5); Level 4 (reference implementation) early: 5 crates, noncryptographic only; Levels 5-8 not started. SDK contracts: 6 target docs written, 0/6 implemented.
+- **Exact next actions:** (1) owner reviews and merges the stack in the order above, after required checks; (2) fix any first-run `rust-ci` failures on #20; (3) apply held spec fixes F-7, F-8, F-9, F-11, F-12, F-13, F-14 once the owner decides; (4) reconcile `sdk/API_SPEC.md` error table (#13) with SDK contracts (#16); (5) wire `validate_sdk_contracts.py` and Mermaid parsing into CI; (6) Lane L reference-app/CLI foundations (noncryptographic, labelled); (7) fuzz and property tests for parsers; (8) module manifests per CR-ENG-002.
+
 ### 2026-12-09 (7) — Spec fold-in of provisional fixture semantics
 
 - **Mission/feature:** P02/P05/P06 spec updates. **Branch:** `dev/spec-fold-provisional-semantics`. **Base:** `b75bfdb` (main, post-merge checks of PR #7 pull_request: success; push run queued at the time). **Worker/model:** Antigravity agent.

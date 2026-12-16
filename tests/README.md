@@ -52,6 +52,13 @@ Recon R4 found divergences between the Python and Node evaluators. The fixes bel
 - Spec-ready recon R4 section 4 items not added in this round (follow-up, not owner-blocked; no fixture yet): priority-1 items 11 (`gate-critical-unknown-first-then-known`), 14 (`gate-unknown-major-known-critical`), 15 (`gate-message-not-object`), 19 (`life-contrib-rejected-then-revoke`), 20 (`life-contrib-validated-to-superseded`), 36 (`fresh-replay-case-differs`), 38 (`fresh-seen-not-list`); priority-2 encoding rows (`arith-threshold-not-integer`, `arith-threshold-negative`, `arith-minimum-count-missing`, `life-events-contains-number`, `policy-verifier-allow-not-list`, `fresh-now-missing`, `fresh-challenge-missing`, `fresh-verifier-max-age-missing`). Item 21 (`life-machine-name-case`) is flagged in the recon as an extension and is not added. Item 26 was added as `policy-domain-leading-space`. Budget (max 40) allows these; they need hand derivation first.
 - **Not decided:** whether a zero-length freshness window (`issued_at == expires_at`) is malformed (probe P-F); the spec is silent. Not changed here.
 
+### C3 Node evaluator: independent derivation check (NONCRYPTOGRAPHIC)
+
+- `tools/check_fixtures.mjs` covers all five profiles on the tree (`R0-arithmetic`, `P06-version-gate`, `P05-lifecycle`, `P02-policy-binding`, `P02-freshness`). No C2 fixture added a new profile, so no evaluator code was added in C3.
+- Derivation check (lane C3): the 30 C2-added fixtures were re-derived by hand from the cited spec text (`spec/reputation-arithmetic-v0.md`, `spec/identifiers-and-policy.md`, `spec/verifier-outcomes.md`, `spec/lifecycle-contracts.md`, `spec/versioning-and-compatibility.md`) before running the Node checker. Node's initial result matched every expected value (0 disagreements), and the hand derivation agreed with every fixture. No fixture or expectation was changed.
+- Gaps: the Node checker does not check `fixture_version` 0.2, `spec_ref` existence or range, reason-to-status coupling, or duplicate fixtures. Those remain Python-only until the Node checker is ported.
+- Mappings that rest on provisional reading: `policy-domain-case-differs` and `policy-domain-leading-space` use `POLICY_MISMATCH` for a domain mismatch (no domain-specific reason code exists in `spec/verifier-outcomes.md`); `policy-suite-missing` treats a missing `suite_id` as `INVALID_ENCODING` (encoding is first in the provisional precedence).
+
 ### Deferred (needs owner decision)
 
 Each item below is either undefined in `spec/` or needs a value only the owner can choose. No fixture was written for them.

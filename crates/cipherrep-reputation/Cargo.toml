@@ -15,4 +15,3 @@ workspace = true
 
 [dev-dependencies]
 num-bigint = "0.5.1"
-proptest = "1.12.0"

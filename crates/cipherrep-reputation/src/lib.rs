@@ -21,6 +21,11 @@ pub const MOCK_MAX_N: u64 = (1 << 32) - 1;
 /// scale, `minimum_count` is M (must be at least 1). Malformed inputs map to
 /// `INVALID/INVALID_ENCODING`; a failed count or threshold maps to
 /// `INVALID/POLICY_MISMATCH`.
+///
+/// PROVISIONAL (not normative): `minimum_count = 0` maps to `INVALID/INVALID_ENCODING`.
+/// spec/reputation-arithmetic-v0.md states only `M >= 1` as a precondition and does not
+/// name the reason for `M = 0`; this mapping is a DECISION in R4-LANE-C.md, not yet
+/// approved. See crates/README.md.
 #[must_use]
 pub fn evaluate(ratings: &[i64], threshold: i64, minimum_count: i64) -> Outcome {
     let malformed = Outcome::invalid(Reason::InvalidEncoding);

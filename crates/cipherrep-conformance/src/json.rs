@@ -46,6 +46,12 @@ impl Json {
 
 /// Parse a single JSON document with strict rules.
 ///
+/// PROVISIONAL (not normative): errors from this function become FILE-LEVEL findings
+/// ("strict parse failed") in the runner, not per-fixture `INVALID/INVALID_ENCODING`
+/// verdicts. Integers within u64 but beyond +-(2^53-1) are per-fixture `UnsafeInt`
+/// (INVALID_ENCODING). The split is a DECISION from R4-LANE-C.md, not yet approved.
+/// See crates/README.md.
+///
 /// # Errors
 /// Returns an error on invalid JSON, trailing characters, duplicate object keys,
 /// or integers beyond the u64 range that serde_json cannot represent.

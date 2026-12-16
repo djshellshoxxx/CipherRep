@@ -19,6 +19,15 @@ pub const R0_PROFILE: &str = "R0-arithmetic";
 pub const R0_KIND: &str = "arithmetic-mock";
 /// All profiles this runner can evaluate.
 pub const KNOWN_PROFILES: &[&str] = &[R0_PROFILE];
+/// Profiles present under `tests/fixtures` that this runner does not evaluate (owned by
+/// other evaluators). Under `--profiles` they are skipped; if selected they are a finding.
+/// Any profile in neither list is an unknown or mistyped profile and is always a finding.
+pub const OTHER_SUITE_PROFILES: &[&str] = &[
+    "P02-freshness",
+    "P02-policy-binding",
+    "P05-lifecycle",
+    "P06-version-gate",
+];
 
 /// Options for a conformance run.
 #[derive(Debug, Clone, Default)]
@@ -215,6 +224,19 @@ fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<Fixtur
         return Some(result);
     }
     let profile = str_field(&doc, "profile");
+    // Fail closed before the selection filter: a profile this suite does not know
+    // (e.g. a typo such as "R0-arithmetik") is a finding even when --profiles would
+    // otherwise skip it.
+    if let Some(p) = &profile
+        && !KNOWN_PROFILES.contains(&p.as_str())
+        && !OTHER_SUITE_PROFILES.contains(&p.as_str())
+    {
+        result.fixture_id = str_field(&doc, "fixture_id");
+        result
+            .findings
+            .push(format!("unknown profile {p:?} (fail closed)"));
+        return Some(result);
+    }
     if let (Some(list), Some(p)) = (filter, &profile)
         && !list.iter().any(|x| x == p)
     {
@@ -229,9 +251,9 @@ fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<Fixtur
         return Some(result);
     };
     if !KNOWN_PROFILES.contains(&profile.as_str()) {
-        result
-            .findings
-            .push(format!("unknown profile {profile:?} (fail closed)"));
+        result.findings.push(format!(
+            "profile {profile:?} has no evaluator in this runner (fail closed)"
+        ));
         return Some(result);
     }
     let kind = str_field(&doc, "kind");

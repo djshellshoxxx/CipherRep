@@ -1,0 +1,214 @@
+{
+  "registry_id": "state-machines",
+  "registry_version": "0",
+  "stability": "provisional",
+  "source": [
+    "spec/protocol-state-machines.md",
+    "spec/lifecycle-contracts.md",
+    "tests/fixtures/lifecycle (read-only)"
+  ],
+  "machines": [
+    {
+      "id": "authorization",
+      "status": "provisional",
+      "stability": "provisional",
+      "provisional": true,
+      "states": [
+        "created",
+        "issued",
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "initial": "created",
+      "events": [
+        "issued",
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "edges": [
+        {
+          "from": "created",
+          "event": "issued",
+          "to": "issued",
+          "source": "spec/protocol-state-machines.md:22"
+        },
+        {
+          "from": "issued",
+          "event": "consumed",
+          "to": "consumed",
+          "source": "spec/protocol-state-machines.md:23"
+        },
+        {
+          "from": "issued",
+          "event": "expired",
+          "to": "expired",
+          "source": "spec/protocol-state-machines.md:24"
+        },
+        {
+          "from": "issued",
+          "event": "revoked",
+          "to": "revoked",
+          "source": "spec/protocol-state-machines.md:25"
+        }
+      ],
+      "terminal": [
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "repeat_policy": "PROVISIONAL: repeat of consumed -> DUPLICATE_AUTHORIZATION (life-auth-double-consume); any other event with no edge -> INVALID_TRANSITION. Idempotency undecided (B13).",
+      "transition_failures": [
+        {
+          "from": "consumed",
+          "event": "consumed",
+          "reason": "DUPLICATE_AUTHORIZATION",
+          "source": "tests/fixtures/lifecycle/life-auth-double-consume.json"
+        }
+      ],
+      "default_failure_reason": "INVALID_TRANSITION",
+      "source": [
+        "spec/protocol-state-machines.md:17-26",
+        "spec/lifecycle-contracts.md:3-4",
+        "tests/fixtures/lifecycle/life-auth-*.json (read-only)",
+        "spec/protocol-state-machines.md:40 (withdrawn edges Authorized->Issued, Authorized->Expired)"
+      ],
+      "decision_pending": [
+        "B13",
+        "B16"
+      ],
+      "notes": "PROVISIONAL. Edges mirror the mermaid diagram (protocol-state-machines.md:19-26). No Created->Expired or Created->Revoked edge (B16 proposal: none). Terminal = states with no outgoing edge."
+    },
+    {
+      "id": "contribution",
+      "status": "provisional",
+      "stability": "provisional",
+      "provisional": true,
+      "states": [
+        "submitted",
+        "validated",
+        "included",
+        "rejected",
+        "superseded",
+        "revoked"
+      ],
+      "initial": "submitted",
+      "events": [
+        "validated",
+        "included",
+        "rejected",
+        "superseded",
+        "revoked"
+      ],
+      "edges": [
+        {
+          "from": "submitted",
+          "event": "validated",
+          "to": "validated",
+          "source": "spec/protocol-state-machines.md:33"
+        },
+        {
+          "from": "validated",
+          "event": "included",
+          "to": "included",
+          "source": "spec/protocol-state-machines.md:34"
+        },
+        {
+          "from": "validated",
+          "event": "rejected",
+          "to": "rejected",
+          "source": "spec/protocol-state-machines.md:35"
+        },
+        {
+          "from": "included",
+          "event": "superseded",
+          "to": "superseded",
+          "source": "spec/protocol-state-machines.md:36"
+        },
+        {
+          "from": "included",
+          "event": "revoked",
+          "to": "revoked",
+          "source": "spec/protocol-state-machines.md:37"
+        }
+      ],
+      "terminal": [
+        "rejected",
+        "superseded",
+        "revoked"
+      ],
+      "repeat_policy": "PROVISIONAL: a repeated state is not an edge -> INVALID_TRANSITION (life-contrib-repeat-state). Idempotency undecided (B13).",
+      "transition_failures": [],
+      "default_failure_reason": "INVALID_TRANSITION",
+      "source": [
+        "spec/protocol-state-machines.md:28-38",
+        "spec/lifecycle-contracts.md:6-7",
+        "spec/protocol-state-machines.md:15",
+        "tests/fixtures/lifecycle/life-contrib-*.json (read-only)"
+      ],
+      "decision_pending": [
+        "B13",
+        "B17"
+      ],
+      "notes": "PROVISIONAL. Validated->Revoked absent (B17 proposal: none). 'disputed' named in protocol-state-machines.md:11 has no edge and is not a state here. Correction-by-replacement not modelled."
+    },
+    {
+      "id": "snapshot",
+      "status": "undecided",
+      "stability": "proposed",
+      "provisional": false,
+      "states": [
+        "collecting",
+        "committed",
+        "active",
+        "superseded",
+        "expired",
+        "disputed",
+        "corrected"
+      ],
+      "initial": null,
+      "events": null,
+      "edges": null,
+      "terminal": null,
+      "repeat_policy": null,
+      "transition_failures": [],
+      "default_failure_reason": null,
+      "source": [
+        "spec/lifecycle-contracts.md:9-10",
+        "spec/protocol-state-machines.md:11"
+      ],
+      "decision_pending": [
+        "B15"
+      ],
+      "notes": "SKELETON, status undecided. States named in prose only (disputed/corrected: lifecycle-contracts.md:10). No events, edges, initial or terminal agreed. Not simulated: lifecycle fixture life-unknown-machine (machine 'snapshot') expects INVALID_ENCODING."
+    },
+    {
+      "id": "presentation",
+      "status": "undecided",
+      "stability": "proposed",
+      "provisional": false,
+      "states": [
+        "requested",
+        "generated",
+        "verified",
+        "rejected",
+        "expired"
+      ],
+      "initial": null,
+      "events": null,
+      "edges": null,
+      "terminal": null,
+      "repeat_policy": null,
+      "transition_failures": [],
+      "default_failure_reason": null,
+      "source": [
+        "spec/lifecycle-contracts.md:12-13"
+      ],
+      "decision_pending": [
+        "B15"
+      ],
+      "notes": "SKELETON, status undecided. Prose only; no diagram, no fixtures. Presentation terminal states do not map to verifier outcomes (no mapping; UNSUPPORTED and INDETERMINATE have no presentation state)."
+    }
+  ]
+}

@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Validate the machine-readable registries under spec/schemas/ (noncryptographic).
+
+Requires the pinned jsonschema from tools/requirements.txt (install into a venv).
+
+Checks:
+  1. every *.schema.json under spec/schemas/ is a valid Draft 2020-12 schema;
+  2. outcomes.v0.json and state-machines.v0.json validate against their meta-schemas;
+  3. registry <-> spec cross-checks (verifier-outcomes.md status set, suggested and
+     provisional reason codes, explicit outcome mappings);
+  4. every status/reason in tests/fixtures expected results exists in the registry,
+     with a matching outcome mapping, and fixtures_using is current;
+  5. TABLE-DRIVEN SIMULATOR: every P05-lifecycle fixture is replayed against
+     state-machines.v0.json and compared with its expectation. This script does not
+     read tools/check_fixtures.* and shares no code with it;
+  6. machine edges/states/terminal sets are compared with the mermaid diagrams in
+     spec/protocol-state-machines.md.
+
+Uncovered fixture profiles are listed, not failed, unless --strict.
+Exit status 1 on any finding (fail closed). All registry facts are PROVISIONAL.
+"""
+import argparse
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = Path("spec/schemas")
+CONTINUE = "CONTINUE"
+
+try:
+    from jsonschema import Draft202012Validator
+except ImportError:
+    print("FINDING [setup] jsonschema not importable; run: pip install -r tools/requirements.txt")
+    sys.exit(1)
+
+
+class Report:
+    def __init__(self):
+        self.findings = []
+
+    def add(self, category, where, msg):
+        self.findings.append((category, where, msg))
+        print(f"FINDING [{category}] {where}: {msg}")
+
+
+def load_json(path, rep):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        rep.add("parse", str(path), f"cannot load JSON: {exc}")
+        return None
+
+
+def parse_mermaid(text):
+    """Return {machine_label_lower: {"states": set, "edges": set, "initial": str|None}}."""
+    machines, label, cur = {}, None, None
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith("```mermaid"):
+            cur = {"states": set(), "edges": set(), "initial": None}
+            continue
+        if cur is not None:
+            if s.startswith("```"):
+                machines[label] = cur
+                cur, label = None, None
+                continue
+            m = re.fullmatch(r"(\[\*\]|[A-Za-z_]\w*)\s*-->\s*(\[\*\]|[A-Za-z_]\w*)", s)
+            if m:
+                a, b = m.group(1).lower(), m.group(2).lower()
+                if a == "[*]":
+                    cur["initial"] = b
+                    cur["states"].add(b)
+                else:
+                    cur["edges"].add((a, b))
+                    cur["states"].update((a, b))
+        elif re.fullmatch(r"[A-Za-z]+:", s):
+            label = s[:-1].lower()
+    return machines
+
+
+def simulate(machines, lifecycle_input):
+    """Replay one lifecycle input. Returns ("CONTINUE", final_state) or ("INVALID", reason)."""
+    if not isinstance(lifecycle_input, dict):
+        return ("INVALID", "INVALID_ENCODING")
+    machine = machines.get(lifecycle_input.get("machine"))
+    if machine is None or machine["status"] != "provisional" or machine["edges"] is None:
+        return ("INVALID", "INVALID_ENCODING")  # unknown or undecided machine
+    events = lifecycle_input.get("events")
+    if not isinstance(events, list):
+        return ("INVALID", "INVALID_ENCODING")
+    edge_map = {(e["from"], e["event"]): e["to"] for e in machine["edges"]}
+    fail_map = {(f["from"], f["event"]): f["reason"] for f in machine["transition_failures"]}
+    state = machine["initial"]
+    for ev in events:
+        if not isinstance(ev, str) or ev not in machine["events"]:
+            return ("INVALID", "INVALID_ENCODING")  # unknown event token
+        key = (state, ev)
+        if key in edge_map:
+            state = edge_map[key]
+            continue
+        return ("INVALID", fail_map.get(key, machine["default_failure_reason"]))
+    return (CONTINUE, state)
+
+
+def check_spec_outcomes(root, rep, statuses, reasons):
+    spec = (root / "spec/verifier-outcomes.md")
+    if not spec.exists():
+        rep.add("spec", "spec/verifier-outcomes.md", "missing spec file")
+        return {}
+    text = spec.read_text(encoding="utf-8").splitlines()
+    spec_statuses = set()
+    for line in text[:15]:
+        m = re.match(r"^- \*\*([A-Z]+):\*\*", line)
+        if m:
+            spec_statuses.add(m.group(1))
+    if spec_statuses != set(statuses):
+        rep.add("spec", "spec/verifier-outcomes.md:3-9",
+                f"status set {sorted(spec_statuses)} != registry {sorted(statuses)}")
+    for line in text:
+        if line.startswith("Suggested reason codes:"):
+            for code in line.split(":", 1)[1].strip().rstrip(".").split(","):
+                code = code.strip()
+                if code and code not in reasons:
+                    rep.add("spec", "spec/verifier-outcomes.md:11", f"suggested code {code} missing from registry")
+    spec_map, in_prov = {}, False
+    for lineno, line in enumerate(text, 1):
+        if line.startswith("## Provisional additions"):
+            in_prov = True
+            continue
+        if not in_prov:
+            continue
+        m = re.match(r"^- `([A-Z_]+)` \((?:outcome )?([A-Z]+)\)", line)
+        if m:
+            spec_map[m.group(1)] = (m.group(2), lineno)
+            continue
+        for clause in line.split(";"):
+            tgt = re.search(r"maps? to (?:the )?([A-Z]+)", clause)
+            if tgt:
+                for code in re.findall(r"`([A-Z_]+)`", clause):
+                    spec_map[code] = (tgt.group(1), lineno)
+    for code, (outcome, lineno) in spec_map.items():
+        if code not in reasons:
+            rep.add("spec", f"spec/verifier-outcomes.md:{lineno}", f"spec code {code} missing from registry")
+        elif reasons[code]["status"] != outcome:
+            rep.add("mapping", f"spec/verifier-outcomes.md:{lineno}",
+                    f"{code} spec maps to {outcome}, registry status={reasons[code]['status']}")
+    return spec_map
+
+
+def check_state_machines(root, rep, sm, reasons):
+    machines = {m["id"]: m for m in sm["machines"]}
+    mer_text = (root / "spec/protocol-state-machines.md").read_text(encoding="utf-8")
+    mer = parse_mermaid(mer_text)
+    for mid, m in machines.items():
+        where = f"state-machines:{mid}"
+        if len(set(m["states"])) != len(m["states"]):
+            rep.add("machine", where, "duplicate states")
+        if m["status"] == "undecided":
+            continue  # skeleton: nothing to simulate or compare
+        states = set(m["states"])
+        if m["initial"] not in states:
+            rep.add("machine", where, f"initial {m['initial']} not a state")
+        seen = set()
+        for e in m["edges"]:
+            if e["from"] not in states or e["to"] not in states:
+                rep.add("machine", where, f"edge {e['from']}->{e['to']} references unknown state")
+            if e["event"] not in m["events"]:
+                rep.add("machine", where, f"edge event {e['event']} not in events")
+            if (e["from"], e["event"]) in seen:
+                rep.add("machine", where, f"non-deterministic: duplicate ({e['from']}, {e['event']})")
+            seen.add((e["from"], e["event"]))
+        out_states = {e["from"] for e in m["edges"]}
+        expected_terminal = sorted(s for s in states if s not in out_states)
+        if sorted(m["terminal"]) != expected_terminal:
+            rep.add("machine", where,
+                    f"terminal {sorted(m['terminal'])} != states without outgoing edge {expected_terminal}")
+        if set(m["events"]) != {e["event"] for e in m["edges"]}:
+            rep.add("machine", where, "events set differs from edge event set")
+        for f in m["transition_failures"]:
+            if f["from"] not in states or f["event"] not in m["events"]:
+                rep.add("machine", where, f"transition_failure {f['from']}/{f['event']} unknown state or event")
+            if f["reason"] not in reasons:
+                rep.add("machine", where, f"transition_failure reason {f['reason']} not in registry")
+        if m["default_failure_reason"] not in reasons:
+            rep.add("machine", where, "default_failure_reason not in registry")
+        if mid not in mer:
+            rep.add("mermaid", where, "no mermaid diagram for this machine")
+            continue
+        reg_edges = {(e["from"], e["to"]) for e in m["edges"]}
+        for a, b in sorted(reg_edges - mer[mid]["edges"]):
+            rep.add("machine", where, f"illegal edge {a}->{b}: not in protocol-state-machines.md mermaid")
+        for a, b in sorted(mer[mid]["edges"] - reg_edges):
+            rep.add("machine", where, f"mermaid edge {a}->{b} missing from registry")
+        if states != mer[mid]["states"]:
+            rep.add("machine", where, f"states {sorted(states)} != mermaid {sorted(mer[mid]['states'])}")
+        if m["initial"] != mer[mid]["initial"]:
+            rep.add("machine", where, f"initial {m['initial']} != mermaid {mer[mid]['initial']}")
+    return machines
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--root", default=str(ROOT), help="repository root (default: this repo)")
+    ap.add_argument("--strict", action="store_true", help="fail on uncovered fixture profiles")
+    args = ap.parse_args(argv)
+    root = Path(args.root).resolve()
+    rep = Report()
+    sdir = root / SCHEMA_DIR
+
+    # 1. metaschema-check every schema; every JSON under spec/schemas must parse
+    schema_files = sorted(sdir.rglob("*.schema.json"))
+    for p in sorted(sdir.rglob("*.json")):
+        load_json(p, rep)
+    for p in schema_files:
+        doc = load_json(p, rep)
+        if doc is None:
+            continue
+        try:
+            Draft202012Validator.check_schema(doc)
+        except Exception as exc:  # jsonschema.SchemaError
+            rep.add("metaschema", str(p.relative_to(root)), str(exc).splitlines()[0])
+
+    # 2. registries against their meta-schemas
+    meta_dir = sdir / "meta"
+    outcomes_doc = load_json(sdir / "registry/outcomes.v0.json", rep) if (sdir / "registry/outcomes.v0.json").exists() else None
+    sm_doc = load_json(sdir / "registry/state-machines.v0.json", rep) if (sdir / "registry/state-machines.v0.json").exists() else None
+    if outcomes_doc is None or sm_doc is None:
+        for name in ("outcomes.v0.json", "state-machines.v0.json"):
+            if not (sdir / "registry" / name).exists():
+                rep.add("registry", f"spec/schemas/registry/{name}", "missing registry file")
+        return finish(rep, root, counts=None)
+    pairs = [(outcomes_doc, meta_dir / "registry-outcomes.schema.json", "outcomes.v0.json"),
+             (sm_doc, meta_dir / "state-machine.schema.json", "state-machines.v0.json")]
+    for doc, meta_path, name in pairs:
+        meta = load_json(meta_path, rep)
+        if meta is None:
+            continue
+        for err in sorted(Draft202012Validator(meta).iter_errors(doc), key=lambda e: list(e.absolute_path)):
+            path = "/".join(str(x) for x in err.absolute_path) or "<root>"
+            rep.add("registry-schema", f"registry/{name}:{path}", err.message[:200])
+
+    # semantic registry checks
+    statuses = {s["id"] for s in outcomes_doc["statuses"]}
+    fixture_only = {s["id"] for s in outcomes_doc["fixture_only_statuses"]}
+    reasons = {}
+    for r in outcomes_doc["reasons"]:
+        if r["code"] in reasons:
+            rep.add("registry", "outcomes.v0.json", f"duplicate reason {r['code']}")
+        reasons[r["code"]] = r
+    for c in outcomes_doc["aliases_conflicts"]:
+        for mem in c["members"]:
+            if mem not in reasons and mem not in statuses:
+                rep.add("registry", f"conflict {c['id']}", f"member {mem} not in registry")
+    spec_map = check_spec_outcomes(root, rep, statuses, reasons)
+    for code, r in reasons.items():
+        if r["status"] is not None and r["status"] not in statuses:
+            rep.add("registry", code, f"status {r['status']} not a status")
+
+    machines = check_state_machines(root, rep, sm_doc, reasons)
+
+    # 4. fixtures
+    fixture_dir = root / "tests/fixtures"
+    fixture_files = sorted(p for p in fixture_dir.rglob("*.json") if "schema" not in p.relative_to(fixture_dir).parts)
+    used_by = defaultdict(list)
+    profile_count = Counter()
+    lifecycle = []
+    mapping_pending = 0
+    for p in fixture_files:
+        fx = load_json(p, rep)
+        if not isinstance(fx, dict):
+            continue
+        where = str(p.relative_to(root))
+        exp = fx.get("expected", {})
+        fid = fx.get("fixture_id", "?")
+        profile_count[fx.get("profile")] += 1
+        st, rs = exp.get("status"), exp.get("reason")
+        if st not in statuses | fixture_only:
+            rep.add("fixture", where, f"expected.status {st} not in registry")
+            continue
+        if st == CONTINUE:
+            if rs is not None:
+                rep.add("fixture", where, "CONTINUE must not carry a reason")
+        elif st == "VALID":
+            if rs is not None:
+                rep.add("fixture", where, "VALID must not carry a reason")
+        elif rs is None:
+            rep.add("fixture", where, f"status {st} requires a reason")
+        if rs is not None:
+            if rs not in reasons:
+                rep.add("fixture", where, f"expected.reason {rs} not in registry")
+            else:
+                used_by[rs].append(fid)
+                r = reasons[rs]
+                if r["status"] is not None:
+                    if r["status"] != st:
+                        rep.add("mapping", where, f"{rs} registry status {r['status']} but fixture status {st}")
+                elif r["proposed_status"] is not None:
+                    mapping_pending += 1
+                    if r["proposed_status"] != st:
+                        rep.add("mapping", where, f"{rs} proposed {r['proposed_status']} but fixture status {st}")
+        if fx.get("profile") == "P05-lifecycle":
+            lifecycle.append((where, fid, fx.get("input"), exp))
+
+    for code, r in reasons.items():
+        if sorted(used_by.get(code, [])) != sorted(r["fixtures_using"]):
+            rep.add("computed", f"outcomes.v0.json:{code}",
+                    f"fixtures_using stale: registry {len(r['fixtures_using'])} vs computed {len(used_by.get(code, []))}")
+
+    # fixture schema enums must be subsets of the registry (drift guard)
+    fx_schema = load_json(fixture_dir / "schema/fixture-v0.1.schema.json", rep)
+    profiles = []
+    if fx_schema:
+        exp_props = fx_schema["properties"]["expected"]["properties"]
+        for code in exp_props["reason"]["enum"]:
+            if code not in reasons:
+                rep.add("fixture-schema", "tests/fixtures/schema/fixture-v0.1.schema.json", f"reason enum {code} not in registry")
+        for st in exp_props["status"]["enum"]:
+            if st not in statuses | fixture_only:
+                rep.add("fixture-schema", "tests/fixtures/schema/fixture-v0.1.schema.json", f"status enum {st} not in registry")
+        profiles = fx_schema["properties"]["profile"]["enum"]
+
+    # 5. table-driven lifecycle simulator
+    sim_ok = 0
+    for where, fid, inp, exp in lifecycle:
+        got = simulate(machines, inp)
+        if exp["status"] == CONTINUE:
+            want = (CONTINUE, exp.get("final_state"))
+        else:
+            want = (exp["status"], exp.get("reason"))
+        if got == want:
+            sim_ok += 1
+        else:
+            rep.add("simulator", where, f"simulated {got} but expected {want}")
+
+    # uncovered profiles
+    uncovered = []
+    for prof in sorted(set(profile_count) - {"P05-lifecycle"}, key=str):
+        if prof not in profiles:
+            rep.add("fixture", "tests/fixtures", f"profile {prof} not in fixture schema enum")
+        uncovered.append((prof, profile_count[prof]))
+        if args.strict:
+            rep.add("uncovered", prof, f"{profile_count[prof]} fixtures not simulated (--strict)")
+
+    counts = {
+        "schemas": len(schema_files),
+        "statuses": len(statuses),
+        "fixture_only": len(fixture_only),
+        "reasons": len(reasons),
+        "conflicts": len(outcomes_doc["aliases_conflicts"]),
+        "machines": len(machines),
+        "simulated_machines": sum(1 for m in machines.values() if m["status"] == "provisional"),
+        "skeleton_machines": sum(1 for m in machines.values() if m["status"] == "undecided"),
+        "fixtures": len(fixture_files),
+        "fixtures_profiled": sum(profile_count.values()),
+        "mapping_pending": mapping_pending,
+        "lifecycle": len(lifecycle),
+        "simulated": sim_ok,
+        "uncovered": uncovered,
+        "spec_mapped_codes": len(spec_map),
+    }
+    return finish(rep, root, counts)
+
+
+def finish(rep, root, counts):
+    if counts:
+        print(f"schemas checked: {counts['schemas']}")
+        print(f"registry entries: statuses={counts['statuses']} fixture_only_statuses={counts['fixture_only']} "
+              f"reasons={counts['reasons']} conflicts={counts['conflicts']} machines={counts['machines']} "
+              f"(simulated={counts['simulated_machines']} skeleton={counts['skeleton_machines']})")
+        print(f"spec-mapped reason codes cross-checked: {counts['spec_mapped_codes']}")
+        print(f"fixtures cross-checked: {counts['fixtures']} (mapping proposal-only: {counts['mapping_pending']})")
+        print(f"lifecycle fixtures simulated={counts['lifecycle']} matched={counts['simulated']}")
+        unc = ", ".join(f"{p}(n={n})" for p, n in counts["uncovered"]) or "none"
+        print(f"uncovered profiles (listed, not failed unless --strict): {unc}")
+    print(f"findings: {len(rep.findings)}")
+    return 1 if rep.findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

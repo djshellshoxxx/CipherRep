@@ -4,6 +4,8 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 ## 04.1 Private arbitration and appeals
 
+Class and readiness: CONFLICT: optional (README.md dispute providers) vs core-required (charter S07). Readiness: needs-decision.
+
 ### Requirements and design notes
 
 Support bilateral settlement, mutually selected arbitrators, independent panels and competing providers; encrypted evidence with explicit access, signed decisions and appeal status.
@@ -27,11 +29,35 @@ flowchart TD
 
 Test unauthorized evidence access, reviewer conflicts, conflicting outcomes and snapshot updates.
 
+PROPOSED measurable form (N not calibrated): 100% of unauthorized evidence reads rejected; 100% of conflicting signed outcomes for one dispute rejected with AGGREGATE_MISMATCH (verifier-outcomes.md).
+
+### Proposed state table (PROPOSAL, not normative)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Opened
+  Opened --> ConsentedReviewer
+  ConsentedReviewer --> Reviewed
+  Reviewed --> Signed
+  Signed --> Appealed
+  Signed --> Final
+  Appealed --> Signed
+  Final --> [*]
+```
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: class of dispute states. Options: (A) core-required signed dispute states, with dispute providers optional; (B) fully optional, and charter S07 is amended; (C) defer. Recommendation (PROPOSED): A.
+- Disputed state is absent from protocol-state-machines.md; the Dispute state table above is PROPOSAL only.
+- lifecycle-contracts.md: dispute policy undecided; disputed or corrected snapshots need a new snapshot.
+- protocol.md §12: how negative ratings, disputes and revocations appear in snapshots (open).
+- Evidence key management: undefined.
+- Schema: DisputeRecord is a new object, not defined.
+
 
 ## 04.2 Reviewer reputation
+
+Class and readiness: deferred. Readiness: defer.
 
 ### Requirements and design notes
 
@@ -52,7 +78,14 @@ flowchart TD
 
 Test independence assumptions and reviewer credential revocation.
 
+PROPOSED measurable form (N not calibrated): 100% of revoked reviewer credentials rejected with REVOKED_CREDENTIAL (verifier-outcomes.md); N simulated panels exclude reviewers that share a counterparty.
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: reviewer selection policy.
+- Circularity: reviewer quality is reputation; needs the 03 policy and a complete reviewer set (completeness undecided).
+- Independence criterion: undefined.
+- Schema: ReviewerCredential is a new object, not defined.
+- CipherRep is not an arbitrator (this section and charter Limits).
+
 

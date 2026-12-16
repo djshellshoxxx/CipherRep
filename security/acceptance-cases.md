@@ -4,7 +4,7 @@
 
 ## Related
 
-- [Defensive security requirements](defensive-requirements.md) (threat classes T01 to T13)
+- [Defensive security requirements](defensive-requirements.md) (threat classes T01 to T14)
 - [Trust and compartmentalization matrix](trust-compartmentalization.md)
 - [Review findings](review-findings.md)
 - [Verifier outcomes](../spec/verifier-outcomes.md) (status and reason vocabulary, provisional mappings at lines 19 to 26)
@@ -96,12 +96,13 @@
 | AC-071 | T10 | Repeated threshold queries from one verifier. | Multiple thresholds probed on one holder. | Policy-defined tier response; probing rate-limited | GAP: needs fixture. Blocker: D5 and D2 (threshold tiers, `spec/protocol.md:99`). |
 | AC-072 | T11 | Dependency with unknown provenance enters a build. | Dependency lacks pin or SBOM entry. | Build or distribution step fails (PROPOSED) | GAP: needs fixture or CI check. Blocker: D3 and owner license decision. No runtime exists on main. |
 | AC-073 | T12 | Verifier accepts a claim while completeness mechanism is unresolved. | Claim issued without authenticated complete set. | Must not be described as complete (`spec/protocol.md:44`); verifier VALID not permitted | GAP: needs fixture. Blocker: D1. Overlaps RF-01. |
-| AC-074 | T13 | Unsupported status coerced to true by a consumer. | Consumer treats UNSUPPORTED as pass. | Consumer behavior must not authorize claim (`spec/verifier-outcomes.md:13`) | GAP: needs consumer-side fixture. Blocker: none on fixture shape; SDK API error table absent (see RF-03). |
+| AC-074 | T13 | Unsupported status coerced to true by a consumer. | Consumer treats UNSUPPORTED as pass. | Consumer behavior must not authorize claim (`spec/verifier-outcomes.md:13`) | GAP: needs consumer-side fixture. Blocker: owner decision on consumer SDK scope (not covered by D1 to D5 in `PLAN.md:30-34`); RF-03 notes the missing error table. |
+| AC-075 | T14 | Many distinct identities, each with a legitimately issued authorization, submit coordinated ratings for eligible events (Sybil ring). | Verifier sees only valid individual presentations; no identity linkage. | No Sybil-specific status defined; must not be described as detected or resisted (`spec/protocol.md:9`). | GAP: needs fixture or explicit out-of-scope statement. Blocker: D2 (issuer anti-abuse basis) and D5 (linkage policy). Mock-only if built. |
 
 ## Coverage summary
 
 - Existing fixture coverage: AC-001 to AC-058 (58 cases) map to existing fixture ids. Each id above was checked against `tests/fixtures/` (see verification note below).
-- GAP cases: AC-059 to AC-074 (16 cases). Gaps cluster on D1 (completeness), D2 (issuer admission, trust material), D3 (proof and signature) and D5 (revocation, clock skew, leakage, challenge lifetime).
+- GAP cases: AC-059 to AC-075 (17 cases). Gaps cluster on D1 (completeness), D2 (issuer admission, trust material), D3 (proof and signature) and D5 (revocation, clock skew, leakage, challenge lifetime).
 - Reason codes with no fixture at all: INCOMPLETE_SNAPSHOT, INVALID_SIGNATURE, INVALID_PROOF, INVALID_ELIGIBILITY, REVOKED_CREDENTIAL, TRUST_DATA_UNAVAILABLE, INDETERMINATE status (schema-only), AGGREGATE_MISMATCH (schema enum only).
 
 Verification note: fixture ids in this table are checked against `tests/fixtures/` by the grep and ls commands recorded in the handoff report. Cases AC-029 (VALID on arithmetic-only input), AC-032 (empty set reason) and AC-038 (revocation reason) carry open questions recorded as RF-01, RF-05 and RF-08 in `security/review-findings.md`.

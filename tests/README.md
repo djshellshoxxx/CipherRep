@@ -41,3 +41,25 @@ Recon R4 found divergences between the Python and Node evaluators. The fixes bel
 - **Version gate `known_critical` (PROVISIONAL).** When present in the local policy it MUST be a list of strings; `null`, a string, or non-string entries give `INVALID`/`INVALID_ENCODING` before the critical-field check. Absent is read as an empty list (existing behaviour, kept so no existing fixture changes). New fixtures `gate-known-critical-null`, `gate-known-critical-string` and `gate-known-critical-non-string-entry` (`[1]`).
 - **Lifecycle `machine` (PROVISIONAL).** A non-string `machine` (for example an array) is `INVALID`/`INVALID_ENCODING`, not a crash. New fixture `life-machine-not-string`.
 - **Not decided:** whether a zero-length freshness window (`issued_at == expires_at`) is malformed (probe P-F); the spec is silent. Not changed here.
+
+### R4 lane C2 additions (fixture_version 0.2, noncryptographic mocks)
+
+- 30 new fixtures, all `fixture_version` 0.2 with a required `spec_ref` (`spec/<file>.md:<lines>`). `tools/check_fixtures.py` checks that the file exists and the line range is in bounds, and that each reason agrees with the status the spec gives it (`REASON_STATUS`: `UNSUPPORTED_*` to UNSUPPORTED, `EXPIRED_PRESENTATION`/`STALE_SNAPSHOT` to STALE, `POLICY_MISMATCH`/`AUDIENCE_MISMATCH`/`INVALID_ENCODING`/`INVALID_TRANSITION`/`NOT_YET_VALID`/`REPLAYED_CHALLENGE` to INVALID; VALID and CONTINUE carry no reason). Expected values were derived by hand from spec text before the evaluator was run.
+- Suites added: `arithmetic-*` (VALID boundaries: N==M, zero rating, threshold 100, N=200; malformed non-list, string and null ratings), `gate-*` (major 0, empty known list, null/array/non-integer version fields, higher minor with no critical fields), `life-*` (no edge out of revoked, expired or consumed; submitted must pass validated), `policy-*` (exact case-sensitive audience, domain and suite; allow-list second entry; NFC equal on both sides; missing suite_id), `fresh-*` (snapshot age 0, max_snapshot_age 0 equal and one-over, future snapshot before expiry, replay of a second list entry).
+- Node evaluator (`tools/check_fixtures.mjs`) is not updated in this lane. It does not know `fixture_version` 0.2 or `spec_ref`, so it rejects the 30 new files until it is ported (separate mission).
+
+### Deferred (needs owner decision)
+
+Each item below is either undefined in `spec/` or needs a value only the owner can choose. No fixture was written for them.
+
+- Credential eligibility: inputs and reason for `INVALID_ELIGIBILITY` (verifier-outcomes.md:11 name only).
+- Duplicate contributions: the dedupe key. R0 says "each included at most once" (reputation-arithmetic-v0.md:5) but defines no key.
+- Revocation: trust source for a revocation list, `REVOKED_CREDENTIAL` status, and whether `included -> revoked` is an explicit edge (lifecycle-contracts.md:7 says "auditable replacement or revocation event").
+- Snapshot consistency: `epoch_id` and policy-version wire form, `INCOMPLETE_SNAPSHOT`, and `TRUST_DATA_UNAVAILABLE` (status INDETERMINATE, which no mock profile reaches).
+- Arithmetic: reason for a failed threshold (`POLICY_MISMATCH` is provisional, `AGGREGATE_MISMATCH` is suggested), reason for N=0, category for M=0, whether a non-integer threshold T is allowed (spec silent), maximum N and bit width (reputation-arithmetic-v0.md:13 defers to a later suite).
+- Lifecycle: idempotency of repeated states (lifecycle-contracts.md:15), snapshot and presentation machine edges and dispute/correction states (lifecycle-contracts.md:9-13), `DUPLICATE_AUTHORIZATION` status (verifier-outcomes.md silent), and whether an unknown event such as `created` is INVALID_ENCODING or INVALID_TRANSITION.
+- Freshness: zero-length window `issued_at == expires_at` (identifiers-and-policy.md:13 implies empty, does not say malformed), negative time and negative max age, clock-skew tolerance, challenge-store lifetime, time wire encoding (D4/D5).
+- Version gate: missing `critical` member, duplicate entries in `critical` or `known_critical`, `known_critical` absent versus empty (versioning-and-compatibility.md:41 is silent on defaults).
+- Identifiers: minimum identifier length (empty identifier) and byte representation (D4).
+- Out of mock scope (cryptographic, must stay pending suites, never mock): altered ciphertexts, proof binding, signature and proof validity (`INVALID_SIGNATURE`, `INVALID_PROOF`), canonical bytes (D4).
+- Tooling not done here: per-profile input shape (recon section 5.1), a JSON Schema validator with if/then support in place of the mini validator, and an explicit provenance field. These are tooling choices, not owner decisions, and were out of this lane's scope.

@@ -1,0 +1,20 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "life-auth-expire-then-revoke",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "expired",
+      "revoked"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "spec_ref": "spec/lifecycle-contracts.md:4",
+  "notes": "Expired is an exit; revoke after expiry is not an edge. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

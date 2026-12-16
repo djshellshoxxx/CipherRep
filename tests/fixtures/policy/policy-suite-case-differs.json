@@ -1,0 +1,28 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "policy-suite-case-differs",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "suite_id": "SUITE-A",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_SUITE"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:23",
+  "notes": "Suite not in allow-list under exact compare. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

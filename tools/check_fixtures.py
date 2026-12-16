@@ -7,6 +7,8 @@ MUST NOT be used as a verifier result in any real deployment.
 
 Checks, failing closed:
   * every tests/fixtures/**/*.json conforms to the (subset of JSON Schema) fixture schema
+  * fixture_version 0.2 fixtures carry a spec_ref naming an existing spec line range, and
+    reasons agree with the status the spec gives them (REASON_STATUS)
   * fixture_id matches the file name and is unique
   * the mock evaluator reproduces each fixture's expected status/reason
 
@@ -183,6 +185,40 @@ def evaluate_freshness(inp):
     return "CONTINUE", None
 
 
+# Reason -> outcome mapping that the spec states (spec/verifier-outcomes.md:7,8,19-24 and
+# tests/README.md:9). Each reason here may only appear with the given status.
+REASON_STATUS = {
+    "UNSUPPORTED_VERSION": "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD": "UNSUPPORTED",
+    "UNSUPPORTED_SUITE": "UNSUPPORTED",
+    "EXPIRED_PRESENTATION": "STALE", "STALE_SNAPSHOT": "STALE",
+    "AUDIENCE_MISMATCH": "INVALID", "POLICY_MISMATCH": "INVALID", "INVALID_ENCODING": "INVALID",
+    "INVALID_TRANSITION": "INVALID", "NOT_YET_VALID": "INVALID", "REPLAYED_CHALLENGE": "INVALID",
+}
+SPEC_REF_RE = re.compile(r"^spec/([a-z0-9-]+\.md):([0-9]+)(?:-([0-9]+))?$")
+
+
+def check_provenance(doc, rel, errors):
+    """fixture_version 0.2 requires spec_ref; spec_ref must name an existing spec line range."""
+    ref = doc.get("spec_ref")
+    if doc["fixture_version"] == "0.2" and ref is None:
+        errors.append(f"{rel}: fixture_version 0.2 requires spec_ref")
+    if ref is not None:
+        m = SPEC_REF_RE.match(ref)
+        if not m:
+            errors.append(f"{rel}: malformed spec_ref {ref!r}")
+        else:
+            spec = ROOT / "spec" / m.group(1)
+            lines = len(spec.read_text(encoding="utf-8").splitlines()) if spec.is_file() else 0
+            start, end = int(m.group(2)), int(m.group(3) or m.group(2))
+            if not spec.is_file() or not 1 <= start <= end <= lines:
+                errors.append(f"{rel}: spec_ref {ref!r} does not name an existing line range")
+    status, reason = doc["expected"]["status"], doc["expected"].get("reason")
+    if status in ("VALID", "CONTINUE") and reason is not None:
+        errors.append(f"{rel}: {status} must not carry a reason ({reason})")
+    if reason in REASON_STATUS and REASON_STATUS[reason] != status:
+        errors.append(f"{rel}: reason {reason} requires status {REASON_STATUS[reason]}, not {status}")
+
+
 EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy, "P02-freshness": evaluate_freshness}
 KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
                     "P05-lifecycle": "lifecycle-mock",
@@ -251,6 +287,7 @@ def main(argv):
         check_schema(doc, schema, str(rel), errors)
         if len(errors) != before:
             continue
+        check_provenance(doc, rel, errors)
         if doc["fixture_id"] != p.stem:
             errors.append(f"{rel}: fixture_id does not match file name")
         if doc["fixture_id"] in seen:

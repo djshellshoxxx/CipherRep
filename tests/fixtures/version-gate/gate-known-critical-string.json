@@ -1,0 +1,22 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-known-critical-string",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": "policy-id"
+    },
+    "message": {
+      "major": 1,
+      "minor": 0,
+      "critical": ["id"]
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "local known_critical must be a list, not a string; a string is not a set of field names (P-D). Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

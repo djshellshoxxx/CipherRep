@@ -1,0 +1,20 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "arithmetic-rating-null",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      90,
+      null
+    ],
+    "threshold": 50,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/reputation-arithmetic-v0.md:5",
+  "notes": "null is not an integer rating. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

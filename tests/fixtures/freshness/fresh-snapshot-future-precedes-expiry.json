@@ -1,0 +1,25 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "fresh-snapshot-future-precedes-expiry",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 2500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": []
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 2600,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "NOT_YET_VALID"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:24",
+  "notes": "Future-dated snapshot is checked before presentation expiry. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "arithmetic-count-equals-min-valid",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      100,
+      80
+    ],
+    "threshold": 90,
+    "minimum_count": 2
+  },
+  "expected": {
+    "status": "VALID"
+  },
+  "spec_ref": "spec/reputation-arithmetic-v0.md:5-11",
+  "notes": "N=2>=M=2; S=180>=T*N=180; 0<=180<=200. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

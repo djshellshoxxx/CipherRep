@@ -7,4 +7,5 @@
 #![deny(missing_docs)]
 
 pub mod json;
+pub mod profiles;
 pub mod runner;

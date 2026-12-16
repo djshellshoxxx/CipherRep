@@ -14,6 +14,7 @@ version = "0.1.0"
 dependencies = [
  "cipherrep-reputation",
  "cipherrep-types",
+ "cipherrep-verifier",
  "serde",
  "serde_json",
 ]
@@ -29,6 +30,13 @@ dependencies = [
 [[package]]
 name = "cipherrep-types"
 version = "0.1.0"
+
+[[package]]
+name = "cipherrep-verifier"
+version = "0.1.0"
+dependencies = [
+ "cipherrep-types",
+]
 
 [[package]]
 name = "itoa"

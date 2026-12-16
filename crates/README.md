@@ -9,9 +9,10 @@ or selected here, and nothing in this workspace is a private reputation system.
 |---|---|---|---|
 | `cipherrep-types` | contract | Status and reason vocabulary, `Outcome` (spec/verifier-outcomes.md) | none |
 | `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) | none runtime; dev: num-bigint |
-| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profile R0-arithmetic) | serde, serde_json |
+| `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02); injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
+| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profiles R0-arithmetic, P06-version-gate, P02-policy-binding, P02-freshness); strict JSON and typed decoding adapters in `profiles.rs` | serde, serde_json; path: reputation, verifier, types |
 
-Planned, not created: `cipherrep-verifier` and `cipherrep-lifecycle` (domain layer).
+Planned, not created: `cipherrep-lifecycle` (domain layer; profile P05-lifecycle is not evaluated yet).
 
 ## Layer map (PROVISIONAL)
 
@@ -19,18 +20,18 @@ Layer names follow CR-ENG-002 (`/home/user/wt/pr10/docs/engineering/CR-ENG-002-m
 The owner has not approved this map or these crate names.
 
 - contract: `cipherrep-types`
-- domain: `cipherrep-reputation` (and planned verifier, lifecycle)
+- domain: `cipherrep-reputation`, `cipherrep-verifier` (and planned lifecycle)
 - tooling: `cipherrep-conformance`
 
 Allowed edges: domain -> contract; tooling -> domain and contract; contract -> nothing.
 Forbidden: domain -> tooling, contract -> domain, any cycle. Current edges (cargo metadata):
-conformance -> reputation, conformance -> types, reputation -> types.
+conformance -> reputation, conformance -> verifier, conformance -> types, verifier -> types, reputation -> types.
 
 ## Supersession of earlier names (PROVISIONAL)
 
 The earlier proposed names `cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials`,
-`cipherrep-prover` and `cipherrep-verifier` are superseded PROVISIONALLY pending owner
-approval. See the R3 record (`/tmp/claude-0/s/531837180155/scratchpad/records/R3-LANE-FI.md`),
+`cipherrep-prover` are superseded PROVISIONALLY pending owner approval. `cipherrep-verifier` is
+now used PROVISIONALLY for the domain crate above. See the R3 record (`/tmp/claude-0/s/531837180155/scratchpad/records/R3-LANE-FI.md`),
 finding F5, which covers the crate-name list above.
 
 ## Rules
@@ -50,10 +51,22 @@ finding F5, which covers the crate-name list above.
 - `cipherrep-conformance` strict JSON: parse failures (duplicate keys, invalid JSON) are
   FILE-LEVEL findings ("strict parse failed"). Integers within u64 but beyond +-(2^53-1) are
   per-fixture `INVALID_ENCODING`. The split is a DECISION from R4-LANE-C.md.
-- Fail-closed profile rule: a fixture whose `profile` is neither `R0-arithmetic` nor a known
-  other-suite profile (`P02-freshness`, `P02-policy-binding`, `P05-lifecycle`, `P06-version-gate`)
-  is a finding even under `--profiles`. Known other-suite profiles are skipped under the filter
-  and are a finding if selected (no evaluator here).
+- Fail-closed profile rule: a fixture whose `profile` is neither an evaluated profile
+  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`) nor the known
+  other-suite profile `P05-lifecycle` is a finding even under `--profiles`. `P05-lifecycle` is
+  skipped under the filter and is a finding if selected (no evaluator here).
+- Version gate (P06): major must match exactly (no downgrade, no upgrade); critical fields are
+  checked at every minor; the check runs after the major check. No local minor exists in the
+  fixtures, so the minor carries no gate of its own. Multi-major support is undecided.
+- Policy binding (P02): check order suite allow-list, domain, policy, audience. Identifiers are
+  exact opaque strings. Empty identifiers are `INVALID_ENCODING`. An empty verifier allow-list
+  is `UNSUPPORTED_SUITE`. Absent verifier `allowed_suites` is an encoding error.
+- Freshness (P02): presentation valid on `[issued_at, expires_at)`. Checks run not-yet-valid,
+  presentation expiry, snapshot age (inclusive `<= max_snapshot_age`), replay. Times are
+  non-negative `i64` ticks; the time unit is undecided (D4). `expires_at <= issued_at` and an
+  empty challenge are `INVALID_ENCODING`. The domain does not record challenges.
+- Message `critical` and verifier `known_critical` that are absent decode as `[]`; `null` or a
+  non-list is `INVALID_ENCODING`.
 
 ## Commands
 
@@ -61,3 +74,4 @@ finding F5, which covers the crate-name list above.
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic,P06-version-gate,P02-policy-binding,P02-freshness

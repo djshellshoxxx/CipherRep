@@ -8,26 +8,43 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use cipherrep_reputation::evaluate;
 use cipherrep_types::{Outcome, Reason, Status};
 
 use crate::json::{Json, parse_strict};
+use crate::profiles;
 
 /// Profile name for the R0 arithmetic profile.
 pub const R0_PROFILE: &str = "R0-arithmetic";
 /// Required `kind` value for R0 fixtures.
 pub const R0_KIND: &str = "arithmetic-mock";
+/// Profile name for the P06 version-gate profile.
+pub const P06_PROFILE: &str = "P06-version-gate";
+/// Profile name for the P02 policy-binding profile.
+pub const P02_POLICY_PROFILE: &str = "P02-policy-binding";
+/// Profile name for the P02 freshness profile.
+pub const P02_FRESHNESS_PROFILE: &str = "P02-freshness";
 /// All profiles this runner can evaluate.
-pub const KNOWN_PROFILES: &[&str] = &[R0_PROFILE];
+pub const KNOWN_PROFILES: &[&str] = &[
+    R0_PROFILE,
+    P06_PROFILE,
+    P02_POLICY_PROFILE,
+    P02_FRESHNESS_PROFILE,
+];
 /// Profiles present under `tests/fixtures` that this runner does not evaluate (owned by
 /// other evaluators). Under `--profiles` they are skipped; if selected they are a finding.
 /// Any profile in neither list is an unknown or mistyped profile and is always a finding.
-pub const OTHER_SUITE_PROFILES: &[&str] = &[
-    "P02-freshness",
-    "P02-policy-binding",
-    "P05-lifecycle",
-    "P06-version-gate",
-];
+pub const OTHER_SUITE_PROFILES: &[&str] = &["P05-lifecycle"];
+
+/// Required fixture `kind` for a profile this runner evaluates.
+fn expected_kind(profile: &str) -> Option<&'static str> {
+    match profile {
+        R0_PROFILE => Some(R0_KIND),
+        P06_PROFILE => Some("version-gate-mock"),
+        P02_POLICY_PROFILE => Some("policy-binding-mock"),
+        P02_FRESHNESS_PROFILE => Some("freshness-mock"),
+        _ => None,
+    }
+}
 
 /// Options for a conformance run.
 #[derive(Debug, Clone, Default)]
@@ -257,7 +274,7 @@ fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<Fixtur
         return Some(result);
     }
     let kind = str_field(&doc, "kind");
-    if kind.as_deref() != Some(R0_KIND) {
+    if kind.as_deref() != expected_kind(&profile) {
         result
             .findings
             .push(format!("kind {kind:?} does not match profile {profile}"));
@@ -269,7 +286,7 @@ fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<Fixtur
             return Some(result);
         }
     };
-    let verdict = eval_r0(doc.get("input"));
+    let verdict = evaluate_profile(&profile, doc.get("input"));
     if verdict != expected {
         result.findings.push(format!(
             "rust gave {}, fixture expects {}",
@@ -308,35 +325,21 @@ fn parse_expected(doc: Option<&Json>) -> Result<Verdict, String> {
     })
 }
 
-/// R0 evaluator: encoding checks on the JSON shape, then the arithmetic domain.
-fn eval_r0(input: Option<&Json>) -> Verdict {
-    let outcome = r0_outcome(input).unwrap_or(Outcome::invalid(Reason::InvalidEncoding));
+/// Dispatch to the profile adapter. Any decoding failure is `INVALID/INVALID_ENCODING`.
+fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
+    let outcome = match profile {
+        R0_PROFILE => profiles::r0_arithmetic(input),
+        P06_PROFILE => profiles::p06_version_gate(input),
+        P02_POLICY_PROFILE => profiles::p02_policy_binding(input),
+        P02_FRESHNESS_PROFILE => profiles::p02_freshness(input),
+        _ => None,
+    }
+    .unwrap_or(Outcome::invalid(Reason::InvalidEncoding));
     Verdict {
         status: outcome.status,
         reason: outcome.reason,
         final_state: None,
     }
-}
-
-fn r0_outcome(input: Option<&Json>) -> Option<Outcome> {
-    let input = input?;
-    let Json::Array(items) = input.get("ratings")? else {
-        return None;
-    };
-    let Json::Int(threshold) = input.get("threshold")? else {
-        return None;
-    };
-    let Json::Int(minimum_count) = input.get("minimum_count")? else {
-        return None;
-    };
-    let mut ratings = Vec::with_capacity(items.len());
-    for item in items {
-        let Json::Int(r) = item else {
-            return None;
-        };
-        ratings.push(*r);
-    }
-    Some(evaluate(&ratings, *threshold, *minimum_count))
 }
 
 impl fmt::Display for Verdict {

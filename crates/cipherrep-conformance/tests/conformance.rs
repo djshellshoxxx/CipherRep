@@ -103,8 +103,8 @@ fn other_suite_profile_is_skipped_under_filter_but_flagged_when_selected() {
     // selection (skipped), but selecting it must fail closed (no evaluator here).
     let dir = scratch_dir("other");
     std::fs::write(
-        dir.join("freshness.json"),
-        r#"{"fixture_id":"FRESH-X","profile":"P02-freshness","kind":"freshness-mock",
+        dir.join("lifecycle.json"),
+        r#"{"fixture_id":"LIFE-X","profile":"P05-lifecycle","kind":"lifecycle-mock",
             "input":{},"expected":{"status":"VALID"}}"#,
     )
     .unwrap();
@@ -118,7 +118,7 @@ fn other_suite_profile_is_skipped_under_filter_but_flagged_when_selected() {
     let selected = run(
         &dir,
         &RunOptions {
-            profiles: Some(vec!["P02-freshness".to_owned()]),
+            profiles: Some(vec!["P05-lifecycle".to_owned()]),
         },
     )
     .unwrap();
@@ -128,14 +128,14 @@ fn other_suite_profile_is_skipped_under_filter_but_flagged_when_selected() {
         filtered
             .findings()
             .iter()
-            .all(|f| !f.contains("freshness.json"))
+            .all(|f| !f.contains("lifecycle.json"))
     );
     assert_eq!(selected.checked(), 1);
     assert!(
         selected
             .findings()
             .iter()
-            .any(|f| f.contains("freshness.json") && f.contains("no evaluator")),
+            .any(|f| f.contains("lifecycle.json") && f.contains("no evaluator")),
         "{:?}",
         selected.findings()
     );

@@ -16,7 +16,7 @@ or selected here, and nothing in this workspace is a private reputation system.
 
 ## Layer map (PROVISIONAL)
 
-Layer names follow CR-ENG-002 (`/home/user/wt/pr10/docs/engineering/CR-ENG-002-module-contract.md`).
+Layer names follow CR-ENG-002 (`docs/engineering/CR-ENG-002-module-contract.md` on the PR #10 branch `docs/modular-portability-standard`; not yet on main).
 The owner has not approved this map or these crate names.
 
 - contract: `cipherrep-types`
@@ -31,7 +31,7 @@ conformance -> reputation, conformance -> verifier, conformance -> lifecycle, co
 
 The earlier proposed names `cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials`,
 `cipherrep-prover` are superseded PROVISIONALLY pending owner approval. `cipherrep-verifier` is
-now used PROVISIONALLY for the domain crate above. See the R3 record (`/tmp/claude-0/s/531837180155/scratchpad/records/R3-LANE-FI.md`),
+now used PROVISIONALLY for the domain crate above. See the lane R3 audit notes (working notes, not committed to this repository),
 finding F5, which covers the crate-name list above.
 
 ## Rules

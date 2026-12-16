@@ -10,9 +10,10 @@
 # docs-validation workflow is the check that is always reported. Within this file, cross-eval uses
 # needs: rust; if rust fails, cross-eval is skipped (not failed).
 #
-# Runtime budget estimate: rust ~10 min cold cache / ~5 min warm; cross-eval ~3 min. UNVERIFIED until first run.
-# Toolchain: uses the runner's preinstalled stable cargo. Workspace rust-version is 1.97; if the runner
-# stable is older the build fails (UNVERIFIED; no toolchain action is allowed by the first-party allowlist).
+# Measured on first run (2026-12-16, ubuntu-latest): rust job ~20 s, cross-eval ~18 s (cold cargo cache).
+# Toolchain: uses the runner's preinstalled stable cargo (rustc 1.100.1 on the first run). Workspace rust-version
+# is 1.97; if a future runner image ships an older stable the build fails (no toolchain action is allowed by the
+# first-party allowlist).
 name: rust-ci
 
 on:

@@ -1,7 +1,7 @@
 # docs-validation: always runs (no paths filter) so required checks are satisfiable on every PR,
 # including docs-only changes. First-party actions only, read-only token, no secrets, no publish.
 #
-# Runtime budget estimate: validate ~2 min, schemas ~2 min (venv + pip). UNVERIFIED until first run.
+# Measured on first run (2026-12-16, ubuntu-latest): validate ~12 s, schemas ~15 s.
 #
 # Job graph: validate and schemas are independent (no needs:). Neither job builds Rust.
 name: docs-validation

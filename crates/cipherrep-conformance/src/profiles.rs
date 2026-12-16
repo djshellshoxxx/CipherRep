@@ -8,8 +8,9 @@
 //! `[]`; `null` or a non-list is an encoding error; list entries must be non-empty
 //! strings; integers must be exact `Json::Int` (not `Float`, not `UnsafeInt`).
 
+use cipherrep_lifecycle::{Authorization, Contribution, Machine, parse_events, replay};
 use cipherrep_reputation::evaluate;
-use cipherrep_types::Outcome;
+use cipherrep_types::{Outcome, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
     PresentedBinding, VerifierPolicy, check_freshness, check_policy_binding, check_version_gate,
@@ -141,4 +142,44 @@ pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
         max_age,
         &SeenChallenges(&seen),
     ))
+}
+
+/// P05 lifecycle: `{machine: "authorization" | "contribution", events: list<string>}`.
+///
+/// Returns the outcome and, only for an accepted sequence (`CONTINUE`), the final state
+/// label. Shape and label errors return `None` (encoding). Transition refusals return
+/// `INVALID` with the machine's reason and no final state.
+#[must_use]
+pub fn p05_lifecycle(input: Option<&Json>) -> Option<(Outcome, Option<&'static str>)> {
+    let input = input?;
+    let Json::Str(machine) = input.get("machine")? else {
+        return None;
+    };
+    let Json::Array(items) = input.get("events")? else {
+        return None;
+    };
+    let tokens = items
+        .iter()
+        .map(|i| match i {
+            Json::Str(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect::<Option<Vec<&str>>>()?;
+    match machine.as_str() {
+        "authorization" => lifecycle_run::<Authorization>(&tokens),
+        "contribution" => lifecycle_run::<Contribution>(&tokens),
+        _ => None,
+    }
+}
+
+/// Decode labels for machine `M` (unknown label is an encoding error), then replay.
+fn lifecycle_run<M: Machine>(tokens: &[&str]) -> Option<(Outcome, Option<&'static str>)> {
+    let events = parse_events::<M>(tokens).ok()?;
+    Some(match replay::<M>(&events) {
+        Ok(state) => (
+            Outcome::new(Status::Continue, None),
+            Some(M::state_label(state)),
+        ),
+        Err(e) => (Outcome::invalid(e.reason()), None),
+    })
 }

@@ -98,14 +98,15 @@ fn typoed_profile_is_flagged_even_under_profile_filter() {
 }
 
 #[test]
-fn other_suite_profile_is_skipped_under_filter_but_flagged_when_selected() {
-    // F2 regression, other side: a known other-suite profile is outside this runner's
-    // selection (skipped), but selecting it must fail closed (no evaluator here).
-    let dir = scratch_dir("other");
+fn lifecycle_profile_is_skipped_under_filter_and_evaluated_when_selected() {
+    // P05 is evaluated by this runner. Outside the selection it is skipped; selected,
+    // a well-formed fixture is checked with no findings.
+    let dir = scratch_dir("life");
     std::fs::write(
         dir.join("lifecycle.json"),
         r#"{"fixture_id":"LIFE-X","profile":"P05-lifecycle","kind":"lifecycle-mock",
-            "input":{},"expected":{"status":"VALID"}}"#,
+            "input":{"machine":"authorization","events":["issued","consumed"]},
+            "expected":{"status":"CONTINUE","final_state":"consumed"}}"#,
     )
     .unwrap();
     let filtered = run(
@@ -124,21 +125,27 @@ fn other_suite_profile_is_skipped_under_filter_but_flagged_when_selected() {
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(filtered.checked(), 0);
-    assert!(
-        filtered
-            .findings()
-            .iter()
-            .all(|f| !f.contains("lifecycle.json"))
-    );
     assert_eq!(selected.checked(), 1);
-    assert!(
-        selected
-            .findings()
-            .iter()
-            .any(|f| f.contains("lifecycle.json") && f.contains("no evaluator")),
-        "{:?}",
-        selected.findings()
-    );
+    assert!(selected.findings().is_empty(), "{:?}", selected.findings());
+}
+
+#[test]
+fn p05_run_over_checked_in_fixtures_is_clean() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let opts = RunOptions {
+        profiles: Some(vec!["P05-lifecycle".to_owned()]),
+    };
+    let report = run(&dir, &opts).unwrap();
+    assert_eq!(report.checked(), 17);
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
+}
+
+#[test]
+fn full_run_over_all_profiles_is_clean() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    assert!(report.checked() >= 74, "checked {}", report.checked());
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
 }
 
 #[test]

@@ -10,9 +10,9 @@ or selected here, and nothing in this workspace is a private reputation system.
 | `cipherrep-types` | contract | Status and reason vocabulary, `Outcome` (spec/verifier-outcomes.md) | none |
 | `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) | none runtime; dev: num-bigint |
 | `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02); injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
-| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profiles R0-arithmetic, P06-version-gate, P02-policy-binding, P02-freshness); strict JSON and typed decoding adapters in `profiles.rs` | serde, serde_json; path: reputation, verifier, types |
+| `cipherrep-lifecycle` | domain | Authorization and contribution state machines as data tables; total `transition`, `replay`, `parse_events` (spec/lifecycle-contracts.md, spec/protocol-state-machines.md) | none (dep: cipherrep-types) |
+| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profiles R0-arithmetic, P06-version-gate, P02-policy-binding, P02-freshness, P05-lifecycle); strict JSON and typed decoding adapters in `profiles.rs` | serde, serde_json; path: reputation, verifier, lifecycle, types |
 
-Planned, not created: `cipherrep-lifecycle` (domain layer; profile P05-lifecycle is not evaluated yet).
 
 ## Layer map (PROVISIONAL)
 
@@ -20,12 +20,12 @@ Layer names follow CR-ENG-002 (`/home/user/wt/pr10/docs/engineering/CR-ENG-002-m
 The owner has not approved this map or these crate names.
 
 - contract: `cipherrep-types`
-- domain: `cipherrep-reputation`, `cipherrep-verifier` (and planned lifecycle)
+- domain: `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`
 - tooling: `cipherrep-conformance`
 
 Allowed edges: domain -> contract; tooling -> domain and contract; contract -> nothing.
 Forbidden: domain -> tooling, contract -> domain, any cycle. Current edges (cargo metadata):
-conformance -> reputation, conformance -> verifier, conformance -> types, verifier -> types, reputation -> types.
+conformance -> reputation, conformance -> verifier, conformance -> lifecycle, conformance -> types, verifier -> types, reputation -> types, lifecycle -> types.
 
 ## Supersession of earlier names (PROVISIONAL)
 
@@ -51,10 +51,9 @@ finding F5, which covers the crate-name list above.
 - `cipherrep-conformance` strict JSON: parse failures (duplicate keys, invalid JSON) are
   FILE-LEVEL findings ("strict parse failed"). Integers within u64 but beyond +-(2^53-1) are
   per-fixture `INVALID_ENCODING`. The split is a DECISION from R4-LANE-C.md.
-- Fail-closed profile rule: a fixture whose `profile` is neither an evaluated profile
-  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`) nor the known
-  other-suite profile `P05-lifecycle` is a finding even under `--profiles`. `P05-lifecycle` is
-  skipped under the filter and is a finding if selected (no evaluator here).
+- Fail-closed profile rule: a fixture whose `profile` is not an evaluated profile
+  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`, `P05-lifecycle`)
+  is a finding even under `--profiles`.
 - Version gate (P06): major must match exactly (no downgrade, no upgrade); critical fields are
   checked at every minor; the check runs after the major check. No local minor exists in the
   fixtures, so the minor carries no gate of its own. Multi-major support is undecided.
@@ -68,10 +67,23 @@ finding F5, which covers the crate-name list above.
 - Message `critical` and verifier `known_critical` that are absent decode as `[]`; `null` or a
   non-list is `INVALID_ENCODING`.
 
+- P05 lifecycle (PROVISIONAL, `cipherrep-lifecycle`): authorization edges are created -issued->
+  issued, issued -consumed->, -expired->, -revoked->; contribution edges are submitted -validated->
+  validated, validated -included->, -rejected->, included -superseded->, -revoked->. Terminal
+  states have no outgoing edge and absorb every event. Repeated states are not edges.
+- P05 DUPLICATE_AUTHORIZATION: only consumed + consumed on the authorization machine. Every other
+  refused event is INVALID_TRANSITION (including a repeated `validated`).
+- P05 decoding: machine label other than `authorization`/`contribution`, non-list `events`, a
+  non-string item, or an event label the machine does not define is INVALID_ENCODING. Labels
+  are decoded before any transition runs. The first refused event decides.
+- P05 empty `events` is accepted: CONTINUE with final_state `created` (or `submitted`).
+  CONTINUE is never an authorization.
+
 ## Commands
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic
-    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic,P06-version-gate,P02-policy-binding,P02-freshness
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic,P06-version-gate,P02-policy-binding,P02-freshness,P05-lifecycle
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures

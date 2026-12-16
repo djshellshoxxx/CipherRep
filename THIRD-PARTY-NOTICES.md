@@ -13,6 +13,8 @@ Classes:
 - `dev-only`: appears only through dev-dependencies of `cipherrep-reputation` (`num-bigint`).
   Not in any shipped build.
 
+`cipherrep-lifecycle` adds no external dependency (only the workspace path dependency `cipherrep-types`), so this table is unchanged by it.
+
 No cryptographic library is a dependency of any crate, runtime or dev. The earlier dev-only
 `proptest` dependency was removed (remediation of review finding F1) because it pulled in
 `chacha20`, `getrandom` and `rand`. The property tests now use a fixed-seed, NONCRYPTOGRAPHIC

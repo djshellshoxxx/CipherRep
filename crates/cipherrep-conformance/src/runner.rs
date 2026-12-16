@@ -23,17 +23,17 @@ pub const P06_PROFILE: &str = "P06-version-gate";
 pub const P02_POLICY_PROFILE: &str = "P02-policy-binding";
 /// Profile name for the P02 freshness profile.
 pub const P02_FRESHNESS_PROFILE: &str = "P02-freshness";
-/// All profiles this runner can evaluate.
+/// Profile name for the P05 lifecycle profile.
+pub const P05_PROFILE: &str = "P05-lifecycle";
+/// All profiles this runner can evaluate. Any other profile is an unknown or mistyped
+/// profile and is always a finding (fail closed).
 pub const KNOWN_PROFILES: &[&str] = &[
     R0_PROFILE,
     P06_PROFILE,
     P02_POLICY_PROFILE,
     P02_FRESHNESS_PROFILE,
+    P05_PROFILE,
 ];
-/// Profiles present under `tests/fixtures` that this runner does not evaluate (owned by
-/// other evaluators). Under `--profiles` they are skipped; if selected they are a finding.
-/// Any profile in neither list is an unknown or mistyped profile and is always a finding.
-pub const OTHER_SUITE_PROFILES: &[&str] = &["P05-lifecycle"];
 
 /// Required fixture `kind` for a profile this runner evaluates.
 fn expected_kind(profile: &str) -> Option<&'static str> {
@@ -42,6 +42,7 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         P06_PROFILE => Some("version-gate-mock"),
         P02_POLICY_PROFILE => Some("policy-binding-mock"),
         P02_FRESHNESS_PROFILE => Some("freshness-mock"),
+        P05_PROFILE => Some("lifecycle-mock"),
         _ => None,
     }
 }
@@ -60,7 +61,7 @@ pub struct Verdict {
     pub status: Status,
     /// Reason, if any.
     pub reason: Option<Reason>,
-    /// Final lifecycle state, if any (always `None` for R0).
+    /// Final lifecycle state, if any (only for an accepted P05 sequence).
     pub final_state: Option<String>,
 }
 
@@ -246,7 +247,6 @@ fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<Fixtur
     // otherwise skip it.
     if let Some(p) = &profile
         && !KNOWN_PROFILES.contains(&p.as_str())
-        && !OTHER_SUITE_PROFILES.contains(&p.as_str())
     {
         result.fixture_id = str_field(&doc, "fixture_id");
         result
@@ -327,18 +327,20 @@ fn parse_expected(doc: Option<&Json>) -> Result<Verdict, String> {
 
 /// Dispatch to the profile adapter. Any decoding failure is `INVALID/INVALID_ENCODING`.
 fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
-    let outcome = match profile {
-        R0_PROFILE => profiles::r0_arithmetic(input),
-        P06_PROFILE => profiles::p06_version_gate(input),
-        P02_POLICY_PROFILE => profiles::p02_policy_binding(input),
-        P02_FRESHNESS_PROFILE => profiles::p02_freshness(input),
+    let decided = match profile {
+        P05_PROFILE => profiles::p05_lifecycle(input),
+        R0_PROFILE => profiles::r0_arithmetic(input).map(|o| (o, None)),
+        P06_PROFILE => profiles::p06_version_gate(input).map(|o| (o, None)),
+        P02_POLICY_PROFILE => profiles::p02_policy_binding(input).map(|o| (o, None)),
+        P02_FRESHNESS_PROFILE => profiles::p02_freshness(input).map(|o| (o, None)),
         _ => None,
-    }
-    .unwrap_or(Outcome::invalid(Reason::InvalidEncoding));
+    };
+    let (outcome, final_state) =
+        decided.unwrap_or((Outcome::invalid(Reason::InvalidEncoding), None));
     Verdict {
         status: outcome.status,
         reason: outcome.reason,
-        final_state: None,
+        final_state: final_state.map(str::to_owned),
     }
 }
 

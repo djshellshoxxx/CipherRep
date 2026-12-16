@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/records/encrypted-contribution.skeleton.schema.json",
+  "title": "EncryptedContribution logical record skeleton (PROVISIONAL; no types)",
+  "description": "Field names of the EncryptedContribution logical record from spec/message-contracts.md:9. Every member is untyped and carries x-blocked: no type, bound, format or encoding is invented. The skeleton checks member presence only.",
+  "x-status": "skeleton",
+  "x-global-blocked": "B2: no critical/extension member exists in any record; fail-closed rule at spec/message-contracts.md:3,15",
+  "type": "object",
+  "required": [
+    "version",
+    "suite",
+    "domain",
+    "epoch",
+    "ciphertext",
+    "rating_commitment",
+    "scoped_nullifier",
+    "validity_evidence"
+  ],
+  "properties": {
+    "version": {
+      "x-blocked": "B1",
+      "description": "version: representation undecided: single version vs {major,minor} (versioning-and-compatibility.md:41). Spec: spec/message-contracts.md:9."
+    },
+    "suite": {
+      "x-blocked": "D3, B8",
+      "description": "suite: suite identifier format and registry undecided (cryptographic-suites.md). Spec: spec/message-contracts.md:9."
+    },
+    "domain": {
+      "x-blocked": "B4",
+      "description": "domain: domain identifier form undecided; fixtures use domain_id (B18 naming). Spec: spec/message-contracts.md:9."
+    },
+    "epoch": {
+      "x-blocked": "B4, B5",
+      "description": "epoch: epoch identifier form and time bound undecided. Spec: spec/message-contracts.md:9."
+    },
+    "ciphertext": {
+      "x-blocked": "D3, D4 (B7)",
+      "description": "ciphertext: ciphertext bytes; scheme and encoding undecided. Spec: spec/message-contracts.md:9."
+    },
+    "rating_commitment": {
+      "x-blocked": "D3 (B7)",
+      "description": "rating_commitment: commitment bytes; encoding undecided. Spec: spec/message-contracts.md:9."
+    },
+    "scoped_nullifier": {
+      "x-blocked": "D3 (B7)",
+      "description": "scoped_nullifier: nullifier bytes; derivation undecided. Spec: spec/message-contracts.md:9."
+    },
+    "validity_evidence": {
+      "x-blocked": "D3 (B7)",
+      "description": "validity_evidence: evidence bytes; form undecided. Spec: spec/message-contracts.md:9."
+    }
+  }
+}

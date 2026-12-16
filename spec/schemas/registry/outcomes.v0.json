@@ -1,0 +1,527 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/outcomes.v0.json",
+  "registry_id": "outcomes",
+  "registry_version": "0",
+  "stability": "provisional",
+  "source": [
+    "spec/verifier-outcomes.md",
+    "spec/error-codes.md",
+    "tests/fixtures/schema/fixture-v0.1.schema.json",
+    "tests/README.md"
+  ],
+  "statuses": [
+    {
+      "id": "VALID",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:5"
+      ],
+      "description": "Cryptographic verification, trusted policy, authenticated snapshot, freshness and replay-context checks all pass. Only status that authorizes a positive reputation claim."
+    },
+    {
+      "id": "INVALID",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:6"
+      ],
+      "description": "A well-supported protocol instance violates a check."
+    },
+    {
+      "id": "UNSUPPORTED",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:7"
+      ],
+      "description": "Required version, suite, critical extension or policy feature is unknown. MUST NOT be coerced to true."
+    },
+    {
+      "id": "STALE",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:8"
+      ],
+      "description": "Proof or required trust/snapshot material is outside accepted freshness bounds. MUST NOT be coerced to true."
+    },
+    {
+      "id": "INDETERMINATE",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:9"
+      ],
+      "description": "Required trusted information is unavailable, not proven false. Status only; see conflict C2."
+    }
+  ],
+  "fixture_only_statuses": [
+    {
+      "id": "CONTINUE",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:25",
+        "tests/README.md:13"
+      ],
+      "description": "Fixture-only gate status: this gate did not reject; later checks pending. NOT a verifier outcome; MUST NOT authorize a claim."
+    }
+  ],
+  "reasons": [
+    {
+      "code": "INVALID_ENCODING",
+      "category": "parse/encoding",
+      "stability": "provisional",
+      "source": [
+        "spec/error-codes.md:11",
+        "spec/verifier-outcomes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B14",
+        "B22"
+      ],
+      "fixtures_using": [
+        "arithmetic-minimum-count-zero",
+        "arithmetic-rating-boolean",
+        "arithmetic-rating-negative",
+        "arithmetic-rating-not-integer",
+        "arithmetic-rating-null",
+        "arithmetic-rating-out-of-range-high",
+        "arithmetic-rating-string-element",
+        "arithmetic-ratings-not-list",
+        "arithmetic-threshold-out-of-range",
+        "fresh-empty-challenge",
+        "fresh-expires-before-issued",
+        "fresh-negative-max-age",
+        "fresh-negative-time",
+        "fresh-time-not-integer",
+        "gate-critical-non-string-entry",
+        "gate-critical-not-list",
+        "gate-known-critical-non-string-entry",
+        "gate-known-critical-null",
+        "gate-known-critical-string",
+        "gate-major-array",
+        "gate-major-boolean",
+        "gate-major-null",
+        "gate-major-string",
+        "gate-minor-not-integer",
+        "gate-missing-minor",
+        "gate-negative-minor",
+        "life-events-not-list",
+        "life-machine-not-string",
+        "life-unknown-machine",
+        "life-unknown-state",
+        "policy-empty-id",
+        "policy-id-not-string",
+        "policy-missing-audience",
+        "policy-suite-missing"
+      ],
+      "notes": "PROVISIONAL mapping only. Overloaded: also used by fixtures for unknown lifecycle event token, unknown machine, out-of-domain ratings/thresholds, missing audience, non-integer version, negative time. Sub-codes undecided."
+    },
+    {
+      "code": "UNSUPPORTED_VERSION",
+      "category": "version",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:7",
+        "spec/verifier-outcomes.md:11",
+        "spec/versioning-and-compatibility.md:39-41"
+      ],
+      "status": "UNSUPPORTED",
+      "proposed_status": null,
+      "decision_pending": [],
+      "fixtures_using": [
+        "gate-unknown-major-and-critical",
+        "gate-unknown-major-higher",
+        "gate-unknown-major-lower-no-downgrade"
+      ],
+      "notes": "Status from the UNSUPPORTED definition (verifier-outcomes.md:7). Major/minor integer rule is PROVISIONAL (versioning-and-compatibility.md:39-41); B1 open."
+    },
+    {
+      "code": "UNSUPPORTED_SUITE",
+      "category": "suite",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/verifier-outcomes.md:23"
+      ],
+      "status": "UNSUPPORTED",
+      "proposed_status": null,
+      "decision_pending": [
+        "B8"
+      ],
+      "fixtures_using": [
+        "policy-suite-case-differs",
+        "policy-suite-checked-before-domain",
+        "policy-suite-not-allowed",
+        "policy-verifier-empty-allowlist"
+      ],
+      "notes": "Empty accepted_suites allow-list also maps here (PROVISIONAL, fixture policy-verifier-empty-allowlist). Suite id format blocked by D3."
+    },
+    {
+      "code": "UNSUPPORTED_CRITICAL_FIELD",
+      "category": "extension",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:19"
+      ],
+      "status": "UNSUPPORTED",
+      "proposed_status": null,
+      "decision_pending": [
+        "B2"
+      ],
+      "fixtures_using": [
+        "gate-critical-unknown-empty-known",
+        "gate-unknown-critical-field"
+      ],
+      "notes": "Absent from spec/error-codes.md. No critical/extension member exists in any record (B2)."
+    },
+    {
+      "code": "INVALID_SIGNATURE",
+      "category": "crypto",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/error-codes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9b",
+        "D3"
+      ],
+      "fixtures_using": [],
+      "notes": "No signature node in error-codes.md diagram; no fixture (mock cannot exercise crypto)."
+    },
+    {
+      "code": "INVALID_PROOF",
+      "category": "crypto",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/error-codes.md:18-23"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9b",
+        "D3"
+      ],
+      "fixtures_using": [],
+      "notes": "No fixture; crypto-dependent (D3)."
+    },
+    {
+      "code": "POLICY_MISMATCH",
+      "category": "policy/trust",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/verifier-outcomes.md:23"
+      ],
+      "status": "INVALID",
+      "proposed_status": null,
+      "decision_pending": [
+        "B9d"
+      ],
+      "fixtures_using": [
+        "arithmetic-empty-set-fails",
+        "arithmetic-min-count-not-met",
+        "arithmetic-spec-fail-1799-of-20",
+        "arithmetic-threshold-100-one-short",
+        "policy-domain-case-differs",
+        "policy-domain-checked-before-audience",
+        "policy-domain-leading-space",
+        "policy-domain-mismatch",
+        "policy-id-case-differs",
+        "policy-id-mismatch",
+        "policy-id-trailing-space",
+        "policy-id-unicode-nfd-vs-nfc",
+        "policy-unknown-user-supplied-id"
+      ],
+      "notes": "Also reused for threshold-not-met in arithmetic fixtures (claim failure, not policy mismatch). Overload; a new code would change 11 fixtures (B9d)."
+    },
+    {
+      "code": "AUDIENCE_MISMATCH",
+      "category": "audience",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/verifier-outcomes.md:23"
+      ],
+      "status": "INVALID",
+      "proposed_status": null,
+      "decision_pending": [],
+      "fixtures_using": [
+        "policy-audience-case-differs",
+        "policy-audience-mismatch"
+      ],
+      "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
+    },
+    {
+      "code": "DUPLICATE_AUTHORIZATION",
+      "category": "lifecycle/replay",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "tests/fixtures/lifecycle/life-auth-double-consume.json"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B13"
+      ],
+      "fixtures_using": [
+        "life-auth-double-consume"
+      ],
+      "notes": "Authorization repeat-consume only. Contribution repeat gives INVALID_TRANSITION (B13)."
+    },
+    {
+      "code": "INVALID_TRANSITION",
+      "category": "lifecycle",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:20"
+      ],
+      "status": "INVALID",
+      "proposed_status": null,
+      "decision_pending": [
+        "B14"
+      ],
+      "fixtures_using": [
+        "life-auth-consume-after-expiry",
+        "life-auth-consume-after-revoke",
+        "life-auth-consume-before-issue",
+        "life-auth-consume-then-expire",
+        "life-auth-expire-then-revoke",
+        "life-auth-revoke-then-issue",
+        "life-contrib-repeat-state",
+        "life-contrib-revive-rejected",
+        "life-contrib-skip-validation"
+      ],
+      "notes": "PROVISIONAL (verifier-outcomes.md:20). Fixture life-unknown-state gives INVALID_ENCODING for unknown token instead (B14, conflict C4)."
+    },
+    {
+      "code": "EXPIRED_PRESENTATION",
+      "category": "freshness",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:23"
+      ],
+      "status": "STALE",
+      "proposed_status": null,
+      "decision_pending": [],
+      "fixtures_using": [
+        "fresh-expired-checked-before-stale",
+        "fresh-expiry-boundary-expired"
+      ],
+      "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
+    },
+    {
+      "code": "STALE_SNAPSHOT",
+      "category": "freshness",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "spec/verifier-outcomes.md:23"
+      ],
+      "status": "STALE",
+      "proposed_status": null,
+      "decision_pending": [],
+      "fixtures_using": [
+        "fresh-max-age-zero-one-old",
+        "fresh-snapshot-too-old",
+        "fresh-stale-checked-before-replay"
+      ],
+      "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
+    },
+    {
+      "code": "NOT_YET_VALID",
+      "category": "freshness",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:21"
+      ],
+      "status": "INVALID",
+      "proposed_status": null,
+      "decision_pending": [
+        "B20"
+      ],
+      "fixtures_using": [
+        "fresh-not-yet-valid",
+        "fresh-snapshot-future-precedes-expiry",
+        "fresh-snapshot-in-future"
+      ],
+      "notes": "PROVISIONAL. Clock skew undecided (verifier-outcomes.md:26); status could be argued as INDETERMINATE or STALE."
+    },
+    {
+      "code": "REPLAYED_CHALLENGE",
+      "category": "replay",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:22"
+      ],
+      "status": "INVALID",
+      "proposed_status": null,
+      "decision_pending": [],
+      "fixtures_using": [
+        "fresh-replay-second-entry",
+        "fresh-replayed-challenge"
+      ],
+      "notes": "PROVISIONAL mapping (verifier-outcomes.md:22)."
+    },
+    {
+      "code": "REVOKED",
+      "category": "revocation",
+      "stability": "proposed",
+      "source": [
+        "spec/error-codes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9a"
+      ],
+      "fixtures_using": [],
+      "notes": "NAME CONFLICT with REVOKED_CREDENTIAL (conflict C1). Both kept; not resolved here. No fixture. Outcome not stated in any spec."
+    },
+    {
+      "code": "REVOKED_CREDENTIAL",
+      "category": "revocation",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9a",
+        "B9b"
+      ],
+      "fixtures_using": [],
+      "notes": "NAME CONFLICT with REVOKED (conflict C1). Outcome not stated in any spec. No fixture."
+    },
+    {
+      "code": "INVALID_ELIGIBILITY",
+      "category": "trust/eligibility",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9b"
+      ],
+      "fixtures_using": [],
+      "notes": "Outcome not stated in any spec. No fixture."
+    },
+    {
+      "code": "AGGREGATE_MISMATCH",
+      "category": "aggregate",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11",
+        "tests/fixtures/schema/fixture-v0.1.schema.json"
+      ],
+      "status": null,
+      "proposed_status": "INVALID",
+      "decision_pending": [
+        "B9b",
+        "B25",
+        "D1",
+        "D3"
+      ],
+      "fixtures_using": [],
+      "notes": "Listed in fixture schema enum but no fixture uses it (unexercised). Semantics need D1/D3."
+    },
+    {
+      "code": "INCOMPLETE_SNAPSHOT",
+      "category": "snapshot",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:11"
+      ],
+      "status": null,
+      "proposed_status": null,
+      "decision_pending": [
+        "B9b",
+        "B15"
+      ],
+      "fixtures_using": [],
+      "notes": "Outcome not stated and no proposal (decision_pending). Snapshot machine undefined (B15)."
+    },
+    {
+      "code": "TRUST_DATA_UNAVAILABLE",
+      "category": "trust",
+      "stability": "provisional",
+      "source": [
+        "spec/verifier-outcomes.md:9",
+        "spec/verifier-outcomes.md:11"
+      ],
+      "status": null,
+      "proposed_status": "INDETERMINATE",
+      "decision_pending": [
+        "B9b",
+        "B9c"
+      ],
+      "fixtures_using": [],
+      "notes": "Only candidate reason whose outcome is implied by INDETERMINATE (verifier-outcomes.md:9). No fixture. Proposal only."
+    }
+  ],
+  "aliases_conflicts": [
+    {
+      "id": "C1",
+      "kind": "name-conflict",
+      "members": [
+        "REVOKED",
+        "REVOKED_CREDENTIAL"
+      ],
+      "sources": [
+        "spec/error-codes.md:11",
+        "spec/verifier-outcomes.md:11"
+      ],
+      "decision_ref": "B9a",
+      "resolution": "UNRESOLVED_PROPOSAL"
+    },
+    {
+      "id": "C2",
+      "kind": "category-vs-status",
+      "members": [
+        "INDETERMINATE"
+      ],
+      "sources": [
+        "spec/error-codes.md:11",
+        "spec/verifier-outcomes.md:9"
+      ],
+      "decision_ref": "B9c",
+      "resolution": "UNRESOLVED_PROPOSAL"
+    },
+    {
+      "id": "C3",
+      "kind": "overload",
+      "members": [
+        "POLICY_MISMATCH",
+        "INVALID_ENCODING"
+      ],
+      "sources": [
+        "tests/fixtures/arithmetic",
+        "tests/fixtures/policy",
+        "tests/fixtures/lifecycle"
+      ],
+      "decision_ref": "B9d",
+      "resolution": "UNRESOLVED"
+    },
+    {
+      "id": "C4",
+      "kind": "spec-vs-fixture",
+      "members": [
+        "INVALID_TRANSITION",
+        "INVALID_ENCODING"
+      ],
+      "sources": [
+        "spec/verifier-outcomes.md:20",
+        "tests/fixtures/lifecycle/life-unknown-state.json"
+      ],
+      "decision_ref": "B14",
+      "resolution": "UNRESOLVED_PROPOSAL"
+    }
+  ]
+}

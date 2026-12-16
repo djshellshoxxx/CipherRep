@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/meta/registry-outcomes.schema.json",
+  "title": "Meta-schema: outcome and reason-code registry v0 (PROVISIONAL)",
+  "description": "PROVISIONAL. Validates spec/schemas/registry/outcomes.v0.json. Nothing in this registry is normative.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["registry_id", "registry_version", "stability", "source", "statuses", "fixture_only_statuses", "reasons", "aliases_conflicts"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "$id": {"type": "string"},
+    "registry_id": {"const": "outcomes"},
+    "registry_version": {"const": "0"},
+    "stability": {"$ref": "#/$defs/stability"},
+    "source": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "statuses": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/status_entry"}},
+    "fixture_only_statuses": {"type": "array", "items": {"$ref": "#/$defs/status_entry"}},
+    "reasons": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/reason"}},
+    "aliases_conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}
+  },
+  "$defs": {
+    "stability": {"enum": ["provisional", "proposed"], "description": "normative is rejected until an accepted ADR changes this meta-schema."},
+    "outcome": {"enum": ["VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE"]},
+    "status_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "stability", "source", "description"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z][A-Z_]*$"},
+        "stability": {"$ref": "#/$defs/stability"},
+        "source": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "description": {"type": "string", "minLength": 1}
+      }
+    },
+    "reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "category", "stability", "source", "status", "proposed_status", "decision_pending", "fixtures_using", "notes"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "category": {"type": "string", "minLength": 1},
+        "stability": {"$ref": "#/$defs/stability"},
+        "source": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "status": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/outcome"}], "description": "Outcome mapping stated explicitly by the spec; null when the spec does not state one."},
+        "proposed_status": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/outcome"}], "description": "PROPOSED/PROVISIONAL outcome mapping from fixtures or record analysis. Not normative."},
+        "decision_pending": {"type": "array", "items": {"type": "string", "pattern": "^[BD][0-9]+[a-z]?$"}, "uniqueItems": true},
+        "fixtures_using": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}, "description": "COMPUTED by tools/validate_schemas.py from tests/fixtures; validator fails on drift."},
+        "notes": {"type": "string"}
+      },
+      "if": {"properties": {"status": {"type": "null"}}, "required": ["status"]},
+      "then": {"properties": {"decision_pending": {"minItems": 1}}}
+    },
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "members", "sources", "decision_ref", "resolution"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^C[0-9]+$"},
+        "kind": {"enum": ["name-conflict", "category-vs-status", "overload", "spec-vs-fixture"]},
+        "members": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "sources": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "decision_ref": {"type": "string"},
+        "resolution": {"enum": ["UNRESOLVED", "UNRESOLVED_PROPOSAL"], "description": "Conflicts are never silently resolved by this registry."}
+      }
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/meta/state-machine.schema.json",
+  "title": "Meta-schema: lifecycle state-machine registry v0 (PROVISIONAL)",
+  "description": "PROVISIONAL. Validates spec/schemas/registry/state-machines.v0.json. Machines with status undecided are skeletons: edges, initial and terminal are null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["registry_id", "registry_version", "stability", "source", "machines"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "$id": {"type": "string"},
+    "registry_id": {"const": "state-machines"},
+    "registry_version": {"const": "0"},
+    "stability": {"enum": ["provisional", "proposed"]},
+    "source": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "machines": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/machine"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "event", "to", "source"],
+      "properties": {
+        "from": {"$ref": "#/$defs/name"},
+        "event": {"$ref": "#/$defs/name"},
+        "to": {"$ref": "#/$defs/name"},
+        "source": {"type": "string", "minLength": 1}
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "event", "reason", "source"],
+      "properties": {
+        "from": {"$ref": "#/$defs/name"},
+        "event": {"$ref": "#/$defs/name"},
+        "reason": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "source": {"type": "string", "minLength": 1}
+      }
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "stability", "provisional", "states", "initial", "events", "edges", "terminal", "repeat_policy", "transition_failures", "default_failure_reason", "source", "decision_pending", "notes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"},
+        "status": {"enum": ["provisional", "undecided"]},
+        "stability": {"enum": ["provisional", "proposed"]},
+        "provisional": {"type": "boolean"},
+        "states": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+        "initial": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/name"}]},
+        "events": {"anyOf": [{"type": "null"}, {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}]},
+        "edges": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"$ref": "#/$defs/edge"}}]},
+        "terminal": {"anyOf": [{"type": "null"}, {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}]},
+        "repeat_policy": {"anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]},
+        "transition_failures": {"type": "array", "items": {"$ref": "#/$defs/failure"}},
+        "default_failure_reason": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}]},
+        "source": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "decision_pending": {"type": "array", "items": {"type": "string", "pattern": "^[BD][0-9]+[a-z]?$"}, "uniqueItems": true},
+        "notes": {"type": "string"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "undecided"}}, "required": ["status"]},
+          "then": {
+            "properties": {
+              "stability": {"const": "proposed"},
+              "provisional": {"const": false},
+              "initial": {"type": "null"},
+              "events": {"type": "null"},
+              "edges": {"type": "null"},
+              "terminal": {"type": "null"},
+              "repeat_policy": {"type": "null"},
+              "default_failure_reason": {"type": "null"},
+              "transition_failures": {"maxItems": 0}
+            }
+          },
+          "else": {
+            "properties": {
+              "provisional": {"const": true},
+              "stability": {"const": "provisional"},
+              "initial": {"$ref": "#/$defs/name"},
+              "events": {"type": "array", "minItems": 1},
+              "edges": {"type": "array", "minItems": 1},
+              "terminal": {"type": "array"},
+              "repeat_policy": {"type": "string"},
+              "default_failure_reason": {"type": "string"}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

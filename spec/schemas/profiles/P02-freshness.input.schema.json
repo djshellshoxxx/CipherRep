@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P02-freshness.input.schema.json",
+  "title": "P02-freshness mock input (fixture-level; integer-seconds stand-in time)",
+  "description": "Well-formed shape of tests/fixtures/freshness/*. Time is an integer-seconds stand-in (B5; identifiers-and-policy.md:11). Times and max_snapshot_age are non-negative integers. Cross-field validity order (expires_at > issued_at) is NOT expressible here: enforced by SEMANTIC_RULES in tools/validate_schemas.py.",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "now",
+    "verifier",
+    "presentation"
+  ],
+  "properties": {
+    "now": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "verifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_snapshot_age",
+        "seen_challenges"
+      ],
+      "properties": {
+        "max_snapshot_age": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seen_challenges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "presentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issued_at",
+        "expires_at",
+        "snapshot_time",
+        "challenge_id"
+      ],
+      "properties": {
+        "issued_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_time": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "challenge_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

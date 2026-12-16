@@ -269,9 +269,54 @@ def parse_only(files):
     return 1 if bad else 0
 
 
+def _field(x):
+    """TSV cell: None -> '-', tabs and newlines flattened to spaces."""
+    if x is None:
+        return "-"
+    return str(x).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def list_fixtures(base):
+    """--list: print each fixture's COMPUTED outcome (evaluator output, not the expected block)
+    as TSV: <fixture_id>\\t<status>\\t<reason or ->\\t<final_state or ->, sorted by path relative
+    to base. A fixture that cannot be parsed or evaluated prints <stem>\\tERROR\\t<message>\\t-
+    and makes the exit code 1. Computed-vs-expected mismatches are findings: stderr only."""
+    base = Path(base)
+    paths = sorted((p for p in base.rglob("*.json") if p != SCHEMA),
+                   key=lambda p: p.relative_to(base).as_posix())
+    ok = True
+    for p in paths:
+        rel = p.relative_to(base).as_posix()
+        try:
+            doc = load_strict(p.read_bytes())
+            res = EVALUATORS[doc["profile"]](doc["input"])
+            status, reason = res[0], res[1]
+            final = res[2] if len(res) > 2 else None
+            fid = doc["fixture_id"]
+            exp = doc["expected"]
+            want = (exp["status"], exp.get("reason"), exp.get("final_state"))
+        except Exception as e:  # any parse/evaluation failure of one fixture is reported, not fatal
+            ok = False
+            print(f"{_field(p.stem)}\tERROR\t{_field(f'{type(e).__name__}: {e}')}\t-")
+            continue
+        print(f"{_field(fid)}\t{_field(status)}\t{_field(reason)}\t{_field(final)}")
+        if (status, reason, final) != want:
+            print(f"{rel}: evaluator gave {(status, reason, final)}, fixture expects {want}", file=sys.stderr)
+    return 0 if ok else 1
+
+
 def main(argv):
     if "--parse-only" in argv:
         return parse_only([a for a in argv if a != "--parse-only"])
+    if "--list" in argv:
+        base = FIXTURES
+        if "--fixtures" in argv:
+            i = argv.index("--fixtures")
+            if i + 1 >= len(argv):
+                print("usage: check_fixtures.py --list [--fixtures DIR]", file=sys.stderr)
+                return 2
+            base = Path(argv[i + 1])
+        return list_fixtures(base)
     errors = []
     schema = load_strict(SCHEMA.read_bytes())
     seen = {}

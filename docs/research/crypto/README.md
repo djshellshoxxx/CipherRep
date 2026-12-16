@@ -8,14 +8,14 @@ Access date for all fetched sources: 2026-12-16.
 
 ## 1. Method
 
-1. R6 load-bearing claims were extracted (claim register, section 3).
+1. R6 load-bearing claims were extracted (claim register, section 2).
 2. Each claim was re-checked with WebFetch against a primary source (IETF datatracker, RFC Editor, project LICENSE/README, docs.rs, crates.io API, vendor blog). Search snippets were not treated as evidence.
 3. Status legend:
    - VERIFIED: the fetched page this session states the claim.
    - SNIPPET: only search-result text seen. Not fetched. Not used for decisions.
    - UNVERIFIED: not checked, failed to fetch, or from background knowledge. Must be checked before any ADR relies on it.
-4. Where a fetched page contradicts R6, the fetched page wins and the change is listed in section 4.
-5. Size and time columns stay UNVERIFIED. No benchmark was run. Decision records propose experiments (section 6 of each DR) and do not report results.
+4. Where a fetched page contradicts R6, the fetched page wins and the change is listed in section 3.
+5. Size and time columns stay UNVERIFIED. No benchmark was run. Decision records propose experiments (section 8 of each DR) and do not report results.
 
 Fetch failures this session (listed as UNVERIFIED): `https://lib.rs/crates/bulletproofs/audit` returned HTTP 403. Pages that loaded but showed no maintenance date: `https://github.com/zcash/halo2` and `https://github.com/dalek-cryptography/bulletproofs`.
 
@@ -76,11 +76,10 @@ Unfetched URLs carried from R6 (all UNVERIFIED, none used for a decision):
 | K4 | arkworks: "No standalone audit found"; metadata "inconsistent in one aggregator" | docs.rs VERIFIED: MIT and Apache-2.0 at discretion; page warns academic prototype, not reviewed, not production-ready | Stronger than R6. Treat ark-groth16 as unaudited research code. Aggregator inconsistency is moot. |
 | K5 | "BSD-2-Clause (SNIPPET wiki/ITU)" for OpenFHE | BSD-2-Clause VERIFIED on LICENSE. Threshold BGV/BFV/CKKS VERIFIED on README | Upgraded. |
 | K6 | "Quarkslab audit of dalek libraries, old (2019 nightly) (SNIPPET)" | VERIFIED: 2019-08-26 posting; scope subtle, curve25519-dalek, bulletproofs MPC focus | Confirms old audit. Scope excludes current range-proof API. Do not claim audited bulletproofs. |
-| K7 | "Maintenance status NOT established" for halo2/dalek/arkworks | halo2 page: no release shown, no activity date shown. dalek: last crate release 2024-06-04. arkworks: 0.6.0 on 2026-04-26 | Maintenance is now partially established. Maintenance is still not measured (no commit history checked). |
+| K7 | "Maintenance status NOT established" for halo2/dalek/arkworks | halo2 page: no release shown, no activity date shown. dalek: last crate release 2024-06-04. arkworks: 0.6.0 on 2026-04-26 | Maintenance is partially established for dalek and arkworks only; halo2 maintenance remains unestablished. Maintenance is still not measured (no commit history checked). |
 | K8 | "Rust threshold Paillier ... Rust impl maturity NOT researched" | Only one Paillier crate checked (kzen-paillier): not threshold, last update 2022-12-26 | No mature threshold-Paillier Rust crate identified. M2 must budget build or fork, or pick another primitive. |
 | K9 | "Halo2 license: UNVERIFIED" | VERIFIED Apache-2.0 or MIT (repo page) | Upgraded. |
 | K10 | BBS revision conflict (search rev 14 vs fetch rev 16) | Fetch rev 16, updated 2026-12-15 | Resolved; fetch wins. |
-| K11 | R6 section 6: "Context7 not used" | Context7 not used in this pass either; not needed for these page facts | Unchanged. |
 
 No R6 claim was found to contradict the repo baseline (ADR-0002, protocol.md:84, aggregation-integrity.md:11).
 
@@ -140,7 +139,7 @@ Requires shipping status and snapshot material (ADR-0008 #11). Status List is on
 
 ### 4.8 Size and time
 
-UNVERIFIED for every candidate (C14). Owner must not treat any number here as real. Experiments are proposed in each DR section 6.
+UNVERIFIED for every candidate (C14). Owner must not treat any number here as real. Experiments are proposed in each DR section 8.
 
 ### 4.9 Rust and WASM
 

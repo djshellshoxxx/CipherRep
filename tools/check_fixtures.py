@@ -9,8 +9,14 @@ Checks, failing closed:
   * every tests/fixtures/**/*.json conforms to the (subset of JSON Schema) fixture schema
   * fixture_id matches the file name and is unique
   * the mock evaluator reproduces each fixture's expected status/reason
+
+Strict parsing (PROVISIONAL, see tests/README.md): duplicate object keys, integers outside
+[-(2^53-1), 2^53-1], fraction/exponent notation for integral values, and NaN/Infinity are
+rejected as invalid JSON. Run with --parse-only FILE... to apply only the parse gate
+(used by tools/selftest_evaluators.py).
 """
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -19,6 +25,42 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 SCHEMA = FIXTURES / "schema" / "fixture-v0.1.schema.json"
 MAX_N = 2**32 - 1  # provisional bound for the mock only; real bound is pinned by a later suite
+SAFE_MAX = 2**53 - 1  # I-JSON (RFC 7493) integer range; PROVISIONAL for fixture inputs
+
+
+def _integer(s):
+    n = int(s)
+    if not -SAFE_MAX <= n <= SAFE_MAX:
+        raise ValueError(f"integer outside safe integer range [-(2^53-1), 2^53-1]: {s}")
+    return n
+
+
+def _fraction_or_exponent(s):
+    x = float(s)
+    if not math.isfinite(x):
+        raise ValueError(f"non-finite number: {s}")
+    if x.is_integer():
+        raise ValueError(f"integers must not use fraction/exponent notation (cross-language hazard): {s}")
+    return x
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
+def _no_constant(name):
+    raise ValueError(f"non-JSON constant {name}")
+
+
+def load_strict(text):
+    """Parse fixture JSON, failing closed on the strictness rules above."""
+    return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
+                      parse_float=_fraction_or_exponent, parse_constant=_no_constant)
 
 
 def is_int(x):
@@ -53,7 +95,10 @@ def evaluate_gate(inp):
         return "INVALID", "INVALID_ENCODING"
     if major != local.get("major"):
         return "UNSUPPORTED", "UNSUPPORTED_VERSION"
-    if any(c not in local.get("known_critical", []) for c in crit):
+    known = local.get("known_critical", [])
+    if not isinstance(known, list) or not all(isinstance(k, str) for k in known):
+        return "INVALID", "INVALID_ENCODING"
+    if any(c not in known for c in crit):
         return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
     return "CONTINUE", None
 
@@ -68,7 +113,7 @@ LIFECYCLE = {
 def evaluate_lifecycle(inp):
     """P05 lifecycle replay (mock). Provisional edges from spec/lifecycle-contracts.md."""
     machine, events = inp.get("machine"), inp.get("events")
-    if machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+    if not isinstance(machine, str) or machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
         return "INVALID", "INVALID_ENCODING", None
     start, edges = LIFECYCLE[machine]
     states = set(edges) | {t for ts in edges.values() for t in ts}
@@ -136,17 +181,6 @@ KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "ver
                     "P02-freshness": "freshness-mock"}
 
 
-def has_integral_float(x):
-    """True if any parsed number is a float with an integral value (e.g. 90.0 or 1e2)."""
-    if isinstance(x, float):
-        return x.is_integer()
-    if isinstance(x, dict):
-        return any(has_integral_float(v) for v in x.values())
-    if isinstance(x, list):
-        return any(has_integral_float(v) for v in x)
-    return False
-
-
 def check_schema(doc, schema, where, errors):
     """Minimal validator covering the keywords used by our schema."""
     if "const" in schema and doc != schema["const"]:
@@ -176,15 +210,31 @@ def check_schema(doc, schema, where, errors):
             errors.append(f"{where}: does not match {schema['pattern']}")
 
 
-def main():
+def parse_only(files):
+    if not files:
+        print("usage: check_fixtures.py --parse-only FILE...")
+        return 2
+    bad = 0
+    for f in files:
+        try:
+            load_strict(Path(f).read_text(encoding="utf-8"))
+        except (ValueError, OSError) as e:
+            print(f"{f}: invalid JSON: {e}")
+            bad += 1
+    return 1 if bad else 0
+
+
+def main(argv):
+    if "--parse-only" in argv:
+        return parse_only([a for a in argv if a != "--parse-only"])
     errors = []
-    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    schema = load_strict(SCHEMA.read_text(encoding="utf-8"))
     seen = {}
     paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
     for p in paths:
         rel = p.relative_to(ROOT)
         try:
-            doc = json.loads(p.read_text(encoding="utf-8"))
+            doc = load_strict(p.read_text(encoding="utf-8"))
         except ValueError as e:
             errors.append(f"{rel}: invalid JSON: {e}")
             continue
@@ -202,9 +252,6 @@ def main():
             continue
         if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock", "freshness-mock"):
             errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle, policy-binding and freshness mocks")
-        if has_integral_float(doc["input"]):
-            errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
-            continue
         res = EVALUATORS[doc["profile"]](doc["input"])
         status, reason = res[0], res[1]
         final = res[2] if len(res) > 2 else None
@@ -219,4 +266,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

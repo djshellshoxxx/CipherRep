@@ -3,6 +3,9 @@
 // Re-implements the R0 arithmetic and P06 version-gate mocks from the specs and compares
 // to each fixture's expected result, to show cross-language agreement. Schema validation is
 // done by tools/check_fixtures.py. Fails closed.
+// Strict parsing (PROVISIONAL, see tests/README.md) is a hand-written parser, not JSON.parse, so
+// duplicate keys and integers beyond 2^53-1 are rejected before any precision is lost.
+// Run with --parse-only FILE... to apply only the parse gate (used by tools/selftest_evaluators.py).
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +13,75 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = join(root, "tests", "fixtures");
 const isInt = (x) => typeof x === "number" && Number.isInteger(x);
+const SAFE_MAX = 2 ** 53 - 1;
+const WS = /[ \t\n\r]*/y;
+const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+const NUM = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
+
+function parseStrict(text) {
+  let i = 0;
+  const fail = (msg) => { throw new SyntaxError(`${msg} at offset ${i}`); };
+  const skip = () => { WS.lastIndex = i; WS.exec(text); i = WS.lastIndex; };
+  const take = (re) => { re.lastIndex = i; const m = re.exec(text); if (m) i = re.lastIndex; return m; };
+  function value() {
+    skip();
+    const c = text[i];
+    if (c === "{") return object();
+    if (c === "[") return array();
+    if (c === '"') { const m = take(STR); if (!m) fail("invalid string"); return JSON.parse(m[0]); }
+    if (text.startsWith("true", i)) { i += 4; return true; }
+    if (text.startsWith("false", i)) { i += 5; return false; }
+    if (text.startsWith("null", i)) { i += 4; return null; }
+    const m = take(NUM);
+    if (!m) fail("unexpected token");
+    const raw = m[0], x = Number(raw);
+    if (!Number.isFinite(x)) fail(`non-finite number: ${raw}`);
+    if (m[1] === undefined && m[2] === undefined) {
+      if (!(x >= -SAFE_MAX && x <= SAFE_MAX)) fail(`integer outside safe integer range [-(2^53-1), 2^53-1]: ${raw}`);
+    } else if (Number.isInteger(x)) {
+      fail(`integers must not use fraction/exponent notation (cross-language hazard): ${raw}`);
+    }
+    return x;
+  }
+  function object() {
+    i++;
+    const out = {};
+    skip();
+    if (text[i] === "}") { i++; return out; }
+    for (;;) {
+      skip();
+      const m = take(STR);
+      if (!m) fail("expected object key");
+      const k = JSON.parse(m[0]);
+      if (Object.hasOwn(out, k)) fail(`duplicate key ${JSON.stringify(k)}`);
+      skip();
+      if (text[i] !== ":") fail("expected ':'");
+      i++;
+      Object.defineProperty(out, k, { value: value(), enumerable: true, writable: true, configurable: true });
+      skip();
+      if (text[i] === ",") { i++; continue; }
+      if (text[i] === "}") { i++; return out; }
+      fail("expected ',' or '}'");
+    }
+  }
+  function array() {
+    i++;
+    const out = [];
+    skip();
+    if (text[i] === "]") { i++; return out; }
+    for (;;) {
+      out.push(value());
+      skip();
+      if (text[i] === ",") { i++; continue; }
+      if (text[i] === "]") { i++; return out; }
+      fail("expected ',' or ']'");
+    }
+  }
+  const v = value();
+  skip();
+  if (i !== text.length) fail("trailing data");
+  return v;
+}
 
 function r0({ ratings, threshold: t, minimum_count: m }) {
   if (!Array.isArray(ratings) || !isInt(t) || !isInt(m)) return ["INVALID", "INVALID_ENCODING"];
@@ -26,7 +98,8 @@ function gate({ local, message }) {
   if (!(isInt(major) && major >= 0 && isInt(minor) && minor >= 0)) return ["INVALID", "INVALID_ENCODING"];
   if (!Array.isArray(critical) || !critical.every((c) => typeof c === "string")) return ["INVALID", "INVALID_ENCODING"];
   if (major !== local.major) return ["UNSUPPORTED", "UNSUPPORTED_VERSION"];
-  const known = local.known_critical ?? [];
+  const known = Object.hasOwn(local, "known_critical") ? local.known_critical : [];
+  if (!Array.isArray(known) || !known.every((k) => typeof k === "string")) return ["INVALID", "INVALID_ENCODING"];
   if (critical.some((c) => !known.includes(c))) return ["UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"];
   return ["CONTINUE", null];
 }
@@ -91,11 +164,23 @@ function* walk(dir) {
   }
 }
 
+const args = process.argv.slice(2);
+if (args.includes("--parse-only")) {
+  const files = args.filter((a) => a !== "--parse-only");
+  if (!files.length) { console.log("usage: check_fixtures.mjs --parse-only FILE..."); process.exit(2); }
+  let bad = 0;
+  for (const f of files) {
+    try { parseStrict(readFileSync(f, "utf8")); } catch (e) { console.log(`${f}: invalid JSON: ${e.message}`); bad++; }
+  }
+  process.exit(bad ? 1 : 0);
+}
+
 let findings = 0, count = 0;
 for (const p of walk(fixtures)) {
   count++;
   const rel = p.slice(root.length + 1);
-  const doc = JSON.parse(readFileSync(p, "utf8"));
+  let doc;
+  try { doc = parseStrict(readFileSync(p, "utf8")); } catch (e) { console.log(`${rel}: invalid JSON: ${e.message}`); findings++; continue; }
   const ev = evaluators[doc.profile];
   if (!ev) { console.log(`${rel}: no evaluator for profile ${doc.profile}`); findings++; continue; }
   const [status, reason, final = null] = ev(doc.input);

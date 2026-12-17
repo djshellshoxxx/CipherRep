@@ -49,6 +49,9 @@ const BLOCKED_CAPABILITIES = new Set([
 ]);
 
 const CRYPTO_BLOCKERS = Object.freeze(["D3", "D4"]);
+const B15_BLOCKERS = Object.freeze(["B15"]);
+const MAX_JSON_DEPTH = 128;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export class CipherRepError extends Error {
   constructor(code, category, message, blockedBy = []) {
@@ -70,35 +73,54 @@ function isSafeInt(x) {
   return typeof x === "number" && Number.isInteger(x) && x >= MIN_SAFE_INT && x <= MAX_SAFE_INT;
 }
 
-function hasLoneSurrogate(str) {
+function utf8ByteLengthStrict(str) {
+  let bytes = 0;
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 >= str.length) return true;
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= str.length) return -1;
       const next = str.charCodeAt(i + 1);
-      if (next < 0xdc00 || next > 0xdfff) return true;
+      if (next < 0xdc00 || next > 0xdfff) return -1;
+      bytes += 4;
       i++;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
+      return -1;
+    } else {
+      bytes += 3;
     }
   }
-  return false;
+  return bytes;
 }
 
-function decodeUtf8Strict(input) {
+function hasLoneSurrogate(str) {
+  return utf8ByteLengthStrict(str) < 0;
+}
+
+function decodeUtf8Strict(input, maxBytes = null) {
   if (typeof input === "string") {
     if (input.startsWith("\uFEFF")) {
       throw sdkError("INVALID_ENCODING", "UTF-8 BOM is not permitted in strict I-JSON");
     }
-    if (hasLoneSurrogate(input)) {
+    const byteLength = utf8ByteLengthStrict(input);
+    if (byteLength < 0) {
       throw sdkError("INVALID_ENCODING", "lone UTF-16 surrogate is not permitted in I-JSON");
     }
-    return { text: input, byteLength: new TextEncoder().encode(input).byteLength };
+    if (maxBytes !== null && byteLength > maxBytes) {
+      throw sdkError("INVALID_INPUT", "input exceeds configured maxInputBytes");
+    }
+    return { text: input, byteLength };
   }
   if (input instanceof Uint8Array) {
+    if (maxBytes !== null && input.byteLength > maxBytes) {
+      throw sdkError("INVALID_INPUT", "input exceeds configured maxInputBytes");
+    }
     let text;
     try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input);
+      text = UTF8_DECODER.decode(input);
     } catch {
       throw sdkError("INVALID_ENCODING", "input is not valid UTF-8");
     }
@@ -117,11 +139,9 @@ const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
 const NUM = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
 
 function parseStrictInternal(input, maxBytes = null) {
-  const { text, byteLength } = decodeUtf8Strict(input);
-  if (maxBytes !== null && byteLength > maxBytes) {
-    throw sdkError("INVALID_INPUT", "input exceeds configured maxInputBytes");
-  }
+  const { text } = decodeUtf8Strict(input, maxBytes);
   let i = 0;
+  let depth = 0;
   const fail = (msg) => {
     throw sdkError("INVALID_ENCODING", msg);
   };
@@ -167,6 +187,9 @@ function parseStrictInternal(input, maxBytes = null) {
     const x = Number(raw);
     if (!Number.isFinite(x)) fail("non-finite JSON number");
     if (m[1] === undefined && m[2] === undefined) {
+      if (raw === "-0") {
+        return { [FLOAT_TAG]: true, value: -0 };
+      }
       if (!isSafeInt(x)) {
         return { [UNSAFE_INT_TAG]: true };
       }
@@ -175,53 +198,65 @@ function parseStrictInternal(input, maxBytes = null) {
     return { [FLOAT_TAG]: true, value: x };
   }
   function object() {
-    i++;
-    const out = Object.create(null);
-    skip();
-    if (text[i] === "}") {
+    depth++;
+    if (depth > MAX_JSON_DEPTH) fail("JSON nesting depth exceeds maximum limit");
+    try {
       i++;
-      return out;
-    }
-    for (;;) {
+      const out = Object.create(null);
       skip();
-      const k = parseString();
-      if (Object.hasOwn(out, k)) fail("duplicate JSON object key");
-      skip();
-      if (text[i] !== ":") fail("expected ':' in JSON object");
-      i++;
-      out[k] = value();
-      skip();
-      if (text[i] === ",") {
-        i++;
-        continue;
-      }
       if (text[i] === "}") {
         i++;
         return out;
       }
-      fail("expected ',' or '}' in JSON object");
+      for (;;) {
+        skip();
+        const k = parseString();
+        if (Object.hasOwn(out, k)) fail("duplicate JSON object key");
+        skip();
+        if (text[i] !== ":") fail("expected ':' in JSON object");
+        i++;
+        out[k] = value();
+        skip();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        if (text[i] === "}") {
+          i++;
+          return out;
+        }
+        fail("expected ',' or '}' in JSON object");
+      }
+    } finally {
+      depth--;
     }
   }
   function array() {
-    i++;
-    const out = [];
-    skip();
-    if (text[i] === "]") {
+    depth++;
+    if (depth > MAX_JSON_DEPTH) fail("JSON nesting depth exceeds maximum limit");
+    try {
       i++;
-      return out;
-    }
-    for (;;) {
-      out.push(value());
+      const out = [];
       skip();
-      if (text[i] === ",") {
-        i++;
-        continue;
-      }
       if (text[i] === "]") {
         i++;
         return out;
       }
-      fail("expected ',' or ']' in JSON array");
+      for (;;) {
+        out.push(value());
+        skip();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        if (text[i] === "]") {
+          i++;
+          return out;
+        }
+        fail("expected ',' or ']' in JSON array");
+      }
+    } finally {
+      depth--;
     }
   }
   const v = value();
@@ -236,6 +271,9 @@ function unwrapStrictPublic(node) {
       throw sdkError("INVALID_ENCODING", "integer outside I-JSON safe range");
     }
     if (node[FLOAT_TAG]) {
+      if (Object.is(node.value, -0)) {
+        throw sdkError("INVALID_ENCODING", "negative zero (-0) is not permitted in strict I-JSON");
+      }
       if (Number.isInteger(node.value)) {
         throw sdkError("INVALID_ENCODING", "integer literal must not use fraction or exponent notation");
       }
@@ -360,6 +398,9 @@ export function init(config) {
     if (typeof field !== "string" || field.length === 0) {
       throw sdkError("INVALID_INPUT", "knownCriticalFields entries must be non-empty strings");
     }
+    if (hasLoneSurrogate(field)) {
+      throw sdkError("INVALID_ENCODING", "knownCriticalFields entries must not contain lone UTF-16 surrogates");
+    }
   }
   if (!Array.isArray(capabilities) || capabilities.length > limits.maxListLength) {
     throw sdkError("INVALID_INPUT", "capabilities must be an array within maxListLength");
@@ -367,6 +408,9 @@ export function init(config) {
   for (const cap of capabilities) {
     if (typeof cap !== "string" || cap.length === 0) {
       throw sdkError("INVALID_INPUT", "capability labels must be non-empty strings");
+    }
+    if (hasLoneSurrogate(cap)) {
+      throw sdkError("INVALID_ENCODING", "capability labels must not contain lone UTF-16 surrogates");
     }
     if (BLOCKED_CAPABILITIES.has(cap)) {
       throw sdkError("CAPABILITY_UNAVAILABLE", "requested capability is blocked pending D3 and D4", CRYPTO_BLOCKERS);
@@ -401,8 +445,8 @@ export function negotiateVersion(handle, major, minor, criticalFields = []) {
     throw sdkError("INVALID_ENCODING", "major and minor must be non-negative safe integers");
   }
   for (const f of criticalFields) {
-    if (typeof f !== "string" || f.length === 0) {
-      throw sdkError("INVALID_ENCODING", "criticalFields entries must be non-empty strings");
+    if (typeof f !== "string" || f.length === 0 || hasLoneSurrogate(f)) {
+      throw sdkError("INVALID_ENCODING", "criticalFields entries must be valid non-empty UTF-8 strings");
     }
   }
   if (major !== client.supportedMajor) {
@@ -553,8 +597,7 @@ export function checkPolicyBinding(handle, policy, presented) {
     return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
   }
   const { policyId, domainId, suiteId, audienceId } = presented;
-  const nonEmpty = (s) => typeof s === "string" && s.length > 0;
-  if (![policyId, domainId, suiteId, audienceId].every(nonEmpty)) {
+  if (![policyId, domainId, suiteId, audienceId].every(nonEmptyStr)) {
     return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
   }
   if (!pol.allowedSuites.includes(suiteId)) {
@@ -570,18 +613,20 @@ export function checkPolicyBinding(handle, policy, presented) {
 }
 
 export function checkFreshness(handle, policy, presentation, now, seenChallenges = []) {
-  requireClient(handle);
+  const client = requireClient(handle);
   const pol = requirePolicy(policy);
   if (!presentation || typeof presentation !== "object" || !Array.isArray(seenChallenges)) {
     return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
+  }
+  if (seenChallenges.length > client.limits.maxListLength) {
+    throw sdkError("INVALID_INPUT", "seenChallenges exceeds configured maxListLength");
   }
   const { issuedAt, expiresAt, snapshotTime, challengeId } = presentation;
   if (
     ![now, issuedAt, expiresAt, snapshotTime].every((x) => isExactSafeInt(x) && x >= 0) ||
     expiresAt <= issuedAt ||
-    typeof challengeId !== "string" ||
-    challengeId.length === 0 ||
-    !seenChallenges.every((c) => typeof c === "string" && c.length > 0)
+    !nonEmptyStr(challengeId) ||
+    !seenChallenges.every(nonEmptyStr)
   ) {
     return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
   }
@@ -600,6 +645,8 @@ export function checkFreshness(handle, policy, presentation, now, seenChallenges
   return makeVerificationResult("CONTINUE", null, pol.policyId, ["freshness"], true);
 }
 
+const UNDECIDED_MACHINES = new Set(["snapshot", "presentation"]);
+
 const MACHINES = {
   authorization: {
     initial: "created",
@@ -613,18 +660,6 @@ const MACHINES = {
     events: new Set(["validated", "included", "rejected", "superseded", "revoked"]),
     edges: { submitted: ["validated"], validated: ["included", "rejected"], included: ["superseded", "revoked"] },
   },
-  snapshot: {
-    initial: "collecting",
-    states: new Set(["collecting", "committed", "active", "superseded", "expired"]),
-    events: new Set(["committed", "active", "superseded", "expired"]),
-    edges: { collecting: ["committed"], committed: ["active"], active: ["superseded", "expired"] },
-  },
-  presentation: {
-    initial: "requested",
-    states: new Set(["requested", "generated", "verified", "rejected", "expired"]),
-    events: new Set(["generated", "verified", "rejected", "expired"]),
-    edges: { requested: ["generated"], generated: ["verified", "rejected", "expired"] },
-  },
 };
 
 export function lifecycleApplyEvent(handle, event) {
@@ -633,14 +668,31 @@ export function lifecycleApplyEvent(handle, event) {
     throw sdkError("INVALID_INPUT", "event must be an object");
   }
   const { machine, currentState, event: ev } = event;
-  if (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine)) {
-    throw sdkError("INVALID_INPUT", "unknown lifecycle machine");
+  if (typeof machine !== "string" || typeof currentState !== "string" || typeof ev !== "string") {
+    throw sdkError("INVALID_INPUT", "machine, currentState, and event must be strings");
   }
-  if (typeof currentState !== "string" || typeof ev !== "string") {
-    throw sdkError("INVALID_INPUT", "currentState and event must be strings");
+  const machineBytes = utf8ByteLengthStrict(machine);
+  const stateBytes = utf8ByteLengthStrict(currentState);
+  const evBytes = utf8ByteLengthStrict(ev);
+  if (machineBytes < 0 || stateBytes < 0 || evBytes < 0) {
+    throw sdkError("INVALID_ENCODING", "lifecycle fields must not contain lone UTF-16 surrogates");
   }
-  if (currentState.length > client.limits.maxInputBytes || ev.length > client.limits.maxInputBytes) {
+  if (
+    machineBytes > client.limits.maxInputBytes ||
+    stateBytes > client.limits.maxInputBytes ||
+    evBytes > client.limits.maxInputBytes
+  ) {
     throw sdkError("INVALID_INPUT", "lifecycle field exceeds configured maxInputBytes");
+  }
+  if (UNDECIDED_MACHINES.has(machine)) {
+    throw sdkError(
+      "CAPABILITY_UNAVAILABLE",
+      `lifecycle machine '${machine}' is undecided pending owner decision B15`,
+      B15_BLOCKERS
+    );
+  }
+  if (!Object.hasOwn(MACHINES, machine)) {
+    throw sdkError("INVALID_INPUT", "unknown lifecycle machine");
   }
   const def = MACHINES[machine];
   if (!def.states.has(currentState)) {
@@ -689,15 +741,23 @@ export const KNOWN_PROFILES = Object.freeze([
 ]);
 
 const KNOWN_PROFILE_SET = new Set(KNOWN_PROFILES);
+const EXPECTED_KIND_BY_PROFILE = Object.freeze({
+  "R0-arithmetic": "arithmetic-mock",
+  "P06-version-gate": "version-gate-mock",
+  "P02-policy-binding": "policy-binding-mock",
+  "P02-freshness": "freshness-mock",
+  "P05-lifecycle": "lifecycle-mock",
+  "P10-pipeline": "pipeline-mock",
+  "CR-COM-retention": "retention-mock",
+});
 const P05_MACHINES = new Set(["authorization", "contribution"]);
-const ALL_LIFECYCLE_MACHINES = new Set(["authorization", "contribution", "snapshot", "presentation"]);
 
 function onlyKeys(obj, allowed) {
   return isPlainObj(obj) && Object.keys(obj).every((k) => allowed.includes(k));
 }
 
 function nonEmptyStr(v) {
-  return typeof v === "string" && v.length > 0;
+  return typeof v === "string" && v.length > 0 && !hasLoneSurrogate(v);
 }
 
 function identList(v, absentIsEmpty) {
@@ -935,6 +995,13 @@ export function evaluatePipeline(handle, policy, input, seenChallenges = []) {
       if (Array.isArray(trace.events) && trace.events.length > client.limits.maxListLength) {
         throw sdkError("INVALID_INPUT", "lifecycle trace events exceed configured maxListLength");
       }
+      if (typeof trace.machine === "string" && UNDECIDED_MACHINES.has(trace.machine)) {
+        throw sdkError(
+          "CAPABILITY_UNAVAILABLE",
+          `lifecycle machine '${trace.machine}' is undecided pending owner decision B15`,
+          B15_BLOCKERS
+        );
+      }
     }
     traces = lifecycleTraces;
   }
@@ -960,7 +1027,7 @@ export function evaluatePipeline(handle, policy, input, seenChallenges = []) {
     seenChallenges,
     presentation,
     lifecycleTraces: traces,
-    allowedLifecycleMachines: ALL_LIFECYCLE_MACHINES,
+    allowedLifecycleMachines: P05_MACHINES,
     ratings,
     threshold: pol.threshold,
     minimumCount: pol.minimumCount,
@@ -981,7 +1048,7 @@ export function evaluatePipeline(handle, policy, input, seenChallenges = []) {
 
 export function evaluateRetention(handle, input) {
   requireClient(handle);
-  if (!isPlainObj(input)) {
+  if (!isPlainObj(input) || Object.keys(input).some(hasLoneSurrogate)) {
     return Object.freeze({
       status: "INVALID",
       reason: "INVALID_ENCODING",
@@ -1001,7 +1068,13 @@ export function evaluateRetention(handle, input) {
   return Object.freeze({ status, reason, state, mock: true });
 }
 
-function evalP10Fixture(input) {
+function checkListLimit(val, maxList) {
+  if (Array.isArray(val) && val.length > maxList) {
+    throw sdkError("INVALID_INPUT", "fixture list length exceeds configured maxListLength");
+  }
+}
+
+function evalP10Fixture(input, maxList) {
   if (!onlyKeys(input, ["version", "policy", "freshness", "lifecycle", "arithmetic"])) {
     return ["INVALID", "INVALID_ENCODING", null];
   }
@@ -1018,6 +1091,8 @@ function evalP10Fixture(input) {
   if (!onlyKeys(local, ["major", "known_critical"]) || !onlyKeys(message, ["major", "minor", "critical"])) {
     return ["INVALID", "INVALID_ENCODING", null];
   }
+  checkListLimit(local.known_critical, maxList);
+  checkListLimit(message.critical, maxList);
   const { verifier: pv, presentation: pp } = policy;
   if (
     !onlyKeys(pv, ["policy_id", "domain_id", "allowed_suites", "audience_id"]) ||
@@ -1025,6 +1100,7 @@ function evalP10Fixture(input) {
   ) {
     return ["INVALID", "INVALID_ENCODING", null];
   }
+  checkListLimit(pv.allowed_suites, maxList);
   const { now, verifier: fv, presentation: fp } = freshness;
   if (
     !onlyKeys(fv, ["max_snapshot_age", "seen_challenges"]) ||
@@ -1032,18 +1108,22 @@ function evalP10Fixture(input) {
   ) {
     return ["INVALID", "INVALID_ENCODING", null];
   }
+  checkListLimit(fv.seen_challenges, maxList);
   const lifecycleTraces = [];
   if (Object.hasOwn(input, "lifecycle")) {
     if (!Array.isArray(input.lifecycle)) {
       return ["INVALID", "INVALID_ENCODING", null];
     }
+    checkListLimit(input.lifecycle, maxList);
     for (const entry of input.lifecycle) {
       if (!onlyKeys(entry, ["machine", "events"])) {
         return ["INVALID", "INVALID_ENCODING", null];
       }
+      checkListLimit(entry.events, maxList);
       lifecycleTraces.push({ machine: entry.machine, events: entry.events });
     }
   }
+  checkListLimit(arithmetic.ratings, maxList);
   const [status, reason] = evalPipelineGates({
     localMajor: local.major,
     knownCritical: local.known_critical,
@@ -1095,21 +1175,24 @@ function evalRetentionFixture(input) {
   );
 }
 
-function evalFixtureInput(profile, input) {
+function evalFixtureInput(profile, input, maxList) {
   if (!isPlainObj(input)) return ["INVALID", "INVALID_ENCODING", null];
   if (profile === "R0-arithmetic") {
+    checkListLimit(input.ratings, maxList);
     const [s, r] = evalR0Core(input.ratings, input.threshold, input.minimum_count);
     return [s, r, null];
   }
   if (profile === "P06-version-gate") {
     const { local, message } = input;
     if (!isPlainObj(local) || !isPlainObj(message)) return ["INVALID", "INVALID_ENCODING", null];
+    checkListLimit(local.known_critical, maxList);
+    checkListLimit(message.critical, maxList);
     if (!isExactSafeInt(local.major) || local.major < 0) return ["INVALID", "INVALID_ENCODING", null];
     if (!isExactSafeInt(message.major) || message.major < 0 || !isExactSafeInt(message.minor) || message.minor < 0) {
       return ["INVALID", "INVALID_ENCODING", null];
     }
     const known = identList(local.known_critical, true);
-    const crit = identList(message.critical, true);
+    const crit = identList(message.critical, false);
     if (known === null || crit === null) return ["INVALID", "INVALID_ENCODING", null];
     if (message.major !== local.major) return ["UNSUPPORTED", "UNSUPPORTED_VERSION", null];
     if (crit.some((c) => !known.includes(c))) return ["UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD", null];
@@ -1118,6 +1201,7 @@ function evalFixtureInput(profile, input) {
   if (profile === "P02-policy-binding") {
     const { verifier: v, presentation: p } = input;
     if (!isPlainObj(v) || !isPlainObj(p)) return ["INVALID", "INVALID_ENCODING", null];
+    checkListLimit(v.allowed_suites, maxList);
     const suites = identList(v.allowed_suites, false);
     if (suites === null) return ["INVALID", "INVALID_ENCODING", null];
     if (![v.policy_id, v.domain_id, v.audience_id, p.policy_id, p.domain_id, p.suite_id, p.audience_id].every(nonEmptyStr)) {
@@ -1131,6 +1215,7 @@ function evalFixtureInput(profile, input) {
   if (profile === "P02-freshness") {
     const { now, verifier: v, presentation: p } = input;
     if (!isPlainObj(v) || !isPlainObj(p)) return ["INVALID", "INVALID_ENCODING", null];
+    checkListLimit(v.seen_challenges, maxList);
     const seen = identList(v.seen_challenges, false);
     if (seen === null) return ["INVALID", "INVALID_ENCODING", null];
     const { issued_at: iat, expires_at: exp, snapshot_time: snap, challenge_id: cid } = p;
@@ -1145,10 +1230,11 @@ function evalFixtureInput(profile, input) {
     return ["CONTINUE", null, null];
   }
   if (profile === "P05-lifecycle") {
+    checkListLimit(input.events, maxList);
     return replayLifecycleCore(input.machine, input.events, P05_MACHINES);
   }
   if (profile === "P10-pipeline") {
-    return evalP10Fixture(input);
+    return evalP10Fixture(input, maxList);
   }
   if (profile === "CR-COM-retention") {
     return evalRetentionFixture(input);
@@ -1158,6 +1244,14 @@ function evalFixtureInput(profile, input) {
 
 export function conformanceRun(handle, profile, fixtureJson) {
   const client = requireClient(handle);
+  if (profile !== undefined && profile !== null && profile !== "") {
+    if (typeof profile !== "string") {
+      throw sdkError("INVALID_INPUT", "profile must be a string");
+    }
+    if (hasLoneSurrogate(profile)) {
+      throw sdkError("INVALID_ENCODING", "profile must not contain lone UTF-16 surrogates");
+    }
+  }
   const doc = parseStrictInternal(fixtureJson, client.limits.maxInputBytes);
   if (!isPlainObj(doc)) {
     throw sdkError("INVALID_ENCODING", "fixture top-level value must be a JSON object");
@@ -1176,7 +1270,16 @@ export function conformanceRun(handle, profile, fixtureJson) {
   if (!KNOWN_PROFILE_SET.has(effectiveProfile)) {
     throw sdkError("CAPABILITY_UNAVAILABLE", "requested conformance profile is not supported");
   }
-  const fixtureId = typeof doc.fixture_id === "string" && doc.fixture_id.length > 0 ? doc.fixture_id : "unnamed-fixture";
-  const [status, reason, finalState] = evalFixtureInput(effectiveProfile, doc.input);
+  if (Object.hasOwn(doc, "kind")) {
+    const wantKind = EXPECTED_KIND_BY_PROFILE[effectiveProfile];
+    if (typeof doc.kind !== "string" || doc.kind !== wantKind) {
+      throw sdkError("INVALID_INPUT", "fixture document kind does not match profile");
+    }
+  }
+  if (typeof doc.fixture_id !== "string" || doc.fixture_id.length === 0) {
+    throw sdkError("INVALID_INPUT", "fixture document must carry a non-empty string fixture_id");
+  }
+  const fixtureId = doc.fixture_id;
+  const [status, reason, finalState] = evalFixtureInput(effectiveProfile, doc.input, client.limits.maxListLength);
   return Object.freeze({ fixtureId, status, reason, finalState });
 }

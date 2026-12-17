@@ -1,12 +1,13 @@
 //! Lifecycle transition adapter delegating authorization and contribution to `cipherrep-lifecycle`.
 //!
 //! `authorization` and `contribution` delegate directly to `cipherrep_lifecycle`.
-//! `snapshot` and `presentation` implement the explicit state edges from
-//! `spec/lifecycle-contracts.md` for `lifecycle_apply_event`.
+//! `snapshot` and `presentation` are marked `"status": "undecided"` (`edges: null`,
+//! decision `B15`) in `spec/schemas/registry/state-machines.v0.json` and therefore
+//! fail closed with [`SdkErrorCode::CapabilityUnavailable`] citing blocker `B15`.
 //!
 //! Double consume of an authorization (`consumed + consumed`) maps to:
 //! - [`SdkErrorCode::AuthorizationAlreadyConsumed`] in [`apply_event`] (per `contract.v0.json` R7),
-//! - [`SdkErrorCode::DuplicateAuthorization`] in [`replay_p05`] (per `P05-lifecycle` fixtures).
+//! - [`SdkErrorCode::DuplicateAuthorization`] in [`replay_events`] (per `P05-lifecycle` fixtures).
 
 use cipherrep_lifecycle::{
     Authorization, Contribution, Machine, TransitionError, parse_events, replay, transition,
@@ -14,6 +15,9 @@ use cipherrep_lifecycle::{
 
 use crate::error::{SdkError, SdkErrorCode, VerifierStatus};
 use crate::types::{LifecycleEventInput, LifecycleMachine, LifecycleReplayResult, LifecycleResult};
+
+/// Blocker for undecided `snapshot` and `presentation` lifecycle transition tables.
+const B15_BLOCKERS: &[&str] = &["B15"];
 
 /// Apply one explicit event to a lifecycle state machine instance.
 pub(crate) fn apply_event(input: &LifecycleEventInput) -> Result<LifecycleResult, SdkError> {
@@ -24,8 +28,16 @@ pub(crate) fn apply_event(input: &LifecycleEventInput) -> Result<LifecycleResult
         LifecycleMachine::Contribution => {
             apply_core_machine::<Contribution>(&input.current_state, &input.event)
         }
-        LifecycleMachine::Snapshot => apply_snapshot(&input.current_state, &input.event),
-        LifecycleMachine::Presentation => apply_presentation(&input.current_state, &input.event),
+        LifecycleMachine::Snapshot => Err(SdkError::blocked_by(
+            SdkErrorCode::CapabilityUnavailable,
+            B15_BLOCKERS,
+            "snapshot lifecycle transitions are undecided pending owner decision B15",
+        )),
+        LifecycleMachine::Presentation => Err(SdkError::blocked_by(
+            SdkErrorCode::CapabilityUnavailable,
+            B15_BLOCKERS,
+            "presentation lifecycle transitions are undecided pending owner decision B15",
+        )),
     }
 }
 
@@ -68,74 +80,6 @@ fn apply_core_machine<M: Machine>(
     }
 }
 
-const SNAPSHOT_STATES: &[&str] = &["collecting", "committed", "active", "superseded", "expired"];
-const SNAPSHOT_EVENTS: &[&str] = &["committed", "active", "superseded", "expired"];
-
-fn apply_snapshot(current_state: &str, event: &str) -> Result<LifecycleResult, SdkError> {
-    if !SNAPSHOT_STATES.contains(&current_state) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "unknown current_state for snapshot machine",
-        ));
-    }
-    if !SNAPSHOT_EVENTS.contains(&event) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "unknown event label for snapshot machine",
-        ));
-    }
-    let next = match (current_state, event) {
-        ("collecting", "committed") => "committed",
-        ("committed", "active") => "active",
-        ("active", "superseded") => "superseded",
-        ("active", "expired") => "expired",
-        _ => {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidTransition,
-                "snapshot event is not a valid transition from current_state",
-            ));
-        }
-    };
-    Ok(LifecycleResult {
-        next_state: next.to_owned(),
-        idempotent_replay: false,
-    })
-}
-
-const PRESENTATION_STATES: &[&str] = &["requested", "generated", "verified", "rejected", "expired"];
-const PRESENTATION_EVENTS: &[&str] = &["generated", "verified", "rejected", "expired"];
-
-fn apply_presentation(current_state: &str, event: &str) -> Result<LifecycleResult, SdkError> {
-    if !PRESENTATION_STATES.contains(&current_state) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "unknown current_state for presentation machine",
-        ));
-    }
-    if !PRESENTATION_EVENTS.contains(&event) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "unknown event label for presentation machine",
-        ));
-    }
-    let next = match (current_state, event) {
-        ("requested", "generated") => "generated",
-        ("generated", "verified") => "verified",
-        ("generated", "rejected") => "rejected",
-        ("generated", "expired") => "expired",
-        _ => {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidTransition,
-                "presentation event is not a valid transition from current_state",
-            ));
-        }
-    };
-    Ok(LifecycleResult {
-        next_state: next.to_owned(),
-        idempotent_replay: false,
-    })
-}
-
 /// Replay a sequence of events from a machine's initial state.
 ///
 /// Uses `DUPLICATE_AUTHORIZATION` for double-consume to match P05 verifier outcomes.
@@ -146,17 +90,15 @@ pub(crate) fn replay_events(
     match machine {
         LifecycleMachine::Authorization => Ok(replay_core::<Authorization>(tokens)),
         LifecycleMachine::Contribution => Ok(replay_core::<Contribution>(tokens)),
-        LifecycleMachine::Snapshot => Ok(replay_table(
-            "collecting",
-            SNAPSHOT_EVENTS,
-            tokens,
-            apply_snapshot,
+        LifecycleMachine::Snapshot => Err(SdkError::blocked_by(
+            SdkErrorCode::CapabilityUnavailable,
+            B15_BLOCKERS,
+            "snapshot lifecycle transitions are undecided pending owner decision B15",
         )),
-        LifecycleMachine::Presentation => Ok(replay_table(
-            "requested",
-            PRESENTATION_EVENTS,
-            tokens,
-            apply_presentation,
+        LifecycleMachine::Presentation => Err(SdkError::blocked_by(
+            SdkErrorCode::CapabilityUnavailable,
+            B15_BLOCKERS,
+            "presentation lifecycle transitions are undecided pending owner decision B15",
         )),
     }
 }
@@ -180,38 +122,5 @@ pub(crate) fn replay_core<M: Machine>(tokens: &[&str]) -> LifecycleReplayResult 
             reason: Some(SdkErrorCode::from_core_reason(err.reason())),
             final_state: None,
         },
-    }
-}
-
-fn replay_table(
-    initial: &str,
-    valid_events: &[&str],
-    tokens: &[&str],
-    step: fn(&str, &str) -> Result<LifecycleResult, SdkError>,
-) -> LifecycleReplayResult {
-    if !tokens.iter().all(|t| valid_events.contains(t)) {
-        return LifecycleReplayResult {
-            status: VerifierStatus::Invalid,
-            reason: Some(SdkErrorCode::InvalidEncoding),
-            final_state: None,
-        };
-    }
-    let mut state = initial.to_owned();
-    for &tok in tokens {
-        match step(&state, tok) {
-            Ok(res) => state = res.next_state,
-            Err(err) => {
-                return LifecycleReplayResult {
-                    status: VerifierStatus::Invalid,
-                    reason: Some(err.code()),
-                    final_state: None,
-                };
-            }
-        }
-    }
-    LifecycleReplayResult {
-        status: VerifierStatus::Continue,
-        reason: None,
-        final_state: Some(state),
     }
 }

@@ -31,6 +31,8 @@ SAFE_MAX = 2**53 - 1  # I-JSON (RFC 7493) integer range; PROVISIONAL for fixture
 
 
 def _integer(s):
+    if s == "-0":
+        raise ValueError("negative zero (-0) is not permitted in strict I-JSON")
     n = int(s)
     if not -SAFE_MAX <= n <= SAFE_MAX:
         raise ValueError(f"integer outside safe integer range [-(2^53-1), 2^53-1]: {s}")
@@ -59,6 +61,21 @@ def _no_constant(name):
     raise ValueError(f"non-JSON constant {name}")
 
 
+def _reject_lone_surrogates(root):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in node):
+                raise ValueError("lone UTF-16 surrogate is not permitted in strict I-JSON")
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                stack.append(k)
+                stack.append(v)
+
+
 def load_strict(data):
     """Invalid UTF-8 is INVALID JSON (PROVISIONAL, see tests/README.md)."""
     try:
@@ -70,8 +87,13 @@ def load_strict(data):
 
 def _load_strict_text(text):
     """Parse fixture JSON, failing closed on the strictness rules above."""
-    return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
-                      parse_float=_fraction_or_exponent, parse_constant=_no_constant)
+    try:
+        parsed = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
+                            parse_float=_fraction_or_exponent, parse_constant=_no_constant)
+    except RecursionError:
+        raise ValueError("JSON nesting depth exceeds maximum limit") from None
+    _reject_lone_surrogates(parsed)
+    return parsed
 
 
 def is_int(x):
@@ -99,25 +121,35 @@ def evaluate_gate(inp):
     local, msg = inp.get("local"), inp.get("message")
     if not isinstance(local, dict) or not isinstance(msg, dict):
         return "INVALID", "INVALID_ENCODING"
+    local_major = local.get("major")
+    known = local.get("known_critical") if "known_critical" in local else []
     major, minor, crit = msg.get("major"), msg.get("minor"), msg.get("critical")
-    if not (is_int(major) and major >= 0 and is_int(minor) and minor >= 0):
+    if not (is_int(local_major) and local_major >= 0
+            and is_int(major) and major >= 0 and is_int(minor) and minor >= 0):
         return "INVALID", "INVALID_ENCODING"
-    if not isinstance(crit, list) or not all(isinstance(c, str) for c in crit):
+    if not isinstance(crit, list) or not all(isinstance(c, str) and c != "" for c in crit):
         return "INVALID", "INVALID_ENCODING"
-    if major != local.get("major"):
+    if not isinstance(known, list) or not all(isinstance(k, str) and k != "" for k in known):
+        return "INVALID", "INVALID_ENCODING"
+    if major != local_major:
         return "UNSUPPORTED", "UNSUPPORTED_VERSION"
-    known = local.get("known_critical", [])
-    if not isinstance(known, list) or not all(isinstance(k, str) for k in known):
-        return "INVALID", "INVALID_ENCODING"
     if any(c not in known for c in crit):
         return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
     return "CONTINUE", None
 
 
 LIFECYCLE = {
-    "authorization": ("created", {"created": {"issued"}, "issued": {"consumed", "expired", "revoked"}}),
-    "contribution": ("submitted", {"submitted": {"validated"}, "validated": {"included", "rejected"},
-                                   "included": {"superseded", "revoked"}}),
+    "authorization": (
+        "created",
+        {"issued", "consumed", "expired", "revoked"},
+        {"created": {"issued"}, "issued": {"consumed", "expired", "revoked"}},
+    ),
+    "contribution": (
+        "submitted",
+        {"validated", "included", "rejected", "superseded", "revoked"},
+        {"submitted": {"validated"}, "validated": {"included", "rejected"},
+         "included": {"superseded", "revoked"}},
+    ),
 }
 
 
@@ -126,12 +158,11 @@ def evaluate_lifecycle(inp):
     machine, events = inp.get("machine"), inp.get("events")
     if not isinstance(machine, str) or machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
         return "INVALID", "INVALID_ENCODING", None
-    start, edges = LIFECYCLE[machine]
-    states = set(edges) | {t for ts in edges.values() for t in ts}
+    start, valid_events, edges = LIFECYCLE[machine]
+    if not all(e in valid_events for e in events):
+        return "INVALID", "INVALID_ENCODING", None
     state = start
     for e in events:
-        if e not in states:
-            return "INVALID", "INVALID_ENCODING", None
         if e not in edges.get(state, set()):
             if machine == "authorization" and state == "consumed" and e == "consumed":
                 return "INVALID", "DUPLICATE_AUTHORIZATION", None
@@ -170,9 +201,9 @@ def evaluate_freshness(inp):
         return "INVALID", "INVALID_ENCODING"
     iat, exp, snap, cid = (pres.get(k) for k in ("issued_at", "expires_at", "snapshot_time", "challenge_id"))
     maxage, seen = ver.get("max_snapshot_age"), ver.get("seen_challenges")
-    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp < iat:
+    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp <= iat:
         return "INVALID", "INVALID_ENCODING"
-    if not (isinstance(cid, str) and cid != "") or not isinstance(seen, list) or not all(isinstance(c, str) for c in seen):
+    if not (isinstance(cid, str) and cid != "") or not isinstance(seen, list) or not all(isinstance(c, str) and c != "" for c in seen):
         return "INVALID", "INVALID_ENCODING"
     if now < iat or snap > now:
         return "INVALID", "NOT_YET_VALID"

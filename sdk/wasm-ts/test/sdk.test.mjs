@@ -177,12 +177,18 @@ describe("CipherRep WASM/TS SDK v0", () => {
         e.category === "CONFLICT"
     );
 
-    const snap = lifecycleApplyEvent(handle, {
-      machine: "snapshot",
-      currentState: "collecting",
-      event: "committed",
-    });
-    assert.equal(snap.nextState, "committed");
+    for (const undecided of [
+      { machine: "snapshot", currentState: "collecting", event: "committed" },
+      { machine: "presentation", currentState: "requested", event: "generated" },
+    ]) {
+      assert.throws(
+        () => lifecycleApplyEvent(handle, undecided),
+        (e) =>
+          e instanceof CipherRepError &&
+          e.code === "CAPABILITY_UNAVAILABLE" &&
+          e.blockedBy.includes("B15")
+      );
+    }
     handle.free();
   });
 
@@ -405,6 +411,241 @@ describe("CipherRep WASM/TS SDK v0", () => {
       assert.equal(got.reason, raw.expected.reason ?? null, file);
       assert.equal(got.finalState, raw.expected.final_state ?? null, file);
     }
+    handle.free();
+  });
+
+  it("rejects deeply nested JSON without RangeError and rejects -0 (AUD-009)", () => {
+    const deepArrays = "[".repeat(20000) + "]".repeat(20000);
+    assert.throws(
+      () => parseStrictIJson(deepArrays),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+    const deepObjects = '{"a":'.repeat(500) + "1" + "}".repeat(500);
+    assert.throws(
+      () => parseStrictIJson(deepObjects),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+
+    assert.throws(
+      () => parseStrictIJson('{"threshold":-0}'),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+    const handle = init(DEFAULT_CONFIG);
+    assert.throws(
+      () =>
+        loadPolicy(
+          handle,
+          '{"policy_id":"p","domain_id":"d","audience_id":"a","allowed_suites":["s"],"threshold":-0,"minimum_count":1,"max_snapshot_age":10}'
+        ),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+    const negZeroFixture =
+      '{"fixture_id":"neg-zero","profile":"R0-arithmetic","input":{"ratings":[-0],"threshold":0,"minimum_count":1}}';
+    const r = conformanceRun(handle, "R0-arithmetic", negZeroFixture);
+    assert.equal(r.status, "INVALID");
+    assert.equal(r.reason, "INVALID_ENCODING");
+    handle.free();
+  });
+
+  it("enforces UTF-8 byte length limits and seenChallenges maxListLength (AUD-007, AUD-009)", () => {
+    // 10 UTF-16 code units of U+20AC ('€') = 30 UTF-8 bytes
+    const tiny = init({
+      supportedMajor: 1,
+      knownCriticalFields: [],
+      capabilities: ["clock"],
+      limits: { maxInputBytes: 20, maxListLength: 2 },
+    });
+    assert.throws(
+      () =>
+        lifecycleApplyEvent(tiny, {
+          machine: "authorization",
+          currentState: "€".repeat(10),
+          event: "issued",
+        }),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+    assert.throws(
+      () => loadPolicy(tiny, '{"a":"' + "€".repeat(10) + '"}'),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+    tiny.free();
+
+    const smallList = init({
+      supportedMajor: 1,
+      knownCriticalFields: ["policy-id"],
+      capabilities: ["clock"],
+      limits: { maxInputBytes: 4096, maxListLength: 2 },
+    });
+    const policy = loadPolicy(smallList, SAMPLE_POLICY);
+    assert.throws(
+      () =>
+        checkFreshness(
+          smallList,
+          policy,
+          { issuedAt: 100, expiresAt: 200, snapshotTime: 120, challengeId: "c-new" },
+          150,
+          ["c-1", "c-2", "c-3"]
+        ),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+    policy.free();
+    smallList.free();
+  });
+
+  it("rejects lone UTF-16 surrogates across all string-accepting APIs (AUD-009)", () => {
+    const lone = "bad\uD800str";
+    assert.throws(
+      () =>
+        init({
+          supportedMajor: 1,
+          knownCriticalFields: [lone],
+          capabilities: [],
+          limits: { maxInputBytes: 4096, maxListLength: 10 },
+        }),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+    const handle = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(handle, SAMPLE_POLICY);
+
+    assert.throws(
+      () => negotiateVersion(handle, 1, 0, [lone]),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+
+    const badBind = checkPolicyBinding(handle, policy, {
+      policyId: lone,
+      domainId: "marketplace.trade",
+      suiteId: "suite-a",
+      audienceId: "verifier-1",
+    });
+    assert.equal(badBind.status, "INVALID");
+    assert.equal(badBind.reason, "INVALID_ENCODING");
+
+    const badFresh = checkFreshness(
+      handle,
+      policy,
+      { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: lone },
+      1500,
+      ["c-old"]
+    );
+    assert.equal(badFresh.status, "INVALID");
+    assert.equal(badFresh.reason, "INVALID_ENCODING");
+
+    const badSeen = checkFreshness(
+      handle,
+      policy,
+      { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-new" },
+      1500,
+      [lone]
+    );
+    assert.equal(badSeen.status, "INVALID");
+    assert.equal(badSeen.reason, "INVALID_ENCODING");
+
+    assert.throws(
+      () =>
+        lifecycleApplyEvent(handle, {
+          machine: "authorization",
+          currentState: lone,
+          event: "issued",
+        }),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+    );
+
+    const badPipe = evaluatePipeline(
+      handle,
+      policy,
+      {
+        version: { major: 1, minor: 0, criticalFields: [lone] },
+        presentedBinding: {
+          policyId: "market-trade-v1",
+          domainId: "marketplace.trade",
+          suiteId: "suite-a",
+          audienceId: "verifier-1",
+        },
+        presentation: { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-new" },
+        now: 1500,
+        ratings: Array(20).fill(90),
+      },
+      ["c-old"]
+    );
+    assert.equal(badPipe.status, "INVALID");
+    assert.equal(badPipe.reason, "INVALID_ENCODING");
+
+    const badRet = evaluateRetention(handle, {
+      recordClass: lone,
+      policy: { mode: "no_expiry" },
+      sentAt: 1000,
+      now: 1500,
+      requestedAction: "evaluate",
+    });
+    assert.equal(badRet.status, "INVALID");
+    assert.equal(badRet.reason, "INVALID_ENCODING");
+
+    policy.free();
+    handle.free();
+  });
+
+  it("enforces P06 required message.critical and conformance_run contract checks (AUD-010, AUD-015)", () => {
+    const handle = init({
+      supportedMajor: 1,
+      knownCriticalFields: [],
+      capabilities: [],
+      limits: { maxInputBytes: 4096, maxListLength: 2 },
+    });
+
+    const missingCrit = JSON.stringify({
+      fixture_id: "p06-missing-crit",
+      profile: "P06-version-gate",
+      kind: "version-gate-mock",
+      input: { local: { major: 1, known_critical: [] }, message: { major: 1, minor: 0 } },
+    });
+    const res = conformanceRun(handle, "P06-version-gate", missingCrit);
+    assert.equal(res.status, "INVALID");
+    assert.equal(res.reason, "INVALID_ENCODING");
+
+    // Missing fixture_id rejected
+    assert.throws(
+      () =>
+        conformanceRun(
+          handle,
+          "R0-arithmetic",
+          JSON.stringify({ profile: "R0-arithmetic", input: { ratings: [90], threshold: 80, minimum_count: 1 } })
+        ),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+
+    // Mismatched kind rejected
+    assert.throws(
+      () =>
+        conformanceRun(
+          handle,
+          "R0-arithmetic",
+          JSON.stringify({
+            fixture_id: "bad-kind",
+            profile: "R0-arithmetic",
+            kind: "freshness-mock",
+            input: { ratings: [90], threshold: 80, minimum_count: 1 },
+          })
+        ),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+
+    // Exceeding maxListLength inside fixture rejected
+    assert.throws(
+      () =>
+        conformanceRun(
+          handle,
+          "R0-arithmetic",
+          JSON.stringify({
+            fixture_id: "too-many-ratings",
+            profile: "R0-arithmetic",
+            kind: "arithmetic-mock",
+            input: { ratings: [90, 90, 90], threshold: 80, minimum_count: 1 },
+          })
+        ),
+      (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT"
+    );
+
     handle.free();
   });
 });

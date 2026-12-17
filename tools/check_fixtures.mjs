@@ -24,17 +24,42 @@ const WS = /[ \t\n\r]*/y;
 const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
 const NUM = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
 
+const MAX_JSON_DEPTH = 128;
+
+function hasLoneSurrogate(str) {
+  for (let idx = 0; idx < str.length; idx++) {
+    const code = str.charCodeAt(idx);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (idx + 1 >= str.length) return true;
+      const next = str.charCodeAt(idx + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      idx++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseStrict(text) {
   let i = 0;
+  let depth = 0;
   const fail = (msg) => { throw new SyntaxError(`${msg} at offset ${i}`); };
   const skip = () => { WS.lastIndex = i; WS.exec(text); i = WS.lastIndex; };
   const take = (re) => { re.lastIndex = i; const m = re.exec(text); if (m) i = re.lastIndex; return m; };
+  function parseString(errMsg) {
+    const m = take(STR);
+    if (!m) fail(errMsg);
+    const s = JSON.parse(m[0]);
+    if (hasLoneSurrogate(s)) fail("lone UTF-16 surrogate is not permitted in strict I-JSON");
+    return s;
+  }
   function value() {
     skip();
     const c = text[i];
     if (c === "{") return object();
     if (c === "[") return array();
-    if (c === '"') { const m = take(STR); if (!m) fail("invalid string"); return JSON.parse(m[0]); }
+    if (c === '"') return parseString("invalid string");
     if (text.startsWith("true", i)) { i += 4; return true; }
     if (text.startsWith("false", i)) { i += 5; return false; }
     if (text.startsWith("null", i)) { i += 4; return null; }
@@ -43,6 +68,7 @@ function parseStrict(text) {
     const raw = m[0], x = Number(raw);
     if (!Number.isFinite(x)) fail(`non-finite number: ${raw}`);
     if (m[1] === undefined && m[2] === undefined) {
+      if (raw === "-0") fail("negative zero (-0) is not permitted in strict I-JSON");
       if (!(x >= -SAFE_MAX && x <= SAFE_MAX)) fail(`integer outside safe integer range [-(2^53-1), 2^53-1]: ${raw}`);
     } else if (Number.isInteger(x)) {
       fail(`integers must not use fraction/exponent notation (cross-language hazard): ${raw}`);
@@ -50,37 +76,47 @@ function parseStrict(text) {
     return x;
   }
   function object() {
-    i++;
-    const out = {};
-    skip();
-    if (text[i] === "}") { i++; return out; }
-    for (;;) {
-      skip();
-      const m = take(STR);
-      if (!m) fail("expected object key");
-      const k = JSON.parse(m[0]);
-      if (Object.hasOwn(out, k)) fail(`duplicate key ${JSON.stringify(k)}`);
-      skip();
-      if (text[i] !== ":") fail("expected ':'");
+    depth++;
+    if (depth > MAX_JSON_DEPTH) fail("JSON nesting depth exceeds maximum limit");
+    try {
       i++;
-      Object.defineProperty(out, k, { value: value(), enumerable: true, writable: true, configurable: true });
+      const out = {};
       skip();
-      if (text[i] === ",") { i++; continue; }
       if (text[i] === "}") { i++; return out; }
-      fail("expected ',' or '}'");
+      for (;;) {
+        skip();
+        const k = parseString("expected object key");
+        if (Object.hasOwn(out, k)) fail(`duplicate key ${JSON.stringify(k)}`);
+        skip();
+        if (text[i] !== ":") fail("expected ':'");
+        i++;
+        Object.defineProperty(out, k, { value: value(), enumerable: true, writable: true, configurable: true });
+        skip();
+        if (text[i] === ",") { i++; continue; }
+        if (text[i] === "}") { i++; return out; }
+        fail("expected ',' or '}'");
+      }
+    } finally {
+      depth--;
     }
   }
   function array() {
-    i++;
-    const out = [];
-    skip();
-    if (text[i] === "]") { i++; return out; }
-    for (;;) {
-      out.push(value());
+    depth++;
+    if (depth > MAX_JSON_DEPTH) fail("JSON nesting depth exceeds maximum limit");
+    try {
+      i++;
+      const out = [];
       skip();
-      if (text[i] === ",") { i++; continue; }
       if (text[i] === "]") { i++; return out; }
-      fail("expected ',' or ']'");
+      for (;;) {
+        out.push(value());
+        skip();
+        if (text[i] === ",") { i++; continue; }
+        if (text[i] === "]") { i++; return out; }
+        fail("expected ',' or ']'");
+      }
+    } finally {
+      depth--;
     }
   }
   const v = value();
@@ -100,29 +136,43 @@ function r0({ ratings, threshold: t, minimum_count: m }) {
 function gate({ local, message }) {
   const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
   if (!obj(local) || !obj(message)) return ["INVALID", "INVALID_ENCODING"];
-  const { major, minor, critical } = message;
-  if (!(isInt(major) && major >= 0 && isInt(minor) && minor >= 0)) return ["INVALID", "INVALID_ENCODING"];
-  if (!Array.isArray(critical) || !critical.every((c) => typeof c === "string")) return ["INVALID", "INVALID_ENCODING"];
-  if (major !== local.major) return ["UNSUPPORTED", "UNSUPPORTED_VERSION"];
+  const localMajor = local.major;
   const known = Object.hasOwn(local, "known_critical") ? local.known_critical : [];
-  if (!Array.isArray(known) || !known.every((k) => typeof k === "string")) return ["INVALID", "INVALID_ENCODING"];
+  const { major, minor, critical } = message;
+  if (!(isInt(localMajor) && localMajor >= 0 && isInt(major) && major >= 0 && isInt(minor) && minor >= 0)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!Array.isArray(critical) || !critical.every((c) => typeof c === "string" && c !== "")) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!Array.isArray(known) || !known.every((k) => typeof k === "string" && k !== "")) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (major !== localMajor) return ["UNSUPPORTED", "UNSUPPORTED_VERSION"];
   if (critical.some((c) => !known.includes(c))) return ["UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"];
   return ["CONTINUE", null];
 }
 
 const LIFECYCLE = {
-  authorization: ["created", { created: ["issued"], issued: ["consumed", "expired", "revoked"] }],
-  contribution: ["submitted", { submitted: ["validated"], validated: ["included", "rejected"], included: ["superseded", "revoked"] }],
+  authorization: [
+    "created",
+    new Set(["issued", "consumed", "expired", "revoked"]),
+    { created: ["issued"], issued: ["consumed", "expired", "revoked"] },
+  ],
+  contribution: [
+    "submitted",
+    new Set(["validated", "included", "rejected", "superseded", "revoked"]),
+    { submitted: ["validated"], validated: ["included", "rejected"], included: ["superseded", "revoked"] },
+  ],
 };
 
 function lifecycle({ machine, events }) {
   if (typeof machine !== "string" || !Object.hasOwn(LIFECYCLE, machine) || !Array.isArray(events) || !events.every((e) => typeof e === "string"))
     return ["INVALID", "INVALID_ENCODING", null];
-  const [start, edges] = LIFECYCLE[machine];
-  const states = new Set([...Object.keys(edges), ...Object.values(edges).flat()]);
+  const [start, validEvents, edges] = LIFECYCLE[machine];
+  if (!events.every((e) => validEvents.has(e))) return ["INVALID", "INVALID_ENCODING", null];
   let state = start;
   for (const e of events) {
-    if (!states.has(e)) return ["INVALID", "INVALID_ENCODING", null];
     if (!(edges[state] ?? []).includes(e)) {
       if (machine === "authorization" && state === "consumed" && e === "consumed") return ["INVALID", "DUPLICATE_AUTHORIZATION", null];
       return ["INVALID", "INVALID_TRANSITION", null];
@@ -151,8 +201,8 @@ function freshness({ now, verifier: ver, presentation: pres }) {
   if (!obj(ver) || !obj(pres)) return ["INVALID", "INVALID_ENCODING"];
   const { issued_at: iat, expires_at: exp, snapshot_time: snap, challenge_id: cid } = pres;
   const { max_snapshot_age: maxage, seen_challenges: seen } = ver;
-  if (![now, iat, exp, snap, maxage].every((x) => isInt(x) && x >= 0) || exp < iat) return ["INVALID", "INVALID_ENCODING"];
-  if (typeof cid !== "string" || cid === "" || !Array.isArray(seen) || !seen.every((c) => typeof c === "string")) return ["INVALID", "INVALID_ENCODING"];
+  if (![now, iat, exp, snap, maxage].every((x) => isInt(x) && x >= 0) || exp <= iat) return ["INVALID", "INVALID_ENCODING"];
+  if (typeof cid !== "string" || cid === "" || !Array.isArray(seen) || !seen.every((c) => typeof c === "string" && c !== "")) return ["INVALID", "INVALID_ENCODING"];
   if (now < iat || snap > now) return ["INVALID", "NOT_YET_VALID"];
   if (now >= exp) return ["STALE", "EXPIRED_PRESENTATION"];
   if (now - snap > maxage) return ["STALE", "STALE_SNAPSHOT"];

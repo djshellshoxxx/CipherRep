@@ -199,12 +199,24 @@ pub enum PolicyEncoding {
 }
 
 /// Raw policy document passed to [`crate::load_policy_document`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PolicyDocument {
     /// Wire encoding of `document`.
     pub encoding: PolicyEncoding,
     /// Raw UTF-8 encoded JSON bytes.
     pub document: Vec<u8>,
+}
+
+impl std::fmt::Debug for PolicyDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PolicyDocument")
+            .field("encoding", &self.encoding)
+            .field(
+                "document",
+                &format_args!("[REDACTED; {} bytes]", self.document.len()),
+            )
+            .finish()
+    }
 }
 
 /// Presentation-side policy binding fields checked against a [`PolicyHandle`].
@@ -226,6 +238,13 @@ pub struct PresentedBindingInput {
 pub trait ReplayStore {
     /// True if `challenge_id` has already been accepted by this verifier.
     fn has_seen(&self, challenge_id: &str) -> bool;
+
+    /// Optional known count of seen challenges for [`ResourceLimits::max_list_length`] enforcement.
+    ///
+    /// In-memory list stores ([`SliceReplayStore`], [`VecReplayStore`]) report `Some(len)`.
+    fn seen_len(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Simple slice-backed [`ReplayStore`] for deterministic checks and tests.
@@ -236,6 +255,10 @@ impl ReplayStore for SliceReplayStore<'_> {
     fn has_seen(&self, challenge_id: &str) -> bool {
         self.0.contains(&challenge_id)
     }
+
+    fn seen_len(&self) -> Option<usize> {
+        Some(self.0.len())
+    }
 }
 
 /// Owned vector-backed [`ReplayStore`].
@@ -245,6 +268,10 @@ pub struct VecReplayStore(pub Vec<String>);
 impl ReplayStore for VecReplayStore {
     fn has_seen(&self, challenge_id: &str) -> bool {
         self.0.iter().any(|seen| seen == challenge_id)
+    }
+
+    fn seen_len(&self) -> Option<usize> {
+        Some(self.0.len())
     }
 }
 
@@ -273,7 +300,7 @@ pub struct SnapshotRef {
 }
 
 /// Input to blocked operation [`crate::verify_presentation`] (`contract.v0.json#PresentationInput`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PresentationInput {
     /// Opaque presentation payload (blocked by D3, D4).
     pub presentation: OpaqueBytes,
@@ -285,6 +312,21 @@ pub struct PresentationInput {
     pub snapshot: SnapshotRef,
     /// Caller-supplied current Unix timestamp.
     pub now_unix_seconds: i64,
+}
+
+impl std::fmt::Debug for PresentationInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresentationInput")
+            .field("presentation", &self.presentation)
+            .field(
+                "challenge",
+                &format_args!("[REDACTED; {} bytes]", self.challenge.len()),
+            )
+            .field("audience", &self.audience)
+            .field("snapshot", &self.snapshot)
+            .field("now_unix_seconds", &self.now_unix_seconds)
+            .finish()
+    }
 }
 
 /// Input to blocked operation [`crate::validate_credential`] (`contract.v0.json#CredentialInput`).

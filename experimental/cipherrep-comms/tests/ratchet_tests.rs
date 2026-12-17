@@ -1,0 +1,411 @@
+//! Comprehensive TDD tests for forward-secret ratchet sessions and static PSK mode (`ratchet.rs`).
+
+mod common;
+
+use cipherrep_comms::CommsError;
+use cipherrep_comms::aead::{DEFAULT_PADDING_BLOCK_SIZE, SecretKey};
+use cipherrep_comms::ratchet::{FsSession, MAX_SKIPPED_KEYS, RatchetKeyPair, StaticPskSession};
+use cipherrep_comms::retention::RetentionPolicy;
+use cipherrep_comms::suite::{CommSuite, SuitePolicy};
+use common::DeterministicTestRng;
+
+fn establish_pair(
+    suite: CommSuite,
+    seed: u8,
+) -> Result<
+    (
+        FsSession,
+        FsSession,
+        DeterministicTestRng,
+        DeterministicTestRng,
+    ),
+    CommsError,
+> {
+    let mut alice_rng = DeterministicTestRng::from_seed([seed; 32]);
+    let mut bob_rng = DeterministicTestRng::from_seed([seed.wrapping_add(1); 32]);
+
+    // Simulate initial authenticated X25519 handshake shared secret.
+    let alice_init_kp = RatchetKeyPair::generate(&mut alice_rng);
+    let bob_init_kp = RatchetKeyPair::generate(&mut bob_rng);
+    let alice_shared = alice_init_kp.diffie_hellman_checked(&bob_init_kp.public_bytes())?;
+    let bob_shared = bob_init_kp.diffie_hellman_checked(&alice_init_kp.public_bytes())?;
+    assert_eq!(alice_shared, bob_shared);
+
+    let bob_ratchet_kp = RatchetKeyPair::generate(&mut bob_rng);
+    let bob_ratchet_pub = bob_ratchet_kp.public_bytes();
+
+    let conv = b"conv-ratchet-01".to_vec();
+    let alice = FsSession::init_initiator(
+        suite,
+        conv.clone(),
+        b"alice".to_vec(),
+        &alice_shared,
+        bob_ratchet_pub,
+        &mut alice_rng,
+    )?;
+    let bob = FsSession::init_responder(suite, conv, b"bob".to_vec(), &bob_shared, bob_ratchet_kp)?;
+    Ok((alice, bob, alice_rng, bob_rng))
+}
+
+#[test]
+fn bidirectional_ratchet_roundtrip_both_fs_suites() -> Result<(), CommsError> {
+    for (idx, suite) in [
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut alice, mut bob, mut a_rng, mut b_rng) =
+            establish_pair(suite, 10 + (idx as u8) * 4)?;
+
+        let m1 = alice.encrypt(
+            b"hello bob from alice",
+            RetentionPolicy::AfterSend { ttl_secs: 60 },
+            Some(DEFAULT_PADDING_BLOCK_SIZE),
+            &mut a_rng,
+        )?;
+        let pt1 = bob.decrypt(&m1)?;
+        assert_eq!(pt1.as_slice(), b"hello bob from alice");
+
+        // Bob replies (triggers Bob's DH ratchet step).
+        let m2 = bob.encrypt(
+            b"hello alice from bob",
+            RetentionPolicy::AfterRead { ttl_secs: 30 },
+            Some(64),
+            &mut b_rng,
+        )?;
+        assert_eq!(m2.header.epoch, 1);
+        let pt2 = alice.decrypt(&m2)?;
+        assert_eq!(pt2.as_slice(), b"hello alice from bob");
+
+        // Alice replies (triggers Alice's DH ratchet step -> epoch 2).
+        let m3 = alice.encrypt(
+            b"second epoch message",
+            RetentionPolicy::NoExpiry,
+            None,
+            &mut a_rng,
+        )?;
+        assert_eq!(m3.header.epoch, 2);
+        let pt3 = bob.decrypt(&m3)?;
+        assert_eq!(pt3.as_slice(), b"second epoch message");
+    }
+    Ok(())
+}
+
+#[test]
+fn out_of_order_delivery_within_bound_and_replay_rejection() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 20)?;
+
+    let m0 = alice.encrypt(b"msg-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m1 = alice.encrypt(b"msg-1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m2 = alice.encrypt(b"msg-2", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m3 = alice.encrypt(b"msg-3", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+
+    // Deliver m3 first (skips 0, 1, 2).
+    assert_eq!(bob.decrypt(&m3)?.as_slice(), b"msg-3");
+    assert_eq!(bob.skipped_key_count(), 3);
+
+    // Deliver m1 out of order (consumes skipped key 1).
+    assert_eq!(bob.decrypt(&m1)?.as_slice(), b"msg-1");
+    assert_eq!(bob.skipped_key_count(), 2);
+
+    // Replaying m1 MUST fail closed!
+    assert_eq!(bob.decrypt(&m1), Err(CommsError::ReplayDetected));
+    // Replaying m3 MUST fail closed!
+    assert_eq!(bob.decrypt(&m3), Err(CommsError::ReplayDetected));
+
+    // Remaining skipped messages m0 and m2 still succeed once each.
+    assert_eq!(bob.decrypt(&m2)?.as_slice(), b"msg-2");
+    assert_eq!(bob.decrypt(&m0)?.as_slice(), b"msg-0");
+    assert_eq!(bob.skipped_key_count(), 0);
+
+    // Replaying m0 and m2 fails closed.
+    assert_eq!(bob.decrypt(&m0), Err(CommsError::ReplayDetected));
+    assert_eq!(bob.decrypt(&m2), Err(CommsError::ReplayDetected));
+    Ok(())
+}
+
+#[test]
+fn cross_epoch_out_of_order_and_old_epoch_replay_rejection() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_pair(CommSuite::Aes256GcmX25519HkdfSha256V0Exp, 30)?;
+
+    let e1_m0 = alice.encrypt(b"e1-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let e1_m1 = alice.encrypt(b"e1-1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+
+    // Bob receives e1_m0 only; e1_m1 is delayed in transit.
+    assert_eq!(bob.decrypt(&e1_m0)?.as_slice(), b"e1-0");
+
+    // Alice performs explicit DH ratchet to epoch 2 and sends e2_m0.
+    let new_pub = alice.ratchet_dh_step(&mut a_rng)?;
+    assert_eq!(alice.send_epoch(), 2);
+    let e2_m0 = alice.encrypt(b"e2-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    assert_eq!(e2_m0.header.dh_public, new_pub);
+
+    // Bob receives epoch 2 first (buffers skipped key for e1_m1).
+    assert_eq!(bob.decrypt(&e2_m0)?.as_slice(), b"e2-0");
+    assert_eq!(bob.recv_epoch(), 2);
+
+    // Delayed e1_m1 arrives and succeeds once!
+    assert_eq!(bob.decrypt(&e1_m1)?.as_slice(), b"e1-1");
+    // Replaying e1_m1 or e1_m0 after epoch 2 MUST be rejected!
+    assert_eq!(bob.decrypt(&e1_m1), Err(CommsError::ReplayDetected));
+    assert_eq!(bob.decrypt(&e1_m0), Err(CommsError::ReplayDetected));
+    Ok(())
+}
+
+#[test]
+fn skipped_key_dos_and_forged_packet_do_not_corrupt_session() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 40)?;
+
+    let m0 = alice.encrypt(b"valid-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    assert_eq!(bob.decrypt(&m0)?.as_slice(), b"valid-0");
+
+    // Forge a message jumping way past MAX_SKIPPED_KEYS -> fail closed immediately.
+    let mut dos_msg = m0.clone();
+    dos_msg.header.counter = (MAX_SKIPPED_KEYS as u64) + 50;
+    assert_eq!(
+        bob.decrypt(&dos_msg),
+        Err(CommsError::TooManySkippedMessages)
+    );
+
+    // Forge a packet claiming a brand new DH key and higher epoch with bogus ciphertext ->
+    // MUST fail authentication and MUST NOT desynchronize Bob's session!
+    let mut forged_dh = m0.clone();
+    forged_dh.header.epoch = 99;
+    forged_dh.header.counter = 0;
+    forged_dh.header.prev_chain_len = 1;
+    let fake_kp = RatchetKeyPair::generate(&mut a_rng);
+    forged_dh.header.dh_public = fake_kp.public_bytes();
+    assert_eq!(
+        bob.decrypt(&forged_dh),
+        Err(CommsError::AuthenticationFailed)
+    );
+
+    // Tamper retention policy in valid message header -> fails AAD authentication!
+    let mut m1 = alice.encrypt(
+        b"valid-1",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        None,
+        &mut a_rng,
+    )?;
+    let mut tampered_ttl = m1.clone();
+    tampered_ttl.header.retention = RetentionPolicy::AfterSend { ttl_secs: 999_999 };
+    assert_eq!(
+        bob.decrypt(&tampered_ttl),
+        Err(CommsError::AuthenticationFailed)
+    );
+
+    // Authentic m1 STILL decrypts cleanly because forged packets did not mutate Bob!
+    assert_eq!(bob.decrypt(&m1)?.as_slice(), b"valid-1");
+    // Ensure m1 cannot be replayed now.
+    m1.header.counter = 1;
+    assert_eq!(bob.decrypt(&m1), Err(CommsError::ReplayDetected));
+    Ok(())
+}
+
+#[test]
+fn low_order_and_all_zero_x25519_keys_are_rejected_fail_closed() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x55; 32]);
+    let kp = RatchetKeyPair::generate(&mut rng);
+    let shared = SecretKey::generate(&mut rng);
+
+    // All-zero public key.
+    let zero_pk = [0u8; 32];
+    assert_eq!(
+        kp.diffie_hellman_checked(&zero_pk),
+        Err(CommsError::WeakOrLowOrderKey)
+    );
+    assert_eq!(
+        FsSession::init_initiator(
+            CommSuite::default_forward_secret(),
+            b"conv".to_vec(),
+            b"alice".to_vec(),
+            &shared,
+            zero_pk,
+            &mut rng,
+        )
+        .err(),
+        Some(CommsError::WeakOrLowOrderKey)
+    );
+
+    // Non-zero RFC 7748 low-order point (order 8).
+    let low_order_pk: [u8; 32] = [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ];
+    assert_eq!(
+        kp.diffie_hellman_checked(&low_order_pk),
+        Err(CommsError::WeakOrLowOrderKey)
+    );
+
+    // All-zero initial shared secret rejected too.
+    let zero_shared = SecretKey::from_bytes([0u8; 32]);
+    assert_eq!(
+        FsSession::init_responder(
+            CommSuite::default_forward_secret(),
+            b"conv".to_vec(),
+            b"bob".to_vec(),
+            &zero_shared,
+            kp,
+        )
+        .err(),
+        Some(CommsError::WeakOrLowOrderKey)
+    );
+    Ok(())
+}
+
+#[test]
+fn non_fs_suite_rejected_by_fs_session_and_gated_in_static_psk() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x66; 32]);
+    let shared = SecretKey::generate(&mut rng);
+    let bob_kp = RatchetKeyPair::generate(&mut rng);
+
+    assert_eq!(
+        FsSession::init_initiator(
+            CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+            b"conv".to_vec(),
+            b"alice".to_vec(),
+            &shared,
+            bob_kp.public_bytes(),
+            &mut rng,
+        )
+        .err(),
+        Some(CommsError::NonForwardSecretNotPermitted)
+    );
+
+    // StaticPskSession refuses default FS-only policy.
+    let default_policy = SuitePolicy::default_forward_secret();
+    assert_eq!(
+        StaticPskSession::new(
+            &default_policy,
+            b"conv".to_vec(),
+            b"alice".to_vec(),
+            SecretKey::from_bytes([0x77; 32]),
+        )
+        .err(),
+        Some(CommsError::NonForwardSecretNotPermitted)
+    );
+
+    // Explicit opt-in works and enforces replay protection.
+    let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut sender = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x88; 32]),
+    )?;
+    let mut receiver = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk".to_vec(),
+        b"bob".to_vec(),
+        SecretKey::from_bytes([0x88; 32]),
+    )?;
+
+    let msg = sender.encrypt(b"static-psk-payload", RetentionPolicy::NoExpiry, Some(64))?;
+    assert_eq!(receiver.decrypt(&msg)?.as_slice(), b"static-psk-payload");
+    assert_eq!(receiver.decrypt(&msg), Err(CommsError::ReplayDetected));
+    Ok(())
+}
+
+#[test]
+fn debug_formatting_redacts_session_and_keypair_secrets() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x99; 32]);
+    let sentinel_shared = SecretKey::from_bytes([0xDEu8; 32]); // decimal 222
+    let bob_kp = RatchetKeyPair::generate(&mut rng);
+    let bob_pub = bob_kp.public_bytes();
+    let alice = FsSession::init_initiator(
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        b"conv-debug-check".to_vec(),
+        b"alice".to_vec(),
+        &sentinel_shared,
+        bob_pub,
+        &mut rng,
+    )?;
+
+    let dbg = format!("{alice:?}");
+    assert!(dbg.contains("REDACTED"));
+    assert!(!dbg.contains("222"));
+    assert!(!dbg.to_ascii_lowercase().contains("dedede"));
+
+    let kp_dbg = format!("{bob_kp:?}");
+    assert!(kp_dbg.contains("REDACTED"));
+    assert!(!kp_dbg.contains("222"));
+
+    let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let psk_sess = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk-dbg".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0xEFu8; 32]), // decimal 239
+    )?;
+    let psk_dbg = format!("{psk_sess:?}");
+    assert!(psk_dbg.contains("REDACTED"));
+    assert!(!psk_dbg.contains("239"));
+    assert!(!psk_dbg.to_ascii_lowercase().contains("efefef"));
+    Ok(())
+}
+
+#[test]
+fn stress_test_over_2000_ratcheted_messages_with_reordering_and_dh_steps() -> Result<(), CommsError>
+{
+    let (mut alice, mut bob, mut a_rng, mut b_rng) =
+        establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 80)?;
+
+    let mut delivered = 0usize;
+    let total_batches = 220usize; // 220 * 10 = 2,200 messages!
+    for batch in 0..total_batches {
+        // Alternate sender every batch so DH ratchets fire continuously.
+        let mut queue = Vec::with_capacity(10);
+        if batch % 2 == 0 {
+            if batch % 6 == 0 && batch > 0 {
+                let _ = alice.ratchet_dh_step(&mut a_rng)?;
+            }
+            for i in 0..10usize {
+                let payload = format!("a-b{batch}-m{i}");
+                let msg = alice.encrypt(
+                    payload.as_bytes(),
+                    RetentionPolicy::AfterSend { ttl_secs: 300 },
+                    if i % 3 == 0 { Some(64) } else { None },
+                    &mut a_rng,
+                )?;
+                queue.push((payload, msg));
+            }
+            // Deliver in reversed/interleaved order to exercise skipped-key handling heavily.
+            for (expected, msg) in queue.into_iter().rev() {
+                let pt = bob.decrypt(&msg)?;
+                assert_eq!(pt.as_slice(), expected.as_bytes());
+                delivered += 1;
+            }
+        } else {
+            for i in 0..10usize {
+                let payload = format!("b-b{batch}-m{i}");
+                let msg = bob.encrypt(
+                    payload.as_bytes(),
+                    RetentionPolicy::AfterRead { ttl_secs: 120 },
+                    if i % 2 == 0 { Some(128) } else { None },
+                    &mut b_rng,
+                )?;
+                queue.push((payload, msg));
+            }
+            for (expected, msg) in queue.into_iter().rev() {
+                let pt = alice.decrypt(&msg)?;
+                assert_eq!(pt.as_slice(), expected.as_bytes());
+                delivered += 1;
+            }
+        }
+    }
+
+    assert_eq!(delivered, 2_200);
+    assert_eq!(alice.skipped_key_count(), 0);
+    assert_eq!(bob.skipped_key_count(), 0);
+    Ok(())
+}

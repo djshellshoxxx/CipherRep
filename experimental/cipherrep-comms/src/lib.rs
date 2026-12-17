@@ -1,0 +1,31 @@
+//! Isolated experimental secure communications & expiring messaging crate (`CR-COM-001`).
+//!
+//! **Qualification status:** `experimental-unqualified`. Do NOT use in production.
+//!
+//! This standalone workspace is intentionally isolated from the root noncryptographic
+//! CipherRep workspace pending independent cryptographic review and owner gate D3.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod aead;
+pub mod error;
+#[cfg(feature = "experimental-otp-research")]
+pub mod otp;
+pub mod ratchet;
+pub mod retention;
+pub mod suite;
+
+pub use aead::{AadContext, PlaintextBuf, SecretKey};
+pub use error::CommsError;
+#[cfg(feature = "experimental-otp-research")]
+pub use otp::{OtpCiphertext, OtpPad};
+pub use ratchet::{
+    FsSession, MAX_SKIPPED_KEYS, RatchetHeader, RatchetKeyPair, RatchetMessage, StaticPskMessage,
+    StaticPskSession,
+};
+pub use retention::{
+    EvidenceId, EvidenceLedger, MessageId, PurgeReport, ReputationEvidenceRecord, RetentionPolicy,
+    VaultCompartment,
+};
+pub use suite::{CommSuite, PROTOCOL_VERSION, SuitePolicy};

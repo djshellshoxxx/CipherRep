@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "0.1.0-draft",
+  "moduleId": "cipherrep-comms",
+  "path": "experimental/cipherrep-comms",
+  "qualification": "experimental-unqualified",
+  "specificationRef": "CR-COM-001",
+  "ownerGates": [
+    "D3"
+  ],
+  "workspaceIsolation": {
+    "standaloneCargoWorkspace": true,
+    "includedInRootWorkspace": false,
+    "rootWorkspaceMustRemainZeroCrypto": true
+  },
+  "securityPosture": {
+    "productionReady": false,
+    "independentCryptographicAudit": false,
+    "customCryptographicPrimitives": false,
+    "forbidsUnsafeCode": true,
+    "zeroizeOnDrop": true,
+    "constantTimeSecretComparisons": true,
+    "failClosedNegotiation": true,
+    "plaintextFallbackPermitted": false,
+    "evidenceSeparationEnforced": true
+  },
+  "suites": [
+    {
+      "id": "cipherrep.comms.xchacha20poly1305-x25519-hkdf-sha256.v0-exp",
+      "wireId": 1,
+      "forwardSecret": true,
+      "default": true
+    },
+    {
+      "id": "cipherrep.comms.aes256gcm-x25519-hkdf-sha256.v0-exp",
+      "wireId": 2,
+      "forwardSecret": true,
+      "default": false
+    },
+    {
+      "id": "cipherrep.comms.static-psk-xchacha20poly1305.v0-exp",
+      "wireId": 3,
+      "forwardSecret": false,
+      "default": false,
+      "requiresExplicitPolicyOptIn": true,
+      "downgradeFromForwardSecretForbidden": true
+    }
+  ],
+  "features": {
+    "default": [],
+    "os-rng": "Optional OS randomness adapter via rand_core::OsRng (disabled by default to preserve deterministic RNG injection).",
+    "experimental-otp-research": "Strictly gated, UNQUALIFIED research-only authenticated one-time pad skeleton (disabled by default)."
+  },
+  "externalCryptographicLibraries": [
+    "chacha20poly1305",
+    "aes-gcm",
+    "x25519-dalek",
+    "hkdf",
+    "sha2",
+    "hmac",
+    "zeroize",
+    "subtle",
+    "rand_core"
+  ],
+  "license": "UNLICENSED",
+  "noticesFile": "experimental/cipherrep-comms/THIRD-PARTY-NOTICES.md",
+  "securityStatusFile": "experimental/cipherrep-comms/SECURITY_STATUS.md"
+}

@@ -8,18 +8,23 @@
 
 import http from "node:http";
 import { realpathSync } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url))));
+const BRANDING_ROOT = realpathSync(resolve(APP_ROOT, "branding"));
+const SRC_ROOT = realpathSync(resolve(APP_ROOT, "src"));
 const REPO_ROOT = realpathSync(resolve(APP_ROOT, "..", ".."));
 const SDK_SRC_ROOT = realpathSync(resolve(REPO_ROOT, "sdk", "wasm-ts", "src"));
 const SDK_INDEX_PATH = realpathSync(resolve(SDK_SRC_ROOT, "index.mjs"));
 const SDK_PUBLIC_ROUTE = "/sdk/wasm-ts/src/index.mjs";
 
+export const META_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';";
+
 export const STRICT_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none';";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none';";
 
 const MIME_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -27,10 +32,23 @@ const MIME_TYPES = Object.freeze({
   ".mjs": "application/javascript; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".svg": "image/svg+xml; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".md": "text/markdown; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
 });
+
+function resolveAllowlistedTarget(rel) {
+  if (rel === "index.html") {
+    return { allowedRoot: APP_ROOT, allowedExts: [".html"] };
+  }
+  if (rel === "styles.css") {
+    return { allowedRoot: APP_ROOT, allowedExts: [".css"] };
+  }
+  if (rel.startsWith("branding/")) {
+    return { allowedRoot: BRANDING_ROOT, allowedExts: [".svg", ".css"] };
+  }
+  if (rel.startsWith("src/")) {
+    return { allowedRoot: SRC_ROOT, allowedExts: [".mjs", ".js"] };
+  }
+  return null;
+}
 
 function setSecurityHeaders(res) {
   res.setHeader("Content-Security-Policy", STRICT_CSP);
@@ -92,38 +110,63 @@ export function createStudioServer() {
       return;
     }
 
-    if (decoded.includes("\0") || decoded.includes("\\") || decoded.includes("..")) {
+    if (decoded.includes("\0") || decoded.includes("\\") || decoded.includes("..") || !decoded.startsWith("/")) {
       sendError(res, 403, "Forbidden: path traversal rejected");
       return;
     }
 
     // Strictly allowlist the single canonical SDK entry file at /sdk/wasm-ts/src/index.mjs
     if (decoded === "/sdk" || decoded.startsWith("/sdk/")) {
-      if (decoded !== SDK_PUBLIC_ROUTE || !SDK_INDEX_PATH.startsWith(SDK_SRC_ROOT + sep)) {
+      if (decoded !== SDK_PUBLIC_ROUTE) {
         sendError(res, 403, "Forbidden");
         return;
       }
       try {
-        await serveFile(res, method, SDK_INDEX_PATH);
+        const canonicalSdk = realpathSync(SDK_INDEX_PATH);
+        if (canonicalSdk !== SDK_INDEX_PATH || !canonicalSdk.startsWith(SDK_SRC_ROOT + sep)) {
+          sendError(res, 403, "Forbidden");
+          return;
+        }
+        await serveFile(res, method, canonicalSdk);
       } catch {
         sendError(res, 404, "Not Found");
       }
       return;
     }
 
-    const rel = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+    const rel = decoded === "/" ? "index.html" : decoded.slice(1);
+    const segments = rel.split("/");
+    if (segments.some((seg) => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))) {
+      sendError(res, 403, "Forbidden");
+      return;
+    }
+
+    const targetSpec = resolveAllowlistedTarget(rel);
+    if (!targetSpec || !targetSpec.allowedExts.includes(extname(rel))) {
+      sendError(res, 403, "Forbidden");
+      return;
+    }
+
     const candidate = resolve(APP_ROOT, rel);
-    if (candidate !== APP_ROOT && !candidate.startsWith(APP_ROOT + sep)) {
+    if (!candidate.startsWith(targetSpec.allowedRoot + sep)) {
+      sendError(res, 403, "Forbidden");
+      return;
+    }
+
+    let canonical;
+    try {
+      canonical = realpathSync(candidate);
+    } catch {
+      sendError(res, 404, "Not Found");
+      return;
+    }
+
+    if (!canonical.startsWith(APP_ROOT + sep) || !canonical.startsWith(targetSpec.allowedRoot + sep)) {
       sendError(res, 403, "Forbidden");
       return;
     }
 
     try {
-      const canonical = await realpath(candidate);
-      if (canonical !== APP_ROOT && !canonical.startsWith(APP_ROOT + sep)) {
-        sendError(res, 403, "Forbidden");
-        return;
-      }
       await serveFile(res, method, canonical);
     } catch {
       sendError(res, 404, "Not Found");

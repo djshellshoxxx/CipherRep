@@ -197,9 +197,9 @@ export function initLifecyclePanel(container, announce) {
 
   function renderDomainPreview() {
     clearNode(domainPreviewBox);
-    const holder = holderSeedInput.value.trim() || "synthetic-holder-01";
-    const domain = domainInput.value.trim() || "marketplace.trade";
-    const audience = audienceInput.value.trim() || "verifier-1";
+    const holder = holderSeedInput.value || "synthetic-holder-01";
+    const domain = domainInput.value || "marketplace.trade";
+    const audience = audienceInput.value || "verifier-1";
 
     const authNullifier = deterministicMockLabel(`auth|${domain}|${holder}`);
     const contextIdA = deterministicMockLabel(`ctx|${domain}|${audience}|${holder}`);

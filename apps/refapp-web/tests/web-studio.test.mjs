@@ -24,7 +24,8 @@ import {
   getAllowedLifecycleEvents,
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../src/scenarios.mjs";
-import { createStudioServer, STRICT_CSP } from "../server.mjs";
+import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
+import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
 
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolve(TESTS_DIR, "..");
@@ -89,9 +90,12 @@ test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility,
   const css = await readFile(join(APP_DIR, "styles.css"), "utf8");
   const themeCss = await readFile(join(APP_DIR, "branding", "cdl-theme.css"), "utf8");
 
-  // Strict CSP header
+  // Strict CSP header & meta tag
   assert.ok(html.includes('http-equiv="Content-Security-Policy"'), "CSP meta tag missing");
-  assert.ok(html.includes(STRICT_CSP), "CSP policy does not match strict directive");
+  assert.ok(html.includes(META_CSP), "CSP meta policy does not match strict directive");
+  assert.ok(META_CSP.includes("object-src 'none'"), "META_CSP must include object-src 'none'");
+  assert.ok(STRICT_CSP.includes("frame-ancestors 'none'"), "STRICT_CSP must include frame-ancestors 'none'");
+  assert.ok(STRICT_CSP.includes("object-src 'none'"), "STRICT_CSP must include object-src 'none'");
 
   // Official CDL links, dimensions, & exit boundary
   assert.ok(html.includes('href="https://djshellshoxxx.github.io/circuitdriftlabs/"'), "CDL homepage link missing");
@@ -125,11 +129,16 @@ test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility,
     join(APP_DIR, "src", "app.mjs"),
     join(APP_DIR, "src", "ui-components.mjs"),
     join(APP_DIR, "src", "sdk-bridge.mjs"),
+    join(APP_DIR, "src", "scenarios.mjs"),
     ...(await readdir(join(APP_DIR, "src", "panels"))).map((f) => join(APP_DIR, "src", "panels", f)),
   ];
   for (const file of srcFiles) {
     const content = await readFile(file, "utf8");
     assert.ok(!/setAttribute\(\s*["']style["']/i.test(content), `Inline style attribute forbidden in ${file}`);
+    assert.ok(
+      !/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|\beval\s*\(/.test(content),
+      `Unsafe DOM/XSS sink forbidden in ${file}`
+    );
   }
 
   // Accessibility, non-JS fallback, shortcuts, reduced-motion, 3 themes, and persistent MOCK banner
@@ -451,6 +460,7 @@ test("Local HTTP server serves app & canonical SDK with strict CSP and rejects t
   try {
     for (const path of [
       "/",
+      "/index.html",
       "/styles.css",
       "/branding/cdl-mark.svg",
       "/branding/cdl-theme.css",
@@ -461,6 +471,8 @@ test("Local HTTP server serves app & canonical SDK with strict CSP and rejects t
       const res = await rawHttpGet(port, path);
       assert.equal(res.statusCode, 200, `Expected 200 OK for ${path}`);
       assert.equal(res.headers["content-security-policy"], STRICT_CSP);
+      assert.match(res.headers["content-security-policy"], /\bframe-ancestors 'none'/);
+      assert.match(res.headers["content-security-policy"], /\bobject-src 'none'/);
       assert.equal(res.headers["x-content-type-options"], "nosniff");
       if (path === "/sdk/wasm-ts/src/index.mjs") {
         const diskSdk = await readFile(join(REPO_ROOT, "sdk", "wasm-ts", "src", "index.mjs"), "utf8");
@@ -480,5 +492,195 @@ test("Local HTTP server serves app & canonical SDK with strict CSP and rejects t
     }
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test("AUD-016: HTTP server blocks internal files, tests, README, dotfiles, and non-asset files with 403/404 and enforces hardened CSP", async () => {
+  const server = createStudioServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    for (const blockedPath of [
+      "/server.mjs",
+      "/tests/web-studio.test.mjs",
+      "/README.md",
+      "/.gitignore",
+      "/.env",
+      "/.git/HEAD",
+      "/src/.hidden.mjs",
+      "/branding/notes.txt",
+      "/src/app.mjs/",
+    ]) {
+      const res = await rawHttpGet(port, blockedPath);
+      assert.ok(
+        res.statusCode === 403 || res.statusCode === 404,
+        `Expected 403 or 404 (never 200) for ${blockedPath}, got ${res.statusCode}`
+      );
+      assert.notEqual(res.statusCode, 200, `${blockedPath} must never return 200 OK`);
+      assert.equal(res.headers["content-security-policy"], STRICT_CSP);
+      assert.match(res.headers["content-security-policy"], /\bframe-ancestors 'none'/);
+      assert.match(res.headers["content-security-policy"], /\bobject-src 'none'/);
+    }
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test("AUD-016: opaque identifiers are never trimmed and trailing whitespace fails with POLICY_MISMATCH", async () => {
+  const store = createChallengeStore(["c-old"]);
+  const baseParams = {
+    localMajor: 1,
+    msgMajor: 1,
+    msgMinor: 0,
+    criticalFields: ["policy-id", "audience"],
+    verPolicyId: "market-trade-v1",
+    verDomainId: "marketplace.trade",
+    verAudienceId: "verifier-1",
+    allowedSuitesText: "suite-a",
+    presPolicyId: "market-trade-v1 ",
+    presDomainId: "marketplace.trade",
+    presAudienceId: "verifier-1",
+    presSuiteId: "suite-a",
+    now: 1500,
+    issuedAt: 1000,
+    expiresAt: 2000,
+    snapshotTime: 1450,
+    maxSnapshotAge: 100,
+    challengeId: "c-fresh-ws",
+    challengeStore: store,
+    recordChallenge: false,
+  };
+
+  const inspectionRes = runVerifierInspection(baseParams);
+  assert.equal(inspectionRes.status, "INVALID");
+  assert.equal(inspectionRes.reason, "POLICY_MISMATCH");
+
+  const p10Res = runP10Inspection({
+    ...baseParams,
+    machine: "authorization",
+    events: ["issued"],
+    ratings: Array(20).fill(90),
+    threshold: 90,
+    minimumCount: 20,
+    seenChallenges: store.list(),
+  });
+  assert.equal(p10Res.envelope.status, "INVALID");
+  assert.equal(p10Res.envelope.reason, "POLICY_MISMATCH");
+
+  // Also verify domain_id, audience_id, and suite_id preserve trailing whitespace
+  const domainMismatch = runVerifierInspection({
+    ...baseParams,
+    presPolicyId: "market-trade-v1",
+    presDomainId: "marketplace.trade ",
+  });
+  assert.equal(domainMismatch.status, "INVALID");
+  assert.equal(domainMismatch.reason, "POLICY_MISMATCH");
+
+  const audienceMismatch = runVerifierInspection({
+    ...baseParams,
+    presPolicyId: "market-trade-v1",
+    presAudienceId: "verifier-1 ",
+  });
+  assert.equal(audienceMismatch.status, "INVALID");
+  assert.equal(audienceMismatch.reason, "AUDIENCE_MISMATCH");
+
+  const suiteMismatch = runVerifierInspection({
+    ...baseParams,
+    presPolicyId: "market-trade-v1",
+    allowedSuitesText: "suite-a ",
+    presSuiteId: "suite-a",
+  });
+  assert.equal(suiteMismatch.status, "UNSUPPORTED");
+  assert.equal(suiteMismatch.reason, "UNSUPPORTED_SUITE");
+
+  // Ensure verifier.mjs and lifecycle.mjs do not call .trim() on opaque identifier inputs
+  const verifierSrc = await readFile(join(APP_DIR, "src", "panels", "verifier.mjs"), "utf8");
+  assert.ok(
+    !/(?:verPolicyInp|verDomainInp|verAudienceInp|verSuitesInp|presPolicyInp|presDomainInp|presAudienceInp|presSuiteInp|cidInp)\.value\.trim\(/.test(
+      verifierSrc
+    ),
+    "verifier.mjs must not call .trim() on opaque protocol identifier inputs"
+  );
+  const lifecycleSrc = await readFile(join(APP_DIR, "src", "panels", "lifecycle.mjs"), "utf8");
+  assert.ok(
+    !/(?:domainInput|audienceInput)\.value\.trim\(/.test(lifecycleSrc),
+    "lifecycle.mjs must not call .trim() on opaque domain/audience inputs"
+  );
+});
+
+test("AUD-016: first freshness evaluation with fresh challenge returns CONTINUE and second triggers REPLAYED_CHALLENGE", () => {
+  const handle = init({
+    supportedMajor: 1,
+    capabilities: ["mock-verifier"],
+    limits: { maxInputBytes: 65536, maxListLength: 256 },
+    knownCriticalFields: ["policy-id", "audience"],
+  });
+
+  try {
+    // 1. Direct check_freshness with ChallengeStore
+    const directStore = createChallengeStore(["c-old"]);
+    const firstFresh = check_freshness(handle, {
+      now: 1500,
+      verifier: { max_snapshot_age: 100, seen_challenges: [] },
+      presentation: { issued_at: 1000, expires_at: 2000, snapshot_time: 1450, challenge_id: "c-fresh-1" },
+      challengeStore: directStore,
+      recordOnContinue: true,
+    });
+    assert.equal(firstFresh.freshness_gate, "CONTINUE");
+    assert.equal(firstFresh.status, null);
+    assert.equal(directStore.has("c-fresh-1"), true);
+
+    const secondFresh = check_freshness(handle, {
+      now: 1500,
+      verifier: { max_snapshot_age: 100, seen_challenges: [] },
+      presentation: { issued_at: 1000, expires_at: 2000, snapshot_time: 1450, challenge_id: "c-fresh-1" },
+      challengeStore: directStore,
+      recordOnContinue: true,
+    });
+    assert.equal(secondFresh.status, "INVALID");
+    assert.equal(secondFresh.reason, "REPLAYED_CHALLENGE");
+
+    // 2. Full Verifier panel inspection flow (must NOT self-replay on first presentation)
+    const panelStore = createChallengeStore(["c-old"]);
+    const params = {
+      localMajor: 1,
+      msgMajor: 1,
+      msgMinor: 0,
+      criticalFields: ["policy-id", "audience"],
+      verPolicyId: "market-trade-v1",
+      verDomainId: "marketplace.trade",
+      verAudienceId: "verifier-1",
+      allowedSuitesText: "suite-a",
+      presPolicyId: "market-trade-v1",
+      presDomainId: "marketplace.trade",
+      presAudienceId: "verifier-1",
+      presSuiteId: "suite-a",
+      now: 1500,
+      issuedAt: 1000,
+      expiresAt: 2000,
+      snapshotTime: 1450,
+      maxSnapshotAge: 100,
+      challengeId: "c-fresh-1",
+      challengeStore: panelStore,
+      recordChallenge: true,
+    };
+
+    const firstInspection = runVerifierInspection(params);
+    assert.notEqual(
+      firstInspection.reason,
+      "REPLAYED_CHALLENGE",
+      "First presentation with fresh challenge must NOT self-replay"
+    );
+    assert.deepEqual(firstInspection.checksPassed, ["version-gate", "policy-binding", "freshness-replay"]);
+    assert.equal(firstInspection.status, "INDETERMINATE");
+    assert.equal(firstInspection.reason, "CAPABILITY_UNAVAILABLE");
+    assert.equal(panelStore.has("c-fresh-1"), true, "Challenge must be recorded after freshness check succeeds");
+
+    const secondInspection = runVerifierInspection(params);
+    assert.equal(secondInspection.status, "INVALID");
+    assert.equal(secondInspection.reason, "REPLAYED_CHALLENGE");
+  } finally {
+    handle_release(handle);
   }
 });

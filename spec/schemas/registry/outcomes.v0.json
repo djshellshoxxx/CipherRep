@@ -109,10 +109,18 @@
         "life-machine-not-string",
         "life-unknown-machine",
         "life-unknown-state",
+        "pipe-encoding-arithmetic-rating-high",
+        "pipe-encoding-expires-equals-issued",
+        "pipe-encoding-lifecycle-null",
+        "pipe-encoding-lifecycle-wrong-event",
         "policy-empty-id",
         "policy-id-not-string",
         "policy-missing-audience",
-        "policy-suite-missing"
+        "policy-suite-missing",
+        "ret-encoding-negative-ttl",
+        "ret-encoding-now-before-sent",
+        "ret-encoding-read-before-sent",
+        "ret-encoding-read-in-future"
       ],
       "notes": "PROVISIONAL mapping only. Overloaded: also used by fixtures for unknown lifecycle event token, unknown machine, out-of-domain ratings/thresholds, missing audience, non-integer version, negative time. Sub-codes undecided."
     },
@@ -131,7 +139,8 @@
       "fixtures_using": [
         "gate-unknown-major-and-critical",
         "gate-unknown-major-higher",
-        "gate-unknown-major-lower-no-downgrade"
+        "gate-unknown-major-lower-no-downgrade",
+        "pipe-version-major-before-policy"
       ],
       "notes": "Status from the UNSUPPORTED definition (verifier-outcomes.md:7). Major/minor integer rule is PROVISIONAL (versioning-and-compatibility.md:39-41); B1 open."
     },
@@ -149,6 +158,7 @@
         "B8"
       ],
       "fixtures_using": [
+        "pipe-policy-suite-before-freshness",
         "policy-suite-case-differs",
         "policy-suite-checked-before-domain",
         "policy-suite-not-allowed",
@@ -170,7 +180,8 @@
       ],
       "fixtures_using": [
         "gate-critical-unknown-empty-known",
-        "gate-unknown-critical-field"
+        "gate-unknown-critical-field",
+        "pipe-version-critical-before-policy"
       ],
       "notes": "Absent from spec/error-codes.md. No critical/extension member exists in any record (B2)."
     },
@@ -226,6 +237,9 @@
         "arithmetic-min-count-not-met",
         "arithmetic-spec-fail-1799-of-20",
         "arithmetic-threshold-100-one-short",
+        "pipe-arithmetic-min-count-not-met",
+        "pipe-arithmetic-threshold-not-met",
+        "pipe-policy-domain-before-freshness",
         "policy-domain-case-differs",
         "policy-domain-checked-before-audience",
         "policy-domain-leading-space",
@@ -234,7 +248,9 @@
         "policy-id-mismatch",
         "policy-id-trailing-space",
         "policy-id-unicode-nfd-vs-nfc",
-        "policy-unknown-user-supplied-id"
+        "policy-unknown-user-supplied-id",
+        "ret-evidence-after-send-policy-rejected",
+        "ret-evidence-no-expiry-purge-rejected"
       ],
       "notes": "Also reused for threshold-not-met in arithmetic fixtures (claim failure, not policy mismatch). Overload; a new code would change 11 fixtures (B9d)."
     },
@@ -250,6 +266,7 @@
       "proposed_status": null,
       "decision_pending": [],
       "fixtures_using": [
+        "pipe-policy-audience-before-freshness",
         "policy-audience-case-differs",
         "policy-audience-mismatch"
       ],
@@ -269,7 +286,8 @@
         "B13"
       ],
       "fixtures_using": [
-        "life-auth-double-consume"
+        "life-auth-double-consume",
+        "pipe-lifecycle-duplicate-auth-before-arithmetic"
       ],
       "notes": "Authorization repeat-consume only. Contribution repeat gives INVALID_TRANSITION (B13)."
     },
@@ -294,7 +312,10 @@
         "life-auth-revoke-then-issue",
         "life-contrib-repeat-state",
         "life-contrib-revive-rejected",
-        "life-contrib-skip-validation"
+        "life-contrib-skip-validation",
+        "pipe-lifecycle-contrib-invalid-before-arithmetic",
+        "ret-conv-after-send-before-boundary-purge-rejected",
+        "ret-conv-no-expiry-purge-rejected"
       ],
       "notes": "PROVISIONAL (verifier-outcomes.md:20). Fixture life-unknown-state gives INVALID_ENCODING for unknown token instead (B14, conflict C4)."
     },
@@ -310,7 +331,8 @@
       "decision_pending": [],
       "fixtures_using": [
         "fresh-expired-checked-before-stale",
-        "fresh-expiry-boundary-expired"
+        "fresh-expiry-boundary-expired",
+        "pipe-freshness-expired-before-lifecycle"
       ],
       "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
     },
@@ -328,7 +350,8 @@
       "fixtures_using": [
         "fresh-max-age-zero-one-old",
         "fresh-snapshot-too-old",
-        "fresh-stale-checked-before-replay"
+        "fresh-stale-checked-before-replay",
+        "pipe-freshness-stale-snapshot-before-lifecycle"
       ],
       "notes": "PROVISIONAL mapping (verifier-outcomes.md:23)."
     },
@@ -347,7 +370,8 @@
       "fixtures_using": [
         "fresh-not-yet-valid",
         "fresh-snapshot-future-precedes-expiry",
-        "fresh-snapshot-in-future"
+        "fresh-snapshot-in-future",
+        "pipe-freshness-not-yet-valid-before-lifecycle"
       ],
       "notes": "PROVISIONAL. Clock skew undecided (verifier-outcomes.md:26); status could be argued as INDETERMINATE or STALE."
     },
@@ -363,7 +387,8 @@
       "decision_pending": [],
       "fixtures_using": [
         "fresh-replay-second-entry",
-        "fresh-replayed-challenge"
+        "fresh-replayed-challenge",
+        "pipe-freshness-replay-before-lifecycle"
       ],
       "notes": "PROVISIONAL mapping (verifier-outcomes.md:22)."
     },

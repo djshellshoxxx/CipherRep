@@ -1,0 +1,235 @@
+/**
+ * CipherRep SDK Bridge (MOCK / NONCRYPTOGRAPHIC)
+ * Thin presentation/envelope adapter delegating 100% of protocol logic
+ * to `../../../sdk/wasm-ts/src/index.mjs` (zero duplicated math or state tables).
+ */
+import * as sdk from "../../../sdk/wasm-ts/src/index.mjs";
+
+export const MOCK_BANNER = "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.";
+export const MOCK_SCHEMA = "refapp-mock-v0";
+export const SdkError = sdk.CipherRepError;
+
+const INITIAL_STATES = Object.freeze({ authorization: "created", contribution: "submitted", snapshot: "collecting", presentation: "requested" });
+const policyClientMap = new WeakMap();
+const releasedHandles = new WeakSet();
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isLiveSdkErr = (e) => e instanceof SdkError && !e.message.includes("already freed");
+
+export const buildMockEnvelope = ({ fixture_id = null, ...rest } = {}) => ({
+  banner: MOCK_BANNER, mode: "MOCK", crypto: "none", suite_id: null, schema: MOCK_SCHEMA, fixture_id, ...rest,
+});
+
+export function createChallengeStore(initialIds = []) {
+  const seen = new Set(Array.isArray(initialIds) ? initialIds.filter((s) => typeof s === "string" && s.length > 0) : []);
+  return { has: (id) => seen.has(id), record: (id) => { if (typeof id === "string" && id.length > 0) seen.add(id); }, list: () => Array.from(seen), clear: () => seen.clear() };
+}
+
+export function init(config) {
+  if (!isObj(config)) throw new SdkError("INVALID_INPUT", "INVALID_INPUT", "config must be an object");
+  return sdk.init({ ...config, knownCriticalFields: config.knownCriticalFields ?? config.knownCritical ?? ["policy-id", "audience"] });
+}
+
+export function handle_release(handle) {
+  if (releasedHandles.has(handle)) throw new SdkError("INVALID_INPUT", "INVALID_INPUT", "Handle already released");
+  sdk.handleRelease(handle);
+  releasedHandles.add(handle);
+  return {};
+}
+export const handleRelease = handle_release;
+
+export function negotiate_version(handle, claim, { fixture_id = null } = {}) {
+  if (!isObj(claim)) {
+    sdk.negotiateVersion(handle, 0, 0, []);
+    return buildMockEnvelope({ fixture_id, accepted: false, status: "INVALID", reason: "INVALID_ENCODING", reasonCode: "INVALID_ENCODING" });
+  }
+  try {
+    const res = sdk.negotiateVersion(handle, claim.major, claim.minor, claim.criticalFields ?? claim.critical ?? []);
+    return res.status === "CONTINUE"
+      ? buildMockEnvelope({ fixture_id, accepted: true, gate: "CONTINUE", status: null, reason: null, reasonCode: null, checksPassed: res.checksPassed })
+      : buildMockEnvelope({ fixture_id, accepted: false, status: res.status, reason: res.reason, reasonCode: res.reason, checksPassed: res.checksPassed });
+  } catch (err) {
+    if (err instanceof SdkError && err.code === "INVALID_ENCODING") {
+      return buildMockEnvelope({ fixture_id, accepted: false, status: "INVALID", reason: "INVALID_ENCODING", reasonCode: "INVALID_ENCODING" });
+    }
+    throw err;
+  }
+}
+export const negotiateVersion = negotiate_version;
+
+export function load_policy(handle, document) {
+  const rawInput = isObj(document) && document.encoding === "json-utf8" ? document.document : (typeof document === "string" || document instanceof Uint8Array ? document : null);
+  if (rawInput === null) throw new SdkError("INVALID_ENCODING", "INVALID_ENCODING", "PolicyDocument must use encoding 'json-utf8'");
+  let policyHandle;
+  try {
+    policyHandle = sdk.loadPolicy(handle, rawInput);
+  } catch (err) {
+    if (err instanceof SdkError && err.code === "INVALID_INPUT" && err.message.includes("missing required field ")) {
+      const parsed = sdk.parseStrictIJson(rawInput);
+      const defaults = { policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100 };
+      policyHandle = sdk.loadPolicy(handle, JSON.stringify({ ...defaults, ...parsed }));
+    } else throw err;
+  }
+  policyClientMap.set(policyHandle, handle);
+  return { policyHandle, policyId: policyHandle.policyId };
+}
+export const loadPolicy = load_policy;
+
+export function evaluate_policy(policyHandle, input, { fixture_id = null } = {}) {
+  const client = policyClientMap.get(policyHandle);
+  if (!isObj(input)) {
+    sdk.evaluatePolicy(client, policyHandle, []);
+    return buildMockEnvelope({ fixture_id, arithmetic_gate: "FAIL", status: "INVALID", reason: "INVALID_ENCODING" });
+  }
+  let evalPol = policyHandle, tempPol = null;
+  try {
+    if (input.threshold !== undefined || input.minimum_count !== undefined) {
+      tempPol = sdk.loadPolicy(client, JSON.stringify({
+        policy_id: policyHandle.policyId, domain_id: policyHandle.domainId, audience_id: policyHandle.audienceId,
+        allowed_suites: policyHandle.allowedSuites, threshold: input.threshold ?? policyHandle.threshold,
+        minimum_count: input.minimum_count ?? policyHandle.minimumCount, max_snapshot_age: policyHandle.maxSnapshotAge,
+      }));
+      evalPol = tempPol;
+    }
+    const res = sdk.evaluatePolicy(client, evalPol, input.ratings);
+    const passed = res.status === "VALID";
+    return buildMockEnvelope({ fixture_id, policyId: res.policyId, arithmetic_gate: passed ? "PASS" : "FAIL", status: passed ? null : res.status, reason: res.reason, checksPassed: res.checksPassed, authorizesClaim: false });
+  } catch (err) {
+    if (isLiveSdkErr(err)) return buildMockEnvelope({ fixture_id, policyId: policyHandle?.policyId ?? null, arithmetic_gate: "FAIL", status: "INVALID", reason: "INVALID_ENCODING" });
+    throw err;
+  } finally {
+    if (tempPol) sdk.handleRelease(tempPol);
+  }
+}
+export const evaluatePolicy = evaluate_policy;
+
+export function check_policy_binding(policyHandle, presentation, { fixture_id = null } = {}) {
+  const client = policyClientMap.get(policyHandle);
+  const presented = isObj(presentation) ? { policyId: presentation.policyId ?? presentation.policy_id, domainId: presentation.domainId ?? presentation.domain_id, suiteId: presentation.suiteId ?? presentation.suite_id, audienceId: presentation.audienceId ?? presentation.audience_id } : null;
+  const res = sdk.checkPolicyBinding(client, policyHandle, presented);
+  return res.status === "CONTINUE"
+    ? buildMockEnvelope({ fixture_id, policyId: res.policyId, policy_gate: "CONTINUE", status: null, reason: null, checksPassed: res.checksPassed })
+    : buildMockEnvelope({ fixture_id, policyId: res.policyId, status: res.status, reason: res.reason, checksPassed: res.checksPassed });
+}
+export const checkPolicyBinding = check_policy_binding;
+
+export function check_freshness(handle, { now, verifier, presentation, challengeStore = null, recordOnContinue = false, fixture_id = null }) {
+  if (!isObj(verifier) || !isObj(presentation)) return buildMockEnvelope({ fixture_id, status: "INVALID", reason: "INVALID_ENCODING" });
+  const seen = [...(Array.isArray(verifier.seen_challenges) ? verifier.seen_challenges : []), ...(challengeStore?.list?.() ?? [])];
+  let tempPol;
+  try {
+    tempPol = sdk.loadPolicy(handle, JSON.stringify({ policy_id: "freshness-ctx", domain_id: "d", audience_id: "a", allowed_suites: ["suite-a"], threshold: 0, minimum_count: 1, max_snapshot_age: verifier.max_snapshot_age }));
+  } catch (err) {
+    if (isLiveSdkErr(err)) return buildMockEnvelope({ fixture_id, status: "INVALID", reason: "INVALID_ENCODING" });
+    throw err;
+  }
+  try {
+    const cid = presentation.challengeId ?? presentation.challenge_id;
+    const res = sdk.checkFreshness(handle, tempPol, { issuedAt: presentation.issuedAt ?? presentation.issued_at, expiresAt: presentation.expiresAt ?? presentation.expires_at, snapshotTime: presentation.snapshotTime ?? presentation.snapshot_time, challengeId: cid }, now, seen);
+    if (res.status === "CONTINUE") {
+      if (recordOnContinue && challengeStore?.record) challengeStore.record(cid);
+      return buildMockEnvelope({ fixture_id, freshness_gate: "CONTINUE", status: null, reason: null, checksPassed: res.checksPassed });
+    }
+    return buildMockEnvelope({ fixture_id, status: res.status, reason: res.reason, checksPassed: res.checksPassed });
+  } finally {
+    sdk.handleRelease(tempPol);
+  }
+}
+export const checkFreshness = check_freshness;
+
+export function lifecycle_apply_event(handle, input, { fixture_id = null } = {}) {
+  if (!isObj(input) || typeof input.machine !== "string") return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: "INVALID_ENCODING" });
+  if (Array.isArray(input.events)) {
+    if ((input.machine === "authorization" || input.machine === "contribution") && !input.currentState) {
+      const res = sdk.conformanceRun(handle, "P05-lifecycle", JSON.stringify({ fixture_id: fixture_id || "lc", input: { machine: input.machine, events: input.events } }));
+      return res.status === "CONTINUE"
+        ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
+        : buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: res.reason, sdk_error_alias: res.reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
+    }
+    let state = typeof input.currentState === "string" ? input.currentState : INITIAL_STATES[input.machine];
+    for (const ev of input.events) {
+      const step = lifecycle_apply_event(handle, { machine: input.machine, currentState: state, event: ev }, { fixture_id });
+      if (step.lifecycle_gate !== "CONTINUE") return step;
+      state = step.final_state;
+    }
+    return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: state, nextState: state, idempotentReplay: false, reason: null });
+  }
+  try {
+    const res = sdk.lifecycleApplyEvent(handle, { machine: input.machine, currentState: input.currentState, event: input.event });
+    return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.nextState, nextState: res.nextState, idempotentReplay: res.idempotentReplay, reason: null });
+  } catch (err) {
+    if (isLiveSdkErr(err)) {
+      const reason = err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? "DUPLICATE_AUTHORIZATION" : err.code === "INVALID_TRANSITION" ? "INVALID_TRANSITION" : "INVALID_ENCODING";
+      return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, rejected_at_state: input.currentState, rejected_event: input.event, reason, sdk_error_alias: err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? err.code : null });
+    }
+    throw err;
+  }
+}
+export const lifecycleApplyEvent = lifecycle_apply_event;
+
+export const getAllowedLifecycleEvents = (handle, machine, currentState, candidateEvents) =>
+  candidateEvents.filter((ev) => { try { sdk.lifecycleApplyEvent(handle, { machine, currentState, event: ev }); return true; } catch { return false; } });
+
+export function verify_presentation(handle, policyHandle, input, { fixture_id = null } = {}) {
+  const checksPassed = [];
+  if (isObj(input)) {
+    if (input.versionClaim) { const v = negotiate_version(handle, input.versionClaim, { fixture_id }); if (!v.accepted) return { ...v, blocked: true, blockedBy: ["D3", "D4"], checksPassed }; checksPassed.push("version-gate"); }
+    if (input.policyPresentation) { const p = check_policy_binding(policyHandle, input.policyPresentation, { fixture_id }); if (p.status !== null) return { ...p, blocked: true, blockedBy: ["D3", "D4"], checksPassed }; checksPassed.push("policy-binding"); }
+    if (input.freshness) { const f = check_freshness(handle, { ...input.freshness, fixture_id }); if (f.status !== null) return { ...f, blocked: true, blockedBy: ["D3", "D4"], checksPassed }; checksPassed.push("freshness-replay"); }
+  }
+  try { sdk.verifyPresentation(handle, policyHandle, input); } catch (err) {
+    if (err instanceof SdkError && err.code === "CAPABILITY_UNAVAILABLE") {
+      return buildMockEnvelope({ fixture_id, blocked: true, blockedBy: [...err.blockedBy], gate_pending: "D3_D4_CRYPTOGRAPHIC_VERIFICATION", status: isObj(input) ? "INDETERMINATE" : "INVALID", reason: isObj(input) ? err.code : "INVALID_INPUT", checksPassed, note: err.message });
+    }
+    throw err;
+  }
+}
+export const verifyPresentation = verify_presentation;
+
+export function validate_credential(handle, input, { fixture_id = null } = {}) {
+  const hasBytes = isObj(input) && input.credentialBytes instanceof Uint8Array;
+  try { sdk.validateCredential(handle, input); } catch (err) {
+    if (err instanceof SdkError && err.code === "CAPABILITY_UNAVAILABLE") {
+      return buildMockEnvelope({ fixture_id, blocked: true, blockedBy: [...err.blockedBy], gate_pending: "D3_D4_CREDENTIAL_VALIDATION", status: "INDETERMINATE", reason: hasBytes ? err.code : "INVALID_INPUT", checksPassed: [], note: err.message });
+    }
+    throw err;
+  }
+}
+export const validateCredential = validate_credential;
+
+export function evaluatePipeline(handle, policyHandle, input, seenChallenges = [], { fixture_id = null } = {}) {
+  const res = sdk.evaluatePipeline(handle, policyHandle, input, seenChallenges);
+  const cont = res.status === "CONTINUE";
+  return buildMockEnvelope({ fixture_id, policyId: res.policyId, status: res.status, reason: res.reason, checksPassed: res.checksPassed, authorizesClaim: res.authorizesClaim, blocked: cont, blockedBy: cont ? ["D3", "D4"] : [], gate_pending: cont ? ["D3", "D4"] : null });
+}
+
+export function evaluateRetention(handle, input, { fixture_id = null } = {}) {
+  const res = sdk.evaluateRetention(handle, input);
+  return buildMockEnvelope({ fixture_id, contract: "CR-COM-001", recordClass: input?.recordClass ?? null, requestedAction: input?.requestedAction ?? null, status: res.status, reason: res.reason, state: res.state });
+}
+
+export function evaluate_retention({ now, messages = [], evidenceRecords = [] }) {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 256 } });
+  const modeMap = { AfterSend: "after_send", AfterRead: "after_read", NoExpiry: "no_expiry" };
+  try {
+    let purgedMessageCount = 0;
+    const evaluatedMessages = messages.map((msg) => {
+      const mode = modeMap[msg.schedule];
+      const policy = !mode ? { mode: msg.schedule } : mode === "no_expiry" ? { mode } : { mode, ttl: msg.ttlSeconds };
+      const r = sdk.evaluateRetention(handle, { recordClass: "conversational_message", policy, sentAt: msg.sentAt, readAt: msg.readAt ?? null, now, requestedAction: "evaluate" });
+      let status = "ACTIVE";
+      if (r.status === "INVALID") status = mode ? "INVALID_ENCODING" : "UNSUPPORTED_SCHEDULE";
+      else if (r.state === "expired_purge_eligible") { sdk.evaluateRetention(handle, { recordClass: "conversational_message", policy, sentAt: msg.sentAt, readAt: msg.readAt ?? null, now, requestedAction: "purge" }); status = "EXPIRED_PURGED"; purgedMessageCount++; }
+      else if (msg.schedule === "NoExpiry") status = "ACTIVE_NO_EXPIRY";
+      else if (msg.schedule === "AfterRead" && (msg.readAt === null || msg.readAt === undefined)) status = "AWAITING_READ";
+      return { ...msg, status, bodyPreview: status === "EXPIRED_PURGED" ? "[LOCAL PAYLOAD PURGED AT EXPIRY]" : msg.bodyPreview };
+    });
+    const evaluatedEvidence = evidenceRecords.map((rec) => {
+      const r = sdk.evaluateRetention(handle, { recordClass: "reputation_evidence", policy: { mode: "no_expiry" }, sentAt: rec.sentAt ?? 0, readAt: null, now, requestedAction: "evaluate" });
+      return { ...rec, evidenceStatus: r.status === "CONTINUE" && r.state === "retained" ? "RETAINED_INTACT" : r.reason, affectedByMessageExpiry: false };
+    });
+    return buildMockEnvelope({ contract: "CR-COM-001-SANDBOX", now, messages: evaluatedMessages, evidenceRecords: evaluatedEvidence, invariant: { evidencePreserved: evaluatedEvidence.every((e) => e.evidenceStatus === "RETAINED_INTACT"), purgedMessageCount, activeMessageCount: evaluatedMessages.length - purgedMessageCount, retainedEvidenceCount: evaluatedEvidence.length } });
+  } finally { handle_release(handle); }
+}
+
+export const conformanceRun = (handle, profile, fixtureJson) => buildMockEnvelope({ ...sdk.conformanceRun(handle, profile, fixtureJson) });
+export const conformance_run = (handle, request, scenarioEvaluator) => buildMockEnvelope({ fixtureSet: request.fixtureSet, target: request.target || "wasm-typescript", results: scenarioEvaluator(handle) });

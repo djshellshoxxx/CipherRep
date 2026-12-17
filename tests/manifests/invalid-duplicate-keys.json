@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 1,
+  "id": "dup-key-module",
+  "id": "dup-key-module-override",
+  "version": "0.1.0",
+  "layer": "domain",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

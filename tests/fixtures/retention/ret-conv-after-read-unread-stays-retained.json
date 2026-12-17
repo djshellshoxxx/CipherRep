@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "ret-conv-after-read-unread-stays-retained",
+  "profile": "CR-COM-retention",
+  "kind": "retention-mock",
+  "input": {
+    "record_class": "conversational_message",
+    "policy": {
+      "mode": "after_read",
+      "ttl": 30
+    },
+    "sent_at": 1000,
+    "read_at": null,
+    "now": 50000,
+    "requested_action": "evaluate"
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "retained"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:25",
+  "notes": "Unread conversational message (read_at is null) stays retained under after_read policy. PROVISIONAL CR-COM-001 retention contract; noncryptographic local state mock; CONTINUE is not a verifier outcome."
+}

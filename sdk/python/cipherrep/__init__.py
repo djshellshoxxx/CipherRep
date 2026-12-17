@@ -1,0 +1,754 @@
+"""CipherRep Python SDK binding over the portable C ABI (PROVISIONAL / NONCRYPTOGRAPHIC).
+
+Contract source: sdk/contracts/contract.v0.json
+Target mapping:  sdk/contracts/targets/python.md
+
+Thin stdlib-only ctypes wrapper over libcipherrep_ffi. Does not reimplement
+protocol logic or cryptography in Python. verify_presentation and
+validate_credential always fail closed with CapabilityUnavailableError (D3, D4).
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+from ._ffi import (
+    CR_ERR_BUFFER_TOO_SMALL,
+    CR_OK,
+    CrConformanceResult,
+    CrCredentialInput,
+    CrFreshnessPresentation,
+    CrInitConfig,
+    CrLifecycleEvent,
+    CrLifecycleResult,
+    CrPresentationInput,
+    CrPresentedBinding,
+    CrVerificationResult,
+    consume_utf8_buffer,
+    free_buffer,
+    load_library,
+    make_c_str_array,
+    make_u8_buffer,
+)
+
+MAX_SAFE_INT = (1 << 53) - 1
+MIN_SAFE_INT = -MAX_SAFE_INT
+
+
+class VerifierStatus(str, Enum):
+    """Primary verifier outcome statuses plus gate-only CONTINUE."""
+
+    VALID = "VALID"
+    INVALID = "INVALID"
+    UNSUPPORTED = "UNSUPPORTED"
+    STALE = "STALE"
+    INDETERMINATE = "INDETERMINATE"
+    CONTINUE = "CONTINUE"
+
+
+class ErrorCategory(str, Enum):
+    """CR-ENG-002 error categories (PROVISIONAL)."""
+
+    INVALID_INPUT = "INVALID_INPUT"
+    UNSUPPORTED = "UNSUPPORTED"
+    STALE = "STALE"
+    INDETERMINATE = "INDETERMINATE"
+    CONFLICT = "CONFLICT"
+    CAPABILITY_UNAVAILABLE = "CAPABILITY_UNAVAILABLE"
+
+
+class ErrorCode(str, Enum):
+    """Closed 22-code contract error vocabulary (sdk/contracts/contract.v0.json)."""
+
+    INVALID_ENCODING = "INVALID_ENCODING"
+    INVALID_SIGNATURE = "INVALID_SIGNATURE"
+    INVALID_PROOF = "INVALID_PROOF"
+    INVALID_ELIGIBILITY = "INVALID_ELIGIBILITY"
+    DUPLICATE_AUTHORIZATION = "DUPLICATE_AUTHORIZATION"
+    AGGREGATE_MISMATCH = "AGGREGATE_MISMATCH"
+    INCOMPLETE_SNAPSHOT = "INCOMPLETE_SNAPSHOT"
+    POLICY_MISMATCH = "POLICY_MISMATCH"
+    AUDIENCE_MISMATCH = "AUDIENCE_MISMATCH"
+    EXPIRED_PRESENTATION = "EXPIRED_PRESENTATION"
+    REVOKED_CREDENTIAL = "REVOKED_CREDENTIAL"
+    UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION"
+    UNSUPPORTED_SUITE = "UNSUPPORTED_SUITE"
+    UNSUPPORTED_CRITICAL_FIELD = "UNSUPPORTED_CRITICAL_FIELD"
+    STALE_SNAPSHOT = "STALE_SNAPSHOT"
+    TRUST_DATA_UNAVAILABLE = "TRUST_DATA_UNAVAILABLE"
+    INVALID_TRANSITION = "INVALID_TRANSITION"
+    NOT_YET_VALID = "NOT_YET_VALID"
+    REPLAYED_CHALLENGE = "REPLAYED_CHALLENGE"
+    INVALID_INPUT = "INVALID_INPUT"
+    CAPABILITY_UNAVAILABLE = "CAPABILITY_UNAVAILABLE"
+    AUTHORIZATION_ALREADY_CONSUMED = "AUTHORIZATION_ALREADY_CONSUMED"
+
+
+class LifecycleMachine(str, Enum):
+    """Lifecycle state machines defined by contract.v0.json."""
+
+    AUTHORIZATION = "authorization"
+    CONTRIBUTION = "contribution"
+    SNAPSHOT = "snapshot"
+    PRESENTATION = "presentation"
+
+
+class CipherRepError(Exception):
+    """Base SDK exception exposing closed contract code and CR-ENG-002 category."""
+
+    def __init__(
+        self,
+        code: ErrorCode,
+        category: ErrorCategory,
+        message: str = "",
+        blocked_by: tuple[str, ...] = (),
+    ) -> None:
+        self.code = code
+        self.category = category
+        self.blocked_by = blocked_by
+        detail = message or f"{code.value} [{category.value}]"
+        super().__init__(detail)
+
+
+class InvalidInputError(CipherRepError):
+    """CR-ENG-002 INVALID_INPUT category error."""
+
+
+class UnsupportedError(CipherRepError):
+    """CR-ENG-002 UNSUPPORTED category error."""
+
+
+class StaleError(CipherRepError):
+    """CR-ENG-002 STALE category error."""
+
+
+class IndeterminateError(CipherRepError):
+    """CR-ENG-002 INDETERMINATE category error."""
+
+
+class ConflictError(CipherRepError):
+    """CR-ENG-002 CONFLICT category error."""
+
+
+class CapabilityUnavailableError(CipherRepError):
+    """CR-ENG-002 CAPABILITY_UNAVAILABLE category error."""
+
+
+_CATEGORY_EXCEPTION: dict[ErrorCategory, type[CipherRepError]] = {
+    ErrorCategory.INVALID_INPUT: InvalidInputError,
+    ErrorCategory.UNSUPPORTED: UnsupportedError,
+    ErrorCategory.STALE: StaleError,
+    ErrorCategory.INDETERMINATE: IndeterminateError,
+    ErrorCategory.CONFLICT: ConflictError,
+    ErrorCategory.CAPABILITY_UNAVAILABLE: CapabilityUnavailableError,
+}
+
+_STATUS_BY_NUM: dict[int, VerifierStatus] = {
+    1: VerifierStatus.VALID,
+    2: VerifierStatus.INVALID,
+    3: VerifierStatus.UNSUPPORTED,
+    4: VerifierStatus.STALE,
+    5: VerifierStatus.INDETERMINATE,
+    6: VerifierStatus.CONTINUE,
+}
+
+
+def _check_safe_int(
+    value: int,
+    field_name: str,
+    *,
+    code: ErrorCode = ErrorCode.INVALID_INPUT,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (MIN_SAFE_INT <= value <= MAX_SAFE_INT):
+        raise InvalidInputError(
+            code,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be an integer within the I-JSON safe range",
+        )
+    return value
+
+
+def _coerce_i64_or_unsafe(value: int, field_name: str) -> int:
+    """Pass exact safe ints to C; map unsafe ints to MAX_SAFE_INT+1 so core returns INVALID_ENCODING."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be an integer",
+        )
+    if MIN_SAFE_INT <= value <= MAX_SAFE_INT:
+        return value
+    return MAX_SAFE_INT + 1
+
+
+def _encode_c_str(value: str, field_name: str) -> bytes:
+    """Encode a Python str for NUL-terminated C ABI, rejecting embedded NUL and lone surrogates."""
+    if not isinstance(value, str):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be a string",
+        )
+    if "\x00" in value:
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must not contain embedded NUL bytes",
+        )
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} contains invalid UTF-8 / lone surrogates",
+        ) from None
+
+
+def _encode_utf8_payload(payload: str | bytes, field_name: str) -> bytes:
+    """Encode a UTF-8 JSON/byte payload, mapping lone surrogates to INVALID_ENCODING."""
+    if isinstance(payload, str):
+        try:
+            return payload.encode("utf-8")
+        except UnicodeEncodeError:
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                f"{field_name} contains invalid UTF-8 / lone surrogates",
+            ) from None
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        return bytes(payload)
+    raise InvalidInputError(
+        ErrorCode.INVALID_INPUT,
+        ErrorCategory.INVALID_INPUT,
+        f"{field_name} must be str or bytes",
+    )
+
+
+def _make_checked_c_str_array(
+    items: Sequence[str],
+    field_name: str,
+) -> tuple[ctypes.Array | None, int, list[bytes]]:
+    encoded = [_encode_c_str(s, field_name) for s in items]
+    return make_c_str_array(encoded)
+
+
+def _decode_error_code(lib: ctypes.CDLL, code_num: int) -> ErrorCode:
+    raw = lib.cr_error_code_str(code_num)
+    label = raw.decode("ascii") if raw else "INVALID_INPUT"
+    try:
+        return ErrorCode(label)
+    except ValueError:
+        return ErrorCode.INVALID_INPUT
+
+
+def _decode_category(lib: ctypes.CDLL, code_num: int) -> ErrorCategory:
+    raw = lib.cr_error_category(code_num)
+    label = raw.decode("ascii") if raw else "INVALID_INPUT"
+    try:
+        return ErrorCategory(label)
+    except ValueError:
+        return ErrorCategory.INVALID_INPUT
+
+
+def _raise_for_rc(lib: ctypes.CDLL, rc: int, *, blocked_by: tuple[str, ...] = ()) -> None:
+    if rc == CR_OK:
+        return
+    code = _decode_error_code(lib, rc)
+    cat = _decode_category(lib, rc)
+    exc_cls = _CATEGORY_EXCEPTION.get(cat, CipherRepError)
+    raise exc_cls(code, cat, blocked_by=blocked_by)
+
+
+@dataclass(frozen=True)
+class ResourceLimits:
+    """Explicit deployment-defined resource limits."""
+
+    max_input_bytes: int
+    max_list_length: int
+
+
+@dataclass(frozen=True)
+class ClientConfig:
+    """Explicit verifier initialization config; no implicit global or env reads."""
+
+    supported_major: int
+    capabilities: list[str]
+    limits: ResourceLimits
+    known_critical_fields: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class VerificationResult:
+    """Verifier outcome returned as a value (never coerced to bool)."""
+
+    status: VerifierStatus
+    reason: ErrorCode | None
+    mock: bool = True
+
+    @property
+    def authorizes_claim(self) -> bool:
+        """True only for non-mock cryptographic VALID (always False in v0)."""
+        return self.status is VerifierStatus.VALID and not self.mock
+
+
+@dataclass(frozen=True)
+class PresentedBinding:
+    """Presentation policy-binding fields."""
+
+    policy_id: str
+    domain_id: str
+    suite_id: str
+    audience_id: str
+
+
+@dataclass(frozen=True)
+class FreshnessPresentation:
+    """Presentation timing and challenge fields."""
+
+    issued_at: int
+    expires_at: int
+    snapshot_time: int
+    challenge_id: str
+
+
+@dataclass(frozen=True)
+class LifecycleEvent:
+    """Single explicit lifecycle transition event."""
+
+    machine: LifecycleMachine | str
+    current_state: str
+    event: str
+
+
+@dataclass(frozen=True)
+class LifecycleResult:
+    """Result of applying one explicit lifecycle event."""
+
+    next_state: str
+    idempotent_replay: bool
+
+
+@dataclass(frozen=True)
+class SnapshotRef:
+    """Snapshot metadata reference."""
+
+    snapshot_id: str
+    epoch: int
+    policy_version: str
+
+
+@dataclass(frozen=True)
+class PresentationInput:
+    """Input to blocked verify_presentation (opaque bytes unparsed until D3/D4)."""
+
+    presentation: bytes
+    challenge: bytes
+    audience: str
+    snapshot: SnapshotRef
+    now_unix_seconds: int
+
+
+@dataclass(frozen=True)
+class CredentialInput:
+    """Input to blocked validate_credential (opaque bytes unparsed until D3/D4)."""
+
+    credential_bytes: bytes
+
+
+@dataclass(frozen=True)
+class ConformanceResult:
+    """Per-fixture conformance result matching the Rust reference runner."""
+
+    fixture_id: str
+    status: VerifierStatus
+    reason: ErrorCode | None
+    final_state: str | None
+
+
+class ClientHandle:
+    """Opaque verifier client handle with explicit close() and context-manager support."""
+
+    def __init__(self, lib: ctypes.CDLL, ptr: ctypes.c_void_p) -> None:
+        self._lib = lib
+        self._ptr: ctypes.c_void_p | None = ptr
+
+    def _require_ptr(self) -> ctypes.c_void_p:
+        if self._ptr is None:
+            raise InvalidInputError(
+                ErrorCode.INVALID_INPUT,
+                ErrorCategory.INVALID_INPUT,
+                "ClientHandle has already been closed",
+            )
+        return self._ptr
+
+    def close(self) -> None:
+        """Release the underlying C client handle."""
+        if self._ptr is not None:
+            ptr = self._ptr
+            self._ptr = None
+            self._lib.cr_handle_free(ptr)
+
+    def __enter__(self) -> ClientHandle:
+        self._require_ptr()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+class PolicyHandle:
+    """Opaque immutable policy handle with explicit close() and context-manager support."""
+
+    def __init__(self, lib: ctypes.CDLL, ptr: ctypes.c_void_p, policy_id: str) -> None:
+        self._lib = lib
+        self._ptr: ctypes.c_void_p | None = ptr
+        self._policy_id = policy_id
+
+    @property
+    def policy_id(self) -> str:
+        """Bound policy identifier."""
+        return self._policy_id
+
+    def _require_ptr(self) -> ctypes.c_void_p:
+        if self._ptr is None:
+            raise InvalidInputError(
+                ErrorCode.INVALID_INPUT,
+                ErrorCategory.INVALID_INPUT,
+                "PolicyHandle has already been closed",
+            )
+        return self._ptr
+
+    def close(self) -> None:
+        """Release the underlying C policy handle."""
+        if self._ptr is not None:
+            ptr = self._ptr
+            self._ptr = None
+            self._lib.cr_policy_free(ptr)
+
+    def __enter__(self) -> PolicyHandle:
+        self._require_ptr()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+def _parse_verification_result(lib: ctypes.CDLL, raw: CrVerificationResult) -> VerificationResult:
+    status = _STATUS_BY_NUM.get(raw.status, VerifierStatus.INVALID)
+    reason = _decode_error_code(lib, raw.reason) if raw.reason != 0 else None
+    return VerificationResult(status=status, reason=reason, mock=bool(raw.mock))
+
+
+def init(config: ClientConfig, *, library_path: str | Path | None = None) -> ClientHandle:
+    """Create a ClientHandle from explicit configuration."""
+    major = _check_safe_int(config.supported_major, "supported_major")
+    max_bytes = _check_safe_int(config.limits.max_input_bytes, "max_input_bytes")
+    max_list = _check_safe_int(config.limits.max_list_length, "max_list_length")
+
+    known_arr, known_len, _krefs = _make_checked_c_str_array(
+        config.known_critical_fields, "known_critical_fields"
+    )
+    caps_arr, caps_len, _crefs = _make_checked_c_str_array(config.capabilities, "capabilities")
+
+    lib = load_library(library_path)
+    c_cfg = CrInitConfig(
+        struct_size=ctypes.sizeof(CrInitConfig),
+        supported_major=major,
+        max_input_bytes=max_bytes,
+        max_list_length=max_list,
+        known_critical_fields=known_arr,
+        known_critical_count=known_len,
+        capabilities=caps_arr,
+        capabilities_count=caps_len,
+    )
+    out_ptr = ctypes.c_void_p()
+    rc = lib.cr_init(ctypes.byref(c_cfg), ctypes.byref(out_ptr))
+    _raise_for_rc(lib, rc, blocked_by=("D3", "D4") if rc == 21 else ())
+    return ClientHandle(lib, out_ptr)
+
+
+def handle_release(handle: ClientHandle | PolicyHandle) -> None:
+    """Release an opaque ClientHandle or PolicyHandle."""
+    handle.close()
+
+
+def load_policy(handle: ClientHandle, policy_json: str | bytes) -> PolicyHandle:
+    """Parse and bind a UTF-8 I-JSON policy document into an immutable PolicyHandle."""
+    ptr = handle._require_ptr()
+    lib = handle._lib
+    raw = _encode_utf8_payload(policy_json, "policy_json")
+    raw_buf, raw_len = make_u8_buffer(raw)
+    out_policy = ctypes.c_void_p()
+    rc = lib.cr_policy_load(ptr, raw_buf, raw_len, ctypes.byref(out_policy))
+    _raise_for_rc(lib, rc)
+
+    try:
+        needed = ctypes.c_size_t(0)
+        id_rc = lib.cr_policy_id(out_policy, None, 0, ctypes.byref(needed))
+        if id_rc != CR_ERR_BUFFER_TOO_SMALL:
+            _raise_for_rc(lib, id_rc)
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                "unexpected OK on policy ID size probe",
+            )
+        if needed.value == 0:
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                "invalid policy ID buffer size",
+            )
+        buf = ctypes.create_string_buffer(needed.value)
+        actual = ctypes.c_size_t(0)
+        id_rc2 = lib.cr_policy_id(out_policy, buf, needed.value, ctypes.byref(actual))
+        if id_rc2 != CR_OK:
+            _raise_for_rc(lib, id_rc2)
+        policy_id = buf.raw[: actual.value].decode("utf-8")
+        owned_policy = out_policy
+        out_policy = ctypes.c_void_p()
+        return PolicyHandle(lib, owned_policy, policy_id)
+    except Exception:
+        if out_policy.value:
+            lib.cr_policy_free(out_policy)
+        raise
+
+
+def negotiate_version(
+    handle: ClientHandle,
+    major: int,
+    minor: int,
+    critical_fields: Sequence[str] = (),
+) -> VerificationResult:
+    """Check an incoming protocol version and critical field list."""
+    ptr = handle._require_ptr()
+    lib = handle._lib
+    c_major = _check_safe_int(major, "major", code=ErrorCode.INVALID_ENCODING)
+    c_minor = _check_safe_int(minor, "minor", code=ErrorCode.INVALID_ENCODING)
+    crit_arr, crit_len, _refs = _make_checked_c_str_array(critical_fields, "critical_fields")
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_negotiate_version(ptr, c_major, c_minor, crit_arr, crit_len, ctypes.byref(out))
+    _raise_for_rc(lib, rc)
+    return _parse_verification_result(lib, out)
+
+
+def evaluate_policy(
+    handle: ClientHandle,
+    policy: PolicyHandle,
+    ratings: Sequence[int],
+) -> VerificationResult:
+    """Evaluate noncryptographic MOCK R0 arithmetic over ratings (never authorizes a real claim)."""
+    c_ptr = handle._require_ptr()
+    p_ptr = policy._require_ptr()
+    lib = handle._lib
+    checked = [_coerce_i64_or_unsafe(r, "rating") for r in ratings]
+    arr = (ctypes.c_int64 * len(checked))(*checked) if checked else None
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_evaluate_policy(c_ptr, p_ptr, arr, len(checked), ctypes.byref(out))
+    _raise_for_rc(lib, rc)
+    return _parse_verification_result(lib, out)
+
+
+def check_policy_binding(
+    handle: ClientHandle,
+    policy: PolicyHandle,
+    presented: PresentedBinding,
+) -> VerificationResult:
+    """Check presentation policy binding against a loaded PolicyHandle."""
+    c_ptr = handle._require_ptr()
+    p_ptr = policy._require_ptr()
+    lib = handle._lib
+    c_pres = CrPresentedBinding(
+        struct_size=ctypes.sizeof(CrPresentedBinding),
+        policy_id=_encode_c_str(presented.policy_id, "policy_id"),
+        domain_id=_encode_c_str(presented.domain_id, "domain_id"),
+        suite_id=_encode_c_str(presented.suite_id, "suite_id"),
+        audience_id=_encode_c_str(presented.audience_id, "audience_id"),
+    )
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_check_policy_binding(c_ptr, p_ptr, ctypes.byref(c_pres), ctypes.byref(out))
+    _raise_for_rc(lib, rc)
+    return _parse_verification_result(lib, out)
+
+
+def check_freshness(
+    handle: ClientHandle,
+    policy: PolicyHandle,
+    presentation: FreshnessPresentation,
+    now: int,
+    seen_challenges: Sequence[str] = (),
+) -> VerificationResult:
+    """Check presentation freshness and replay against caller-supplied now and seen_challenges."""
+    c_ptr = handle._require_ptr()
+    p_ptr = policy._require_ptr()
+    lib = handle._lib
+    c_now = _coerce_i64_or_unsafe(now, "now")
+    c_iat = _coerce_i64_or_unsafe(presentation.issued_at, "issued_at")
+    c_exp = _coerce_i64_or_unsafe(presentation.expires_at, "expires_at")
+    c_snap = _coerce_i64_or_unsafe(presentation.snapshot_time, "snapshot_time")
+    c_challenge = _encode_c_str(presentation.challenge_id, "challenge_id")
+    seen_arr, seen_len, _refs = _make_checked_c_str_array(seen_challenges, "seen_challenges")
+    c_pres = CrFreshnessPresentation(
+        struct_size=ctypes.sizeof(CrFreshnessPresentation),
+        issued_at=c_iat,
+        expires_at=c_exp,
+        snapshot_time=c_snap,
+        challenge_id=c_challenge,
+    )
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_check_freshness(
+        c_ptr, p_ptr, ctypes.byref(c_pres), c_now, seen_arr, seen_len, ctypes.byref(out)
+    )
+    _raise_for_rc(lib, rc)
+    return _parse_verification_result(lib, out)
+
+
+def lifecycle_apply_event(handle: ClientHandle, event: LifecycleEvent) -> LifecycleResult:
+    """Apply one explicit lifecycle event to a state machine instance."""
+    c_ptr = handle._require_ptr()
+    lib = handle._lib
+    machine = event.machine.value if isinstance(event.machine, LifecycleMachine) else str(event.machine)
+    c_ev = CrLifecycleEvent(
+        struct_size=ctypes.sizeof(CrLifecycleEvent),
+        machine=_encode_c_str(machine, "machine"),
+        current_state=_encode_c_str(event.current_state, "current_state"),
+        event=_encode_c_str(event.event, "event"),
+    )
+    out = CrLifecycleResult(struct_size=ctypes.sizeof(CrLifecycleResult))
+    rc = lib.cr_lifecycle_apply_event(c_ptr, ctypes.byref(c_ev), ctypes.byref(out))
+    try:
+        _raise_for_rc(lib, rc, blocked_by=("B15",) if rc == 21 else ())
+        next_state = consume_utf8_buffer(lib, out.next_state) or ""
+        return LifecycleResult(next_state=next_state, idempotent_replay=bool(out.idempotent_replay))
+    except Exception:
+        free_buffer(lib, out.next_state)
+        raise
+
+
+def verify_presentation(
+    handle: ClientHandle,
+    policy: PolicyHandle,
+    inp: PresentationInput,
+) -> VerificationResult:
+    """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
+    c_ptr = handle._require_ptr()
+    p_ptr = policy._require_ptr()
+    lib = handle._lib
+    p_buf, p_len = make_u8_buffer(bytes(inp.presentation))
+    c_buf, c_len = make_u8_buffer(bytes(inp.challenge))
+    c_in = CrPresentationInput(
+        struct_size=ctypes.sizeof(CrPresentationInput),
+        presentation_bytes=p_buf,
+        presentation_len=p_len,
+        challenge_bytes=c_buf,
+        challenge_len=c_len,
+        audience=_encode_c_str(inp.audience, "audience"),
+        snapshot_id=_encode_c_str(inp.snapshot.snapshot_id, "snapshot_id"),
+        snapshot_epoch=_coerce_i64_or_unsafe(inp.snapshot.epoch, "epoch"),
+        snapshot_policy_version=_encode_c_str(inp.snapshot.policy_version, "policy_version"),
+        now_unix_seconds=_coerce_i64_or_unsafe(inp.now_unix_seconds, "now_unix_seconds"),
+    )
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_verify_presentation(c_ptr, p_ptr, ctypes.byref(c_in), ctypes.byref(out))
+    _raise_for_rc(lib, rc, blocked_by=("D3", "D4"))
+    raise CapabilityUnavailableError(
+        ErrorCode.CAPABILITY_UNAVAILABLE,
+        ErrorCategory.CAPABILITY_UNAVAILABLE,
+        blocked_by=("D3", "D4"),
+    )
+
+
+def validate_credential(handle: ClientHandle, inp: CredentialInput) -> VerificationResult:
+    """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
+    c_ptr = handle._require_ptr()
+    lib = handle._lib
+    c_buf, c_len = make_u8_buffer(bytes(inp.credential_bytes))
+    c_in = CrCredentialInput(
+        struct_size=ctypes.sizeof(CrCredentialInput),
+        credential_bytes=c_buf,
+        credential_len=c_len,
+    )
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_validate_credential(c_ptr, ctypes.byref(c_in), ctypes.byref(out))
+    _raise_for_rc(lib, rc, blocked_by=("D3", "D4"))
+    raise CapabilityUnavailableError(
+        ErrorCode.CAPABILITY_UNAVAILABLE,
+        ErrorCategory.CAPABILITY_UNAVAILABLE,
+        blocked_by=("D3", "D4"),
+    )
+
+
+def conformance_run(
+    handle: ClientHandle,
+    profile: str,
+    fixture_json: str | bytes,
+) -> ConformanceResult:
+    """Execute one noncryptographic conformance fixture through the Rust C ABI."""
+    c_ptr = handle._require_ptr()
+    lib = handle._lib
+    raw = _encode_utf8_payload(fixture_json, "fixture_json")
+    raw_buf, raw_len = make_u8_buffer(raw)
+    c_prof = _encode_c_str(profile, "profile") if profile else None
+    out = CrConformanceResult(struct_size=ctypes.sizeof(CrConformanceResult))
+    rc = lib.cr_conformance_run(c_ptr, c_prof, raw_buf, raw_len, ctypes.byref(out))
+    try:
+        _raise_for_rc(lib, rc)
+        fixture_id = consume_utf8_buffer(lib, out.fixture_id) or ""
+        final_state = consume_utf8_buffer(lib, out.final_state)
+        status = _STATUS_BY_NUM.get(out.status, VerifierStatus.INVALID)
+        reason = _decode_error_code(lib, out.reason) if out.reason != 0 else None
+        return ConformanceResult(
+            fixture_id=fixture_id,
+            status=status,
+            reason=reason,
+            final_state=final_state,
+        )
+    except Exception:
+        free_buffer(lib, out.fixture_id)
+        free_buffer(lib, out.final_state)
+        raise
+
+
+__all__ = [
+    "MAX_SAFE_INT",
+    "MIN_SAFE_INT",
+    "CapabilityUnavailableError",
+    "CipherRepError",
+    "ClientConfig",
+    "ClientHandle",
+    "ConflictError",
+    "ConformanceResult",
+    "CredentialInput",
+    "ErrorCategory",
+    "ErrorCode",
+    "FreshnessPresentation",
+    "IndeterminateError",
+    "InvalidInputError",
+    "LifecycleEvent",
+    "LifecycleMachine",
+    "LifecycleResult",
+    "PolicyHandle",
+    "PresentationInput",
+    "PresentedBinding",
+    "ResourceLimits",
+    "SnapshotRef",
+    "StaleError",
+    "UnsupportedError",
+    "VerificationResult",
+    "VerifierStatus",
+    "check_freshness",
+    "check_policy_binding",
+    "conformance_run",
+    "evaluate_policy",
+    "handle_release",
+    "init",
+    "lifecycle_apply_event",
+    "load_policy",
+    "negotiate_version",
+    "validate_credential",
+    "verify_presentation",
+]

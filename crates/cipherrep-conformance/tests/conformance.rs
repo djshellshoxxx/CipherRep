@@ -223,6 +223,50 @@ fn p05_run_over_checked_in_fixtures_is_clean() {
 }
 
 #[test]
+fn p10_pipeline_run_over_checked_in_fixtures_is_clean() {
+    let dir = fixtures_root();
+    let opts = RunOptions {
+        profiles: Some(vec!["P10-pipeline".to_owned()]),
+    };
+    let report = run(&dir, &opts).unwrap();
+    let expected = profile_dir_count(&dir, "pipeline");
+    assert!(expected > 0, "no pipeline fixtures on disk (fail closed)");
+    assert_eq!(report.checked(), expected);
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
+    for res in report.results() {
+        let v = res.verdict.as_ref().unwrap();
+        assert_ne!(
+            v.status,
+            cipherrep_types::Status::Valid,
+            "P10-pipeline must never emit VALID (fixture {})",
+            res.rel
+        );
+    }
+}
+
+#[test]
+fn cr_com_retention_run_over_checked_in_fixtures_is_clean() {
+    let dir = fixtures_root();
+    let opts = RunOptions {
+        profiles: Some(vec!["CR-COM-retention".to_owned()]),
+    };
+    let report = run(&dir, &opts).unwrap();
+    let expected = profile_dir_count(&dir, "retention");
+    assert!(expected > 0, "no retention fixtures on disk (fail closed)");
+    assert_eq!(report.checked(), expected);
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
+    for res in report.results() {
+        let v = res.verdict.as_ref().unwrap();
+        assert_ne!(
+            v.status,
+            cipherrep_types::Status::Valid,
+            "CR-COM-retention must never emit VALID (fixture {})",
+            res.rel
+        );
+    }
+}
+
+#[test]
 fn full_run_over_all_profiles_is_clean() {
     let dir = fixtures_root();
     let report = run(&dir, &RunOptions::default()).unwrap();

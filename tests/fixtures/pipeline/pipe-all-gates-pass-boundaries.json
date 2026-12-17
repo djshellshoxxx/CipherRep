@@ -1,0 +1,69 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "pipe-all-gates-pass-boundaries",
+  "profile": "P10-pipeline",
+  "kind": "pipeline-mock",
+  "input": {
+    "version": {
+      "local": {
+        "major": 1,
+        "known_critical": [
+          "policy-id",
+          "audience"
+        ]
+      },
+      "message": {
+        "major": 1,
+        "minor": 4,
+        "critical": [
+          "policy-id",
+          "audience"
+        ]
+      }
+    },
+    "policy": {
+      "verifier": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "allowed_suites": [
+          "suite-a"
+        ],
+        "audience_id": "verifier-1"
+      },
+      "presentation": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "suite_id": "suite-a",
+        "audience_id": "verifier-1"
+      }
+    },
+    "freshness": {
+      "now": 1000,
+      "verifier": {
+        "max_snapshot_age": 100,
+        "seen_challenges": [
+          "c-old"
+        ]
+      },
+      "presentation": {
+        "issued_at": 1000,
+        "expires_at": 1001,
+        "snapshot_time": 900,
+        "challenge_id": "c-new"
+      }
+    },
+    "lifecycle": [],
+    "arithmetic": {
+      "ratings": [
+        100
+      ],
+      "threshold": 100,
+      "minimum_count": 1
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:24-25",
+  "notes": "Exact inclusive boundaries on all gates (higher minor with known critical fields, now==issued_at, age==max_snapshot_age, empty lifecycle, N==M==1, rating==T==100). Noncryptographic mock fixture; CONTINUE is not a verifier outcome and never authorizes a cryptographic VALID claim."
+}

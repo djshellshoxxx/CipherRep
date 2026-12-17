@@ -4,7 +4,7 @@
 //! test-input generator, used only for reproducible cases; it has no security role.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use cipherrep_types::{Reason, Status};
+use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
     check_freshness, check_version_gate,
@@ -40,8 +40,47 @@ impl ChallengeStore for NoSeen {
     }
 }
 
+struct AlwaysSeen;
+
+impl ChallengeStore for AlwaysSeen {
+    fn has_seen(&self, _: Identifier<'_>) -> bool {
+        true
+    }
+}
+
 fn t(v: i64) -> Instant {
     Instant::new(v).unwrap()
+}
+
+fn assert_freshness_outcome(
+    o: Outcome,
+    now: i64,
+    issued: i64,
+    expires: i64,
+    snap: i64,
+    max: u64,
+    seen: bool,
+) {
+    assert_ne!(
+        o.status,
+        Status::Valid,
+        "freshness gate must never emit Status::Valid"
+    );
+    let expected = if now < issued || snap > now {
+        Outcome::invalid(Reason::NotYetValid)
+    } else if now >= expires {
+        Outcome::new(Status::Stale, Some(Reason::ExpiredPresentation))
+    } else if u64::try_from(now - snap).unwrap() > max {
+        Outcome::new(Status::Stale, Some(Reason::StaleSnapshot))
+    } else if seen {
+        Outcome::invalid(Reason::ReplayedChallenge)
+    } else {
+        Outcome::new(Status::Continue, None)
+    };
+    assert_eq!(
+        o, expected,
+        "now={now} issued={issued} expires={expires} snap={snap} max={max} seen={seen}"
+    );
 }
 
 #[test]
@@ -106,20 +145,58 @@ fn freshness_is_total_on_i64_edges() {
     let c = Identifier::new("c").unwrap();
     for &issued in &edges {
         for &expires in &edges {
-            let Some(p) = Presentation::new(t(issued), t(expires), t(0), c) else {
+            if Presentation::new(t(issued), t(expires), t(0), c).is_none() {
+                assert!(expires <= issued);
                 continue;
-            };
+            }
             for &now in &edges {
                 for &snap in &edges {
                     let p2 = Presentation::new(t(issued), t(expires), t(snap), c).unwrap();
-                    for max in [0_u64, u64::MAX] {
-                        let _ = check_freshness(t(now), &p2, max, &NoSeen);
+                    for max in [0_u64, 1, u64::MAX] {
+                        let o_new = check_freshness(t(now), &p2, max, &NoSeen);
+                        assert_freshness_outcome(o_new, now, issued, expires, snap, max, false);
+                        let o_seen = check_freshness(t(now), &p2, max, &AlwaysSeen);
+                        assert_freshness_outcome(o_seen, now, issued, expires, snap, max, true);
                     }
                 }
             }
-            let _ = p;
         }
     }
+}
+
+#[test]
+fn freshness_simultaneous_violations_follow_exact_precedence() {
+    let c = Identifier::new("c").unwrap();
+    // 1. NotYetValid (snap > now) + ExpiredPresentation (now >= expires) + ReplayedChallenge
+    let p_future_exp = Presentation::new(t(1000), t(2000), t(2050), c).unwrap();
+    assert_eq!(
+        check_freshness(t(2000), &p_future_exp, 100, &AlwaysSeen),
+        Outcome::invalid(Reason::NotYetValid)
+    );
+    // 2. NotYetValid (now < issued) + StaleSnapshot (now - snap > max) + ReplayedChallenge
+    let p_future_stale = Presentation::new(t(1000), t(2000), t(700), c).unwrap();
+    assert_eq!(
+        check_freshness(t(900), &p_future_stale, 100, &AlwaysSeen),
+        Outcome::invalid(Reason::NotYetValid)
+    );
+    // 3. ExpiredPresentation (now >= expires) + StaleSnapshot (now - snap > max) + ReplayedChallenge
+    let p_exp_stale = Presentation::new(t(1000), t(2000), t(1800), c).unwrap();
+    assert_eq!(
+        check_freshness(t(2000), &p_exp_stale, 100, &AlwaysSeen),
+        Outcome::new(Status::Stale, Some(Reason::ExpiredPresentation))
+    );
+    // 4. StaleSnapshot (now - snap > max) + ReplayedChallenge
+    let p_stale_replay = Presentation::new(t(1000), t(2000), t(1300), c).unwrap();
+    assert_eq!(
+        check_freshness(t(1500), &p_stale_replay, 100, &AlwaysSeen),
+        Outcome::new(Status::Stale, Some(Reason::StaleSnapshot))
+    );
+    // 5. ReplayedChallenge alone
+    let p_replay = Presentation::new(t(1000), t(2000), t(1450), c).unwrap();
+    assert_eq!(
+        check_freshness(t(1500), &p_replay, 100, &AlwaysSeen),
+        Outcome::invalid(Reason::ReplayedChallenge)
+    );
 }
 
 #[test]

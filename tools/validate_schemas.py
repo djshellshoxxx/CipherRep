@@ -52,6 +52,9 @@ REQUIRED_CONFLICTS = {
     "C4": ("INVALID_TRANSITION", "INVALID_ENCODING"),
 }
 MACHINE_LIST_KEYS = ("states", "events", "edges", "terminal", "transition_failures")
+# Provisional machines outside P05-lifecycle (e.g. CR-COM-001 messaging_retention): structurally
+# validated in check_state_machines but not bound to spec/protocol-state-machines.md or P05 enums.
+EXTERNAL_PROVISIONAL_MACHINES = frozenset({"messaging_retention"})
 
 try:
     from jsonschema import Draft202012Validator
@@ -133,8 +136,9 @@ def simulate(machines, lifecycle_input):
     if not isinstance(machine_id, str):  # list/dict ids are unhashable: encoding error, not a lookup
         return ("INVALID", "INVALID_ENCODING")
     machine = machines.get(machine_id)
-    if machine is None or machine["status"] != "provisional" or machine["edges"] is None:
-        return ("INVALID", "INVALID_ENCODING")  # unknown or undecided machine
+    if (machine is None or machine["status"] != "provisional"
+            or machine["edges"] is None or machine_id in EXTERNAL_PROVISIONAL_MACHINES):
+        return ("INVALID", "INVALID_ENCODING")  # unknown, undecided, or non-P05 machine
     events = lifecycle_input.get("events")
     if not isinstance(events, list):
         return ("INVALID", "INVALID_ENCODING")
@@ -240,6 +244,10 @@ def check_state_machines(root, rep, sm, reasons):
                 rep.add("machine", where, f"transition_failure reason {f['reason']} not in registry")
         if m["default_failure_reason"] not in reasons:
             rep.add("machine", where, "default_failure_reason not in registry")
+        if mid in EXTERNAL_PROVISIONAL_MACHINES:
+            # Structurally verified above (states, events, edges, determinism, terminal set,
+            # failure reasons); defined outside spec/protocol-state-machines.md mermaid diagrams.
+            continue
         if mid not in mer:
             rep.add("mermaid", where, "no mermaid diagram for this machine")
             continue
@@ -269,8 +277,30 @@ def _sem_freshness(inp):
     return []
 
 
+def _sem_pipeline(inp):
+    if not isinstance(inp, dict):
+        return []
+    return _sem_freshness(inp.get("freshness"))
+
+
+def _sem_retention(inp):
+    if not isinstance(inp, dict):
+        return []
+    errs = []
+    sent_at, now, read_at = inp.get("sent_at"), inp.get("now"), inp.get("read_at")
+    if type(sent_at) is int and type(now) is int and now < sent_at:
+        errs.append("now must be >= sent_at (CR-COM-001 temporal order)")
+    if type(sent_at) is int and type(read_at) is int and read_at < sent_at:
+        errs.append("read_at must be >= sent_at (CR-COM-001 temporal order)")
+    if type(now) is int and type(read_at) is int and read_at > now:
+        errs.append("read_at must be <= now (CR-COM-001 temporal order)")
+    return errs
+
+
 SEMANTIC_RULES = {
     "P02-freshness": _sem_freshness,
+    "P10-pipeline": _sem_pipeline,
+    "CR-COM-retention": _sem_retention,
 }
 # skeleton file under spec/schemas/records/ -> logical record name in spec/message-contracts.md.
 # "credential" is the task label; the spec names this record RatingCredential (message-contracts.md:8).
@@ -340,8 +370,11 @@ def check_record_skeletons(root, rep, members):
 
 
 def check_lifecycle_enums(rel, doc, sm, rep):
-    """Lifecycle input enums must equal the provisional registry machines and their event tokens."""
-    prov = [m for m in sm["machines"] if m.get("status") == "provisional"]
+    """P05 lifecycle input enums must equal the P05 provisional registry machines and their event tokens."""
+    prov = [
+        m for m in sm["machines"]
+        if m.get("status") == "provisional" and m["id"] not in EXTERNAL_PROVISIONAL_MACHINES
+    ]
     want_machines = {m["id"] for m in prov}
     want_events = {e for m in prov for e in m.get("events", [])}
     try:
@@ -354,6 +387,22 @@ def check_lifecycle_enums(rel, doc, sm, rep):
         rep.add("profile-schema", rel, f"machine enum {sorted(got_machines)} != provisional registry {sorted(want_machines)}")
     if got_events != want_events:
         rep.add("profile-schema", rel, f"events enum {sorted(got_events)} != provisional registry {sorted(want_events)}")
+
+
+def check_retention_states(fixture_docs, sm, rep):
+    """Verify messaging_retention exists as provisional and CR-COM-retention final_state is in its state set."""
+    ret_m = next((m for m in sm["machines"] if m.get("id") == "messaging_retention"), None)
+    if ret_m is None or ret_m.get("status") != "provisional":
+        rep.add("machine", "state-machines:messaging_retention", "missing provisional messaging_retention machine")
+        return
+    valid_states = set(ret_m.get("states") or [])
+    for where, fx in fixture_docs:
+        if fx.get("profile") != "CR-COM-retention":
+            continue
+        exp = fx.get("expected") if isinstance(fx.get("expected"), dict) else {}
+        fs = exp.get("final_state")
+        if fs is not None and fs not in valid_states:
+            rep.add("fixture", where, f"expected.final_state {fs!r} not in messaging_retention states {sorted(valid_states)}")
 
 
 def check_profile_inputs(root, rep, fixture_docs, profiles, sm):
@@ -373,6 +422,8 @@ def check_profile_inputs(root, rep, fixture_docs, profiles, sm):
         stats[prof] = Counter()
         if prof == "P05-lifecycle":
             check_lifecycle_enums(rel, doc, sm, rep)
+        if prof == "CR-COM-retention":
+            check_retention_states(fixture_docs, sm, rep)
     for where, fx in fixture_docs:
         prof = fx.get("profile")
         if prof not in validators:
@@ -778,6 +829,27 @@ def _mut_fresh_expiry_before_issue(doc):
     doc["input"]["presentation"]["expires_at"] = 999  # issued_at is 1000: well-formed fixture now violates half-open order
 
 
+def _mut_pipe_expiry_after_issue(doc):
+    doc["input"]["freshness"]["presentation"]["expires_at"] = 2000
+
+
+def _mut_pipe_expiry_before_issue(doc):
+    doc["input"]["freshness"]["presentation"]["expires_at"] = 1000
+
+
+def _mut_ret_now_before_sent(doc):
+    doc["input"]["now"] = 999
+
+
+def _mut_ret_loosen_ttl(doc):
+    del doc["properties"]["policy"]["oneOf"][1]["properties"]["ttl"]["minimum"]
+
+
+def _mut_ret_flip_terminal(doc):
+    m = next(m for m in doc["machines"] if m["id"] == "messaging_retention")
+    m["terminal"] = []
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -820,6 +892,12 @@ SELFTEST_CASES = [
     ("fixture-profile-dict", lambda b: _mutate_json(b, "tests/fixtures/lifecycle/life-machine-not-string.json", _mut_fixture_field("profile", {"id": "P05-lifecycle"})), True),
     # regression (B3): a broken fixtures_using count is reported as drift
     ("registry-count-drift", lambda b: _mutate_json(b, "spec/schemas/registry/outcomes.v0.json", _mut_registry_count("INVALID_ENCODING")), True),
+    # regression (P10-pipeline & CR-COM-retention): semantic rules, schema bounds, and messaging_retention structural integrity
+    ("pipe-invalid-order-accepted", lambda b: _mutate_json(b, "tests/fixtures/pipeline/pipe-encoding-expires-equals-issued.json", _mut_pipe_expiry_after_issue), True),
+    ("pipe-wellformed-order-broken", lambda b: _mutate_json(b, "tests/fixtures/pipeline/pipe-all-gates-pass-continue.json", _mut_pipe_expiry_before_issue), True),
+    ("retention-wellformed-order-broken", lambda b: _mutate_json(b, "tests/fixtures/retention/ret-conv-after-send-at-boundary-eligible.json", _mut_ret_now_before_sent), True),
+    ("retention-ttl-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/CR-COM-retention.input.schema.json", _mut_ret_loosen_ttl), True),
+    ("retention-machine-flip-terminal", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_ret_flip_terminal), True),
 ]
 
 

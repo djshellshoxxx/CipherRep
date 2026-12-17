@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/CR-COM-retention.input.schema.json",
+  "title": "CR-COM-retention mock input (fixture-level; CR-COM-001 message expiry and evidence retention)",
+  "description": "Well-formed shape of tests/fixtures/retention/*. Noncryptographic local retention model (PROVISIONAL). Separates conversational_message from reputation_evidence. Time ticks and TTL are non-negative integer stand-ins (time encoding undecided, D4). Cross-field temporal ordering (now >= sent_at; when read_at is non-null, sent_at <= read_at <= now) is enforced by SEMANTIC_RULES in tools/validate_schemas.py.",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "record_class",
+    "policy",
+    "sent_at",
+    "now",
+    "requested_action"
+  ],
+  "properties": {
+    "record_class": {
+      "enum": [
+        "conversational_message",
+        "reputation_evidence"
+      ]
+    },
+    "policy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "no_expiry"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "ttl"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "after_send",
+                "after_read"
+              ]
+            },
+            "ttl": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "sent_at": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "read_at": {
+      "description": "Optional read timestamp; null or absent means unread.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "now": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "requested_action": {
+      "enum": [
+        "evaluate",
+        "purge"
+      ]
+    }
+  }
+}

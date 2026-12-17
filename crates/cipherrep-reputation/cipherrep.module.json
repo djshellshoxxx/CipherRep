@@ -1,0 +1,53 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-reputation",
+  "version": "0.1.0",
+  "layer": "domain",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-types"
+    ],
+    "external": [
+      {
+        "name": "num-bigint",
+        "version": "0.5.1",
+        "kind": "dev"
+      }
+    ]
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p cipherrep-reputation --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-reputation --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": "tests/property.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

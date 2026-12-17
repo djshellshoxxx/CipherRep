@@ -1,0 +1,48 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-lifecycle",
+  "version": "0.1.0",
+  "layer": "domain",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-types"
+    ],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p cipherrep-lifecycle --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-lifecycle --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": "tests/model.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "P05-lifecycle"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "lifecycle-event",
+    "synthetic-fixture",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

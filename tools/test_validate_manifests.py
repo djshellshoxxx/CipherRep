@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/validate_manifests.py (stdlib unittest, noncryptographic).
+
+Run: python3 -I tools/test_validate_manifests.py
+"""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+
+import validate_manifests as vm  # noqa: E402
+
+
+class ValidateManifestsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tvm-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "repo"
+        (self.root / "spec/schemas/meta").mkdir(parents=True)
+        shutil.copy2(ROOT / vm.SCHEMA_REL, self.root / vm.SCHEMA_REL)
+        shutil.copy2(ROOT / "Cargo.toml", self.root / "Cargo.toml")
+        shutil.copytree(ROOT / "crates", self.root / "crates")
+        shutil.copytree(ROOT / "tests/manifests", self.root / "tests/manifests")
+
+    def _mutate_json(self, rel, fn):
+        p = self.root / rel
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        fn(doc)
+        p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    def test_repo_clean(self):
+        findings, crates_checked, pos, neg = vm.validate_root(self.root)
+        self.assertEqual(findings, [])
+        self.assertEqual(crates_checked, 8)
+        self.assertGreaterEqual(pos, 1)
+        self.assertGreaterEqual(neg, 7)
+
+    def test_selftest_cli_passes(self):
+        proc = subprocess.run(
+            [sys.executable, "-I", str(TOOLS / "validate_manifests.py"), "--selftest"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("failed=0", proc.stdout)
+
+    def test_unknown_manifest_version_rejected(self):
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(manifestVersion=2))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("const 1" in f for f in findings), findings)
+
+    def test_duplicate_json_keys_rejected(self):
+        p = self.root / "crates/cipherrep-types/cipherrep.module.json"
+        txt = p.read_text(encoding="utf-8")
+        p.write_text(txt.replace('"id": "cipherrep-types",', '"id": "cipherrep-types",\n  "id": "dup",', 1), encoding="utf-8")
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("duplicate JSON keys" in f for f in findings), findings)
+
+    def test_bad_layer_rejected(self):
+        self._mutate_json("crates/cipherrep-verifier/cipherrep.module.json", lambda d: d.update(layer="unknown-layer"))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("not in enum" in f for f in findings), findings)
+
+    def test_layer_mismatch_with_layers_json_rejected(self):
+        self._mutate_json("crates/cipherrep-verifier/cipherrep.module.json", lambda d: d.update(layer="adapter"))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("crates/layers.json" in f for f in findings), findings)
+
+    def test_path_traversal_in_public_interfaces_rejected(self):
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(publicInterfaces=["../Cargo.toml"]))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("publicInterfaces" in f for f in findings), findings)
+
+    def test_absolute_path_in_artifacts_rejected(self):
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d["package"].update(artifacts=["/etc/passwd"]))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("artifacts" in f for f in findings), findings)
+
+    def test_missing_required_field_rejected(self):
+        self._mutate_json("crates/cipherrep-lifecycle/cipherrep.module.json", lambda d: d.pop("dataClasses"))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("missing required key 'dataClasses'" in f for f in findings), findings)
+
+    def test_undeclared_capability_rejected(self):
+        self._mutate_json("crates/cipherrep-conformance/cipherrep.module.json", lambda d: d.update(capabilities=["telepathy"]))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("not in enum" in f for f in findings), findings)
+
+    def test_additional_properties_rejected(self):
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(extraField=123))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("unexpected property 'extraField'" in f for f in findings), findings)
+
+    def test_external_dependency_mismatch_rejected(self):
+        self._mutate_json("crates/cipherrep-reputation/cipherrep.module.json", lambda d: d["dependencies"]["external"].clear())
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("dependencies.external" in f for f in findings), findings)
+
+    def test_missing_public_interface_file_rejected(self):
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(publicInterfaces=["src/nonexistent.rs"]))
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("does not exist" in f for f in findings), findings)
+
+    def test_unknown_fixture_filename_rejected(self):
+        shutil.copy2(self.root / "tests/manifests/valid-manifest.json", self.root / "tests/manifests/mystery.json")
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any("must start with 'valid-' or 'invalid-'" in f for f in findings), findings)
+
+    def test_cli_exit_codes(self):
+        ok = subprocess.run(
+            [sys.executable, "-I", str(TOOLS / "validate_manifests.py"), "--root", str(self.root)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self._mutate_json("crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(manifestVersion=99))
+        bad = subprocess.run(
+            [sys.executable, "-I", str(TOOLS / "validate_manifests.py"), "--root", str(self.root)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn("FINDING:", bad.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

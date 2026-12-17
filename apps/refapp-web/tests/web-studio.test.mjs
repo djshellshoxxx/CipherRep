@@ -6,6 +6,7 @@ import http from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as canonicalSdk from "../../../sdk/wasm-ts/src/index.mjs";
 import {
   MOCK_BANNER,
   MOCK_SCHEMA,
@@ -17,7 +18,10 @@ import {
   createChallengeStore,
   verify_presentation,
   validate_credential,
+  evaluatePipeline,
+  evaluateRetention,
   evaluate_retention,
+  getAllowedLifecycleEvents,
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../src/scenarios.mjs";
 import { createStudioServer, STRICT_CSP } from "../server.mjs";
@@ -66,19 +70,37 @@ test("CDL branding files are byte-identical to repository branding/", async () =
   assert.equal(sha256(appTheme), sha256(rootTheme), "cdl-theme.css SHA-256 must match root branding/cdl-theme.css");
 });
 
-test("index.html complies with CDL-BRANDING.md, strict CSP, and zero-external-asset rules", async () => {
+test("sdk-bridge.mjs imports canonical sdk/wasm-ts and contains zero duplicated protocol logic", async () => {
+  const bridgeSrc = await readFile(join(APP_DIR, "src", "sdk-bridge.mjs"), "utf8");
+  assert.match(bridgeSrc, /import\s+\*\s+as\s+sdk\s+from\s+["']\.\.\/\.\.\/\.\.\/sdk\/wasm-ts\/src\/index\.mjs["'];/);
+  assert.equal(SdkError, canonicalSdk.CipherRepError);
+
+  // Regression guards: no state-machine edge tables or R0 arithmetic formulas in sdk-bridge.mjs or lifecycle.mjs
+  assert.ok(!/LIFECYCLE_MACHINES\b/.test(bridgeSrc), "Must not duplicate LIFECYCLE_MACHINES in sdk-bridge.mjs");
+  assert.ok(!/\bedges\s*:/.test(bridgeSrc), "Must not duplicate state-machine edges table in sdk-bridge.mjs");
+  assert.ok(!/required_sum|threshold\s*\*\s*count|BigInt\s*\(\s*threshold\s*\)/.test(bridgeSrc), "Must not duplicate R0 arithmetic in sdk-bridge.mjs");
+
+  const lifecycleSrc = await readFile(join(APP_DIR, "src", "panels", "lifecycle.mjs"), "utf8");
+  assert.ok(!/\bedges\s*:/.test(lifecycleSrc), "Must not duplicate state-machine edges table in lifecycle.mjs");
+});
+
+test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility, and 3 themes", async () => {
   const html = await readFile(join(APP_DIR, "index.html"), "utf8");
+  const css = await readFile(join(APP_DIR, "styles.css"), "utf8");
+  const themeCss = await readFile(join(APP_DIR, "branding", "cdl-theme.css"), "utf8");
 
   // Strict CSP header
   assert.ok(html.includes('http-equiv="Content-Security-Policy"'), "CSP meta tag missing");
   assert.ok(html.includes(STRICT_CSP), "CSP policy does not match strict directive");
 
-  // Official CDL links & exit boundary
+  // Official CDL links, dimensions, & exit boundary
   assert.ok(html.includes('href="https://djshellshoxxx.github.io/circuitdriftlabs/"'), "CDL homepage link missing");
   assert.ok(html.includes('href="https://djshellshoxxx.github.io/circuitdriftlabs/#projects"'), "CDL All projects link missing");
   assert.ok(html.includes('rel="noopener noreferrer"'), "External links must use rel=noopener noreferrer");
   assert.ok(html.includes('<footer class="cdl-brand"'), "Shared <footer class=\"cdl-brand\"> missing");
-  assert.ok(html.includes('src="branding/cdl-mark.svg"'), "Official cdl-mark.svg image missing");
+  assert.ok(html.includes('src="branding/cdl-mark.svg" width="36" height="36"'), "Header cdl-mark.svg must declare explicit width/height");
+  assert.ok(html.includes('src="branding/cdl-mark.svg" width="32" height="32"'), "Footer cdl-mark.svg must declare explicit width/height");
+  assert.ok(html.includes("Privacy / Exit Boundary:"), "Explicit Privacy / Exit Boundary notice missing");
 
   // Local CSS & module script only; zero external script/link/img sources
   assert.ok(html.includes('<link rel="stylesheet" href="branding/cdl-theme.css">'));
@@ -102,6 +124,7 @@ test("index.html complies with CDL-BRANDING.md, strict CSP, and zero-external-as
   const srcFiles = [
     join(APP_DIR, "src", "app.mjs"),
     join(APP_DIR, "src", "ui-components.mjs"),
+    join(APP_DIR, "src", "sdk-bridge.mjs"),
     ...(await readdir(join(APP_DIR, "src", "panels"))).map((f) => join(APP_DIR, "src", "panels", f)),
   ];
   for (const file of srcFiles) {
@@ -109,13 +132,22 @@ test("index.html complies with CDL-BRANDING.md, strict CSP, and zero-external-as
     assert.ok(!/setAttribute\(\s*["']style["']/i.test(content), `Inline style attribute forbidden in ${file}`);
   }
 
-  // Accessibility, non-JS fallback, themes, and persistent MOCK banner
+  // Accessibility, non-JS fallback, shortcuts, reduced-motion, 3 themes, and persistent MOCK banner
   assert.ok(html.includes('class="skip-link"'), "Skip-to-main link missing");
   assert.ok(html.includes("<noscript>"), "<noscript> fallback notice missing");
+  assert.ok(html.includes('aria-live="polite"'), "aria-live polite status region missing");
+  assert.ok(html.includes("<kbd>Alt</kbd>+<kbd>1</kbd>"), "Keyboard shortcut legend missing");
+  assert.ok(html.includes("<kbd>Escape</kbd>"), "Escape disclosure shortcut legend missing");
   assert.ok(html.includes('data-theme-choice="dark"'));
   assert.ok(html.includes('data-theme-choice="light"'));
   assert.ok(html.includes('data-theme-choice="high-contrast"'));
   assert.ok(html.includes(MOCK_BANNER), "Persistent MOCK banner missing");
+
+  // CSS tokens & reduced motion
+  assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"), "prefers-reduced-motion CSS rule missing");
+  assert.ok(themeCss.includes("--cdl-bg: #0e1116"), "CDL dark background token missing");
+  assert.ok(css.includes('[data-theme="light"]'), "Light theme CSS tokens missing");
+  assert.ok(css.includes('[data-theme="high-contrast"]'), "High-contrast theme CSS tokens missing");
 });
 
 test("All 25 scenarios (DS-001..DS-025) evaluate accurately via sdk-bridge.mjs", async () => {
@@ -126,7 +158,6 @@ test("All 25 scenarios (DS-001..DS-025) evaluate accurately via sdk-bridge.mjs",
     const env = evaluateScenario(sc);
     byId.set(sc.id, env);
 
-    // Every envelope obeys architecture.md §5.1 rules
     assert.equal(env.banner, MOCK_BANNER);
     assert.equal(env.mode, "MOCK");
     assert.equal(env.crypto, "none");
@@ -203,7 +234,97 @@ test("All 25 scenarios (DS-001..DS-025) evaluate accurately via sdk-bridge.mjs",
   }
 });
 
-test("SDK handles, ChallengeStore replay, and D3/D4 fail-closed gates", () => {
+test("P10 end-to-end pipeline returns CONTINUE with gate_pending [D3, D4] and never VALID", () => {
+  const handle = init({
+    supportedMajor: 1,
+    capabilities: ["mock"],
+    limits: { maxInputBytes: 8192, maxListLength: 128 },
+    knownCriticalFields: ["policy-id", "audience"],
+  });
+  const { policyHandle } = load_policy(handle, {
+    encoding: "json-utf8",
+    document: JSON.stringify({
+      policy_id: "p-10",
+      domain_id: "marketplace.trade",
+      audience_id: "verifier-1",
+      allowed_suites: ["suite-a"],
+      threshold: 90,
+      minimum_count: 20,
+      max_snapshot_age: 100,
+    }),
+  });
+
+  try {
+    const passRes = evaluatePipeline(
+      handle,
+      policyHandle,
+      {
+        version: { major: 1, minor: 0, criticalFields: ["policy-id"] },
+        presentedBinding: {
+          policyId: "p-10",
+          domainId: "marketplace.trade",
+          suiteId: "suite-a",
+          audienceId: "verifier-1",
+        },
+        presentation: {
+          issuedAt: 1000,
+          expiresAt: 2000,
+          snapshotTime: 1450,
+          challengeId: "c-p10-1",
+        },
+        now: 1500,
+        lifecycleTraces: [{ machine: "authorization", events: ["issued"] }],
+        ratings: Array(20).fill(90),
+      },
+      ["c-old"]
+    );
+
+    assert.equal(passRes.banner, MOCK_BANNER);
+    assert.equal(passRes.status, "CONTINUE");
+    assert.notEqual(passRes.status, "VALID");
+    assert.equal(passRes.authorizesClaim, false);
+    assert.deepEqual(passRes.gate_pending, ["D3", "D4"]);
+    assert.deepEqual(passRes.checksPassed, [
+      "version_gate",
+      "policy_binding",
+      "freshness",
+      "lifecycle",
+      "mock_r0_arithmetic",
+    ]);
+
+    // Precedence failure: duplicate authorization in lifecycle stage
+    const conflictRes = evaluatePipeline(
+      handle,
+      policyHandle,
+      {
+        version: { major: 1, minor: 0, criticalFields: [] },
+        presentedBinding: {
+          policyId: "p-10",
+          domainId: "marketplace.trade",
+          suiteId: "suite-a",
+          audienceId: "verifier-1",
+        },
+        presentation: {
+          issuedAt: 1000,
+          expiresAt: 2000,
+          snapshotTime: 1450,
+          challengeId: "c-p10-2",
+        },
+        now: 1500,
+        lifecycleTraces: [{ machine: "authorization", events: ["issued", "consumed", "consumed"] }],
+        ratings: Array(20).fill(90),
+      },
+      []
+    );
+    assert.equal(conflictRes.status, "INVALID");
+    assert.equal(conflictRes.reason, "DUPLICATE_AUTHORIZATION");
+  } finally {
+    handle_release(policyHandle);
+    handle_release(handle);
+  }
+});
+
+test("SDK handles, dynamic lifecycle transitions, ChallengeStore replay, and D3/D4 fail-closed gates", () => {
   const handle = init({
     supportedMajor: 1,
     capabilities: ["mock"],
@@ -218,6 +339,12 @@ test("SDK handles, ChallengeStore replay, and D3/D4 fail-closed gates", () => {
       allowed_suites: ["suite-a"],
     }),
   });
+
+  // Dynamic lifecycle transition query via SDK
+  assert.deepEqual(
+    getAllowedLifecycleEvents(handle, "authorization", "issued", ["issued", "consumed", "expired", "revoked"]),
+    ["consumed", "expired", "revoked"]
+  );
 
   // ChallengeStore replay detection
   const store = createChallengeStore(["c-0"]);
@@ -257,7 +384,38 @@ test("SDK handles, ChallengeStore replay, and D3/D4 fail-closed gates", () => {
   assert.throws(() => handle_release(handle), SdkError);
 });
 
-test("CR-COM-001 expiring messaging never purges ReputationEvidence records", () => {
+test("CR-COM-001 retention rejects ReputationEvidence purge and preserves evidence across message expiry", () => {
+  const handle = init({
+    supportedMajor: 1,
+    capabilities: ["mock"],
+    limits: { maxInputBytes: 4096, maxListLength: 64 },
+  });
+  try {
+    const purgeAttempt = evaluateRetention(handle, {
+      recordClass: "reputation_evidence",
+      policy: { mode: "no_expiry" },
+      sentAt: 1000,
+      readAt: null,
+      now: 1500,
+      requestedAction: "purge",
+    });
+    assert.equal(purgeAttempt.status, "INVALID");
+    assert.equal(purgeAttempt.reason, "POLICY_MISMATCH");
+
+    const retainedCheck = evaluateRetention(handle, {
+      recordClass: "reputation_evidence",
+      policy: { mode: "no_expiry" },
+      sentAt: 1000,
+      readAt: null,
+      now: 1500,
+      requestedAction: "evaluate",
+    });
+    assert.equal(retainedCheck.status, "CONTINUE");
+    assert.equal(retainedCheck.state, "retained");
+  } finally {
+    handle_release(handle);
+  }
+
   const messages = [
     { id: "m1", sender: "s1", schedule: "AfterSend", sentAt: 1000, readAt: null, ttlSeconds: 100, bodyPreview: "hi" },
     { id: "m2", sender: "s2", schedule: "AfterRead", sentAt: 1000, readAt: null, ttlSeconds: 50, bodyPreview: "unread" },
@@ -268,7 +426,6 @@ test("CR-COM-001 expiring messaging never purges ReputationEvidence records", ()
     { evidenceId: "e2", linkedMessageId: "m2", domainId: "d", epoch: 1, snapshotId: "s", authorizationNullifier: "n2", ratingCommitment: "c2" },
   ];
 
-  // At now=1150: m1 expired (AfterSend), m2 awaiting read, m3 active
   const r1 = evaluate_retention({ now: 1150, messages, evidenceRecords });
   assert.equal(r1.messages[0].status, "EXPIRED_PURGED");
   assert.equal(r1.messages[1].status, "AWAITING_READ");
@@ -277,7 +434,6 @@ test("CR-COM-001 expiring messaging never purges ReputationEvidence records", ()
   assert.equal(r1.invariant.retainedEvidenceCount, 2);
   assert.ok(r1.evidenceRecords.every((e) => e.evidenceStatus === "RETAINED_INTACT" && !e.affectedByMessageExpiry));
 
-  // Mark m2 read at 1150 and advance clock past TTL (now=1200) -> both m1 and m2 purged, evidence still intact!
   messages[1].readAt = 1150;
   const r2 = evaluate_retention({ now: 1200, messages, evidenceRecords });
   assert.equal(r2.messages[0].status, "EXPIRED_PURGED");
@@ -287,22 +443,40 @@ test("CR-COM-001 expiring messaging never purges ReputationEvidence records", ()
   assert.equal(r2.invariant.retainedEvidenceCount, 2);
 });
 
-test("Local HTTP server serves assets with strict CSP and rejects path traversal", async () => {
+test("Local HTTP server serves app & canonical SDK with strict CSP and rejects traversal", async () => {
   const server = createStudioServer();
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const { port } = server.address();
 
   try {
-    for (const path of ["/", "/styles.css", "/branding/cdl-mark.svg", "/branding/cdl-theme.css", "/src/app.mjs", "/src/sdk-bridge.mjs"]) {
+    for (const path of [
+      "/",
+      "/styles.css",
+      "/branding/cdl-mark.svg",
+      "/branding/cdl-theme.css",
+      "/src/app.mjs",
+      "/src/sdk-bridge.mjs",
+      "/sdk/wasm-ts/src/index.mjs",
+    ]) {
       const res = await rawHttpGet(port, path);
       assert.equal(res.statusCode, 200, `Expected 200 OK for ${path}`);
       assert.equal(res.headers["content-security-policy"], STRICT_CSP);
       assert.equal(res.headers["x-content-type-options"], "nosniff");
+      if (path === "/sdk/wasm-ts/src/index.mjs") {
+        const diskSdk = await readFile(join(REPO_ROOT, "sdk", "wasm-ts", "src", "index.mjs"), "utf8");
+        assert.equal(res.body, diskSdk, "Served SDK must match canonical sdk/wasm-ts/src/index.mjs");
+      }
     }
 
-    for (const badPath of ["/../README.md", "/%2e%2e/README.md", "/src/../../CDL-BRANDING.md"]) {
+    for (const badPath of [
+      "/../README.md",
+      "/%2e%2e/README.md",
+      "/src/../../CDL-BRANDING.md",
+      "/sdk/wasm-ts/src/../../../etc/passwd",
+      "/sdk/wasm-ts/package.json",
+    ]) {
       const res = await rawHttpGet(port, badPath);
-      assert.equal(res.statusCode, 403, `Expected 403 Forbidden for traversal path ${badPath}`);
+      assert.equal(res.statusCode, 403, `Expected 403 Forbidden for traversal/disallowed path ${badPath}`);
     }
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));

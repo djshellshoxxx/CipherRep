@@ -73,6 +73,7 @@ body {
   background: var(--cdl-bg);
   color: var(--cdl-text);
   font: 400 16px/1.55 var(--cdl-font);
+  overflow-x: hidden;
 }
 
 a {
@@ -87,6 +88,21 @@ a:hover {
 :focus-visible {
   outline: 2px solid var(--studio-focus);
   outline-offset: 3px;
+}
+
+code,
+kbd {
+  font-family: var(--cdl-mono);
+  font-size: 0.9em;
+}
+
+kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--cdl-border);
+  border-radius: 4px;
+  background: var(--cdl-panel);
+  color: var(--cdl-text);
 }
 
 .sr-only {
@@ -244,6 +260,14 @@ a:hover {
   gap: 10px;
 }
 
+.exit-boundary-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
 .exit-links {
   display: inline-flex;
   flex-wrap: wrap;
@@ -258,11 +282,32 @@ a:hover {
   font-weight: 600;
 }
 
-/* Primary Navigation */
+/* Disclosures */
+.disclosure-box {
+  border: 1px solid var(--cdl-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--cdl-panel);
+}
+
+.disclosure-box summary {
+  cursor: pointer;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  color: var(--cdl-secondary);
+}
+
+.disclosure-box[open] summary {
+  margin-bottom: 8px;
+}
+
+/* Primary Navigation & Shortcut Bar */
 .studio-nav {
   background: var(--cdl-panel);
   border-bottom: 1px solid var(--cdl-border);
-  padding: 0 20px;
+  padding: 0 20px 8px;
 }
 
 .nav-list {
@@ -301,9 +346,21 @@ a:hover {
   color: var(--studio-on-primary);
 }
 
-/* Main Workspace */
+.shortcut-bar {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--cdl-muted);
+}
+
+/* Main Workspace (predictable min-height prevents layout shift) */
 .studio-main {
   max-width: 1240px;
+  min-height: 60vh;
   margin: 0 auto;
   padding: 20px;
   display: flex;
@@ -323,6 +380,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-height: 420px;
 }
 
 .panel-section[hidden] {
@@ -339,6 +397,10 @@ a:hover {
   color: var(--cdl-muted);
 }
 
+.onboarding-stage {
+  min-height: 260px;
+}
+
 /* Cards & Grids */
 .card {
   background: var(--cdl-panel);
@@ -348,6 +410,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .card h3 {
@@ -370,6 +433,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .sub-box h4 {
@@ -393,6 +457,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .field-span {
@@ -408,6 +473,8 @@ a:hover {
 .field-input,
 .field-range {
   min-height: 44px;
+  width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--cdl-border);
   border-radius: 6px;
@@ -418,6 +485,30 @@ a:hover {
 
 .field-range {
   padding: 0;
+}
+
+/* Pipeline Stage Tracker */
+.pipeline-stages {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.pipeline-stage-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--cdl-border);
+  border-radius: 6px;
+  background: var(--cdl-panel);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 /* Buttons */
@@ -481,6 +572,8 @@ a:hover {
   font-size: 12px;
   font-weight: 700;
   border: 1px solid var(--cdl-border);
+  max-width: 100%;
+  word-break: break-word;
 }
 
 .badge-success {
@@ -540,6 +633,8 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 220px;
+  min-width: 0;
 }
 
 .mock-inline-banner {
@@ -588,6 +683,8 @@ a:hover {
 
 .kv-grid dd {
   margin: 0;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .detail-list {
@@ -616,6 +713,7 @@ a:hover {
   border: 1px solid var(--cdl-border);
   border-radius: 8px;
   background: var(--cdl-panel);
+  max-width: 100%;
 }
 
 .data-table {
@@ -661,9 +759,21 @@ a:hover {
   color: var(--cdl-muted);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @media (max-width: 760px) {
   .two-col,
-  .kv-grid {
+  .kv-grid,
+  .pipeline-stages {
     grid-template-columns: 1fr;
   }
 
@@ -672,5 +782,11 @@ a:hover {
   .studio-main {
     padding-left: 12px;
     padding-right: 12px;
+  }
+
+  .btn,
+  .nav-tab {
+    width: 100%;
+    justify-content: center;
   }
 }

@@ -52,10 +52,19 @@
     </div>
 
     <div class="exit-boundary-bar" role="region" aria-label="Privacy and external exit boundary notice">
-      <span>
-        <strong>Privacy / Exit Boundary:</strong> This studio runs 100% locally with synthetic data and zero network calls.
-        External CDL links leave this local session (`rel="noopener noreferrer"`).
-      </span>
+      <div class="exit-boundary-copy">
+        <span>
+          <strong>Privacy / Exit Boundary:</strong> This studio runs 100% locally with synthetic data and zero network calls.
+          External CDL links leave this local session (<code>rel="noopener noreferrer"</code>).
+        </span>
+        <details class="disclosure-box exit-boundary-details">
+          <summary>Exit boundary &amp; offline guarantees (Esc to close)</summary>
+          <p class="muted">
+            All gate evaluations execute in-browser via <code>sdk/wasm-ts/src/index.mjs</code>. No telemetry, cookies, fonts,
+            or external scripts are loaded. Following either external link opens <code>djshellshoxxx.github.io</code> in a separate tab.
+          </p>
+        </details>
+      </div>
       <span class="exit-links">
         <a
           href="https://djshellshoxxx.github.io/circuitdriftlabs/"
@@ -106,6 +115,12 @@
         </a>
       </li>
     </ul>
+    <div class="shortcut-bar" role="note" aria-label="Keyboard shortcuts">
+      <span><strong>Keyboard Shortcuts:</strong></span>
+      <span><kbd>Alt</kbd>+<kbd>1</kbd>.. <kbd>Alt</kbd>+<kbd>6</kbd> jump to panel</span>
+      <span><kbd>ArrowLeft</kbd>/<kbd>ArrowRight</kbd>/<kbd>Home</kbd>/<kbd>End</kbd> navigate tabs</span>
+      <span><kbd>Escape</kbd> closes disclosures</span>
+    </div>
   </nav>
 
   <main id="main-content" class="studio-main" tabindex="-1">
@@ -116,7 +131,7 @@
         <strong>JavaScript is disabled — Non-JS Fallback Active:</strong>
         Interactive gate evaluators and live mock runners require module JavaScript, but all 6 workbench sections,
         protocol boundaries, scenario mappings, and Circuit Drift Labs navigation links remain readable and navigable
-        below via standard anchor links (`#panel-onboarding` through `#panel-scenarios`).
+        below via standard anchor links (<code>#panel-onboarding</code> through <code>#panel-scenarios</code>).
       </div>
     </noscript>
 
@@ -132,7 +147,7 @@
         <div class="card">
           <h3>Non-Goals &amp; Open Gates</h3>
           <ul class="detail-list">
-            <li>No cryptography, signatures, commitments, or proofs are implemented in `refapp-mock-v0`.</li>
+            <li>No cryptography, signatures, commitments, or proofs are implemented in <code>refapp-mock-v0</code>.</li>
             <li>Cross-verifier unlinkability is a draft goal (not an achieved property) pending D5.</li>
             <li>Rating truthfulness, Sybil resistance, and global traffic-analysis anonymity are out of scope.</li>
           </ul>
@@ -145,8 +160,8 @@
         <div class="panel-intro">
           <h2 id="heading-reputation">2. Reputation Threshold &amp; Selective Disclosure Explorer</h2>
           <p>
-            Profile R0 evaluates integer ratings in [0, 100] via `N &gt;= M`, `N &gt; 0`, and `S &gt;= T * N`.
-            Passing R0 outputs `arithmetic_gate: PASS` and never `status: VALID`.
+            Profile R0 evaluates integer ratings in [0, 100] via <code>N &gt;= M</code>, <code>N &gt; 0</code>, and <code>S &gt;= T * N</code>.
+            Passing R0 outputs <code>arithmetic_gate: PASS</code> and never <code>status: VALID</code>.
           </p>
         </div>
       </div>
@@ -158,7 +173,7 @@
           <h2 id="heading-lifecycle">3. Pseudonymous Identity &amp; Lifecycle Workbench</h2>
           <p>
             Authorization and contribution state machines enforce explicit transitions, duplicate-consume rejection
-            (`DUPLICATE_AUTHORIZATION`), and terminal-state absorption under `lifecycle_gate`.
+            (<code>DUPLICATE_AUTHORIZATION</code>), and terminal-state absorption under <code>lifecycle_gate</code>.
           </p>
         </div>
       </div>
@@ -169,9 +184,9 @@
         <div class="panel-intro">
           <h2 id="heading-verifier">4. Verifier Policy, Freshness &amp; Replay Inspector</h2>
           <p>
-            Evaluates P06 version gates, P02 policy &amp; audience binding, `[issued_at, expires_at)` freshness,
-            and live in-memory `ChallengeStore` replay detection. `verify_presentation` and `validate_credential`
-            fail closed pending D3 and D4.
+            Evaluates P06 version gates, P02 policy &amp; audience binding, <code>[issued_at, expires_at)</code> freshness,
+            live in-memory <code>ChallengeStore</code> replay detection, and full P10 pipeline precedence.
+            <code>verify_presentation</code> and <code>validate_credential</code> fail closed pending D3 and D4.
           </p>
         </div>
       </div>
@@ -182,8 +197,8 @@
         <div class="panel-intro">
           <h2 id="heading-messaging">5. Expiring Messaging &amp; Evidence Preservation (CR-COM-001 Sandbox)</h2>
           <p>
-            Conversational messages under `AfterSend`, `AfterRead`, and `NoExpiry` expire independently from
-            durable `ReputationEvidence` records, which remain intact after message purge.
+            Conversational messages under <code>AfterSend</code>, <code>AfterRead</code>, and <code>NoExpiry</code> expire independently from
+            durable <code>ReputationEvidence</code> records, which remain intact after message purge.
           </p>
         </div>
       </div>
@@ -194,8 +209,8 @@
         <div class="panel-intro">
           <h2 id="heading-scenarios">6. Demo Scenarios Runner (DS-001..DS-025) &amp; JSON Export</h2>
           <p>
-            Covers all 25 scenarios from `docs/reference-app/demo-scenarios.md`: DS-001..DS-020 fixture gates
-            plus DS-021..DS-025 GAP scenarios (`GAP-D`, `GAP-R`, `GAP-C`, `GAP-T`).
+            Covers all 25 scenarios from <code>docs/reference-app/demo-scenarios.md</code>: DS-001..DS-020 fixture gates
+            plus DS-021..DS-025 GAP scenarios (<code>GAP-D</code>, <code>GAP-R</code>, <code>GAP-C</code>, <code>GAP-T</code>).
           </p>
         </div>
       </div>
@@ -222,7 +237,7 @@
     </div>
     <div class="cdl-brand-meta">
       <span class="cdl-exit-note">
-        Exit boundary: external links open `djshellshoxxx.github.io` in a new tab (`rel="noopener noreferrer"`).
+        Exit boundary: external links open <code>djshellshoxxx.github.io</code> in a new tab (<code>rel="noopener noreferrer"</code>).
         Local studio inputs never leave your browser.
       </span>
     </div>

@@ -1,8 +1,9 @@
 /**
  * Panel 5 — Expiring Messaging & Evidence Preservation (CR-COM-001 Sandbox)
+ * Delegates every retention decision directly to sdk/wasm-ts via sdk-bridge.mjs.
  */
 
-import { evaluate_retention } from "../sdk-bridge.mjs";
+import { init, evaluateRetention, evaluate_retention, handle_release } from "../sdk-bridge.mjs";
 import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
 
 function createInitialMessages() {
@@ -106,6 +107,30 @@ export function initMessagingPanel(container, announce) {
   const invariantBanner = el("div", { class: "card" });
   const outputBox = el("div", { class: "result-panel" });
 
+  function testEvidencePurgeRejection() {
+    const handle = init({
+      supportedMajor: 1,
+      capabilities: ["mock"],
+      limits: { maxInputBytes: 65536, maxListLength: 256 },
+    });
+    try {
+      const rejection = evaluateRetention(handle, {
+        recordClass: "reputation_evidence",
+        policy: { mode: "no_expiry" },
+        sentAt: 1000,
+        readAt: null,
+        now,
+        requestedAction: "purge",
+      });
+      renderEnvelopeResult(outputBox, rejection, {
+        heading: "CR-COM-001 Fail-Closed Test: ReputationEvidence Purge Attempt",
+      });
+      announce(`ReputationEvidence purge rejected: ${rejection.status} / ${rejection.reason}`);
+    } finally {
+      handle_release(handle);
+    }
+  }
+
   function render() {
     clockInput.value = String(now);
     clockRange.value = String(now);
@@ -143,7 +168,7 @@ export function initMessagingPanel(container, announce) {
     );
     invariantBanner.appendChild(
       el("p", {
-        text: "Conversational message expiry (AfterSend / AfterRead) operates strictly on ephemeral chat payloads. Separate ReputationEvidence records remain RETAINED_INTACT so sellers/buyers cannot erase reputation history by enabling disappearing messages.",
+        text: "Conversational message expiry (AfterSend / AfterRead) is evaluated via sdk/wasm-ts evaluateRetention() strictly on ephemeral chat payloads. Separate ReputationEvidence records remain RETAINED_INTACT.",
       })
     );
 
@@ -234,7 +259,7 @@ export function initMessagingPanel(container, announce) {
     el("div", { class: "panel-intro" }, [
       el("h2", { text: "5. Expiring Messaging & Evidence Preservation (CR-COM-001 Sandbox)" }),
       el("p", {
-        text: "Simulate AfterSend, AfterRead, and NoExpiry conversational schedules alongside an isolated ReputationEvidence ledger. Message purge never invalidates or deletes reputation evidence.",
+        text: "Simulate AfterSend, AfterRead, and NoExpiry conversational schedules via sdk/wasm-ts evaluateRetention() alongside an isolated ReputationEvidence ledger.",
       }),
     ])
   );
@@ -276,6 +301,12 @@ export function initMessagingPanel(container, announce) {
             render();
             announce(`Clock advanced to ${now}s`);
           },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gap",
+          text: "Attempt Purge on ReputationEvidence (Verify Rejection)",
+          onClick: testEvidencePurgeRejection,
         }),
         el("button", {
           type: "button",

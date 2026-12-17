@@ -1,0 +1,232 @@
+/**
+ * TypeScript declarations for @cipherrep/sdk-v0 (PROVISIONAL / NONCRYPTOGRAPHIC).
+ * Contract source: sdk/contracts/contract.v0.json
+ * Target mapping:  sdk/contracts/targets/wasm-typescript.md
+ */
+
+export const MAX_SAFE_INT: number;
+export const MIN_SAFE_INT: number;
+
+export type VerifierStatus =
+  | "VALID"
+  | "INVALID"
+  | "UNSUPPORTED"
+  | "STALE"
+  | "INDETERMINATE"
+  | "CONTINUE";
+
+export type ErrorCategory =
+  | "INVALID_INPUT"
+  | "UNSUPPORTED"
+  | "STALE"
+  | "INDETERMINATE"
+  | "CONFLICT"
+  | "CAPABILITY_UNAVAILABLE";
+
+export type ErrorCode =
+  | "INVALID_ENCODING"
+  | "INVALID_SIGNATURE"
+  | "INVALID_PROOF"
+  | "INVALID_ELIGIBILITY"
+  | "DUPLICATE_AUTHORIZATION"
+  | "AGGREGATE_MISMATCH"
+  | "INCOMPLETE_SNAPSHOT"
+  | "POLICY_MISMATCH"
+  | "AUDIENCE_MISMATCH"
+  | "EXPIRED_PRESENTATION"
+  | "REVOKED_CREDENTIAL"
+  | "UNSUPPORTED_VERSION"
+  | "UNSUPPORTED_SUITE"
+  | "UNSUPPORTED_CRITICAL_FIELD"
+  | "STALE_SNAPSHOT"
+  | "TRUST_DATA_UNAVAILABLE"
+  | "INVALID_TRANSITION"
+  | "NOT_YET_VALID"
+  | "REPLAYED_CHALLENGE"
+  | "INVALID_INPUT"
+  | "CAPABILITY_UNAVAILABLE"
+  | "AUTHORIZATION_ALREADY_CONSUMED";
+
+export type LifecycleMachine =
+  | "authorization"
+  | "contribution"
+  | "snapshot"
+  | "presentation";
+
+export interface ErrorModelEntry {
+  readonly code: ErrorCode;
+  readonly category: ErrorCategory;
+  readonly verifierStatus: Exclude<VerifierStatus, "VALID" | "CONTINUE"> | null;
+  readonly proposed: boolean;
+}
+
+export const ERROR_MODEL: readonly ErrorModelEntry[];
+
+export interface ResourceLimits {
+  maxInputBytes: number;
+  maxListLength: number;
+}
+
+export interface ClientConfig {
+  supportedMajor: number;
+  knownCriticalFields?: string[];
+  capabilities: string[];
+  limits: ResourceLimits;
+}
+
+export interface VersionClaim {
+  major: number;
+  minor: number;
+  criticalFields: string[];
+}
+
+export interface VersionDecision {
+  accepted: boolean;
+  reasonCode: ErrorCode | null;
+}
+
+export interface VerificationResult {
+  readonly status: VerifierStatus;
+  readonly reason: ErrorCode | null;
+  readonly policyId: string | null;
+  readonly checksPassed: readonly string[];
+  readonly mock: boolean;
+  readonly authorizesClaim: boolean;
+}
+
+export interface PresentedBinding {
+  policyId: string;
+  domainId: string;
+  suiteId: string;
+  audienceId: string;
+}
+
+export interface FreshnessPresentation {
+  issuedAt: number;
+  expiresAt: number;
+  snapshotTime: number;
+  challengeId: string;
+}
+
+export interface LifecycleEvent {
+  machine: LifecycleMachine;
+  currentState: string;
+  event: string;
+}
+
+export interface LifecycleResult {
+  readonly nextState: string;
+  readonly idempotentReplay: boolean;
+}
+
+export interface SnapshotRef {
+  snapshotId: string;
+  epoch: number;
+  policyVersion: string;
+}
+
+export interface PresentationInput {
+  /** Opaque bytes blocked by D3 and D4; never parsed. */
+  presentation: Uint8Array;
+  challenge: Uint8Array;
+  audience: string;
+  snapshot: SnapshotRef;
+  nowUnixSeconds: number;
+}
+
+export interface CredentialInput {
+  /** Opaque bytes blocked by D3 and D4; never parsed. */
+  credentialBytes: Uint8Array;
+}
+
+export interface ConformanceResult {
+  readonly fixtureId: string;
+  readonly status: VerifierStatus;
+  readonly reason: ErrorCode | null;
+  readonly finalState: string | null;
+}
+
+export class CipherRepError extends Error {
+  readonly code: ErrorCode;
+  readonly category: ErrorCategory;
+  readonly blockedBy: readonly string[];
+  constructor(
+    code: ErrorCode,
+    category: ErrorCategory,
+    message: string,
+    blockedBy?: readonly string[]
+  );
+}
+
+export class ClientHandle {
+  readonly supportedMajor: number;
+  readonly limits: Readonly<ResourceLimits>;
+  readonly capabilities: readonly string[];
+  free(): void;
+}
+
+export class PolicyHandle {
+  readonly policyId: string;
+  readonly domainId: string;
+  readonly audienceId: string;
+  readonly allowedSuites: readonly string[];
+  readonly threshold: number;
+  readonly minimumCount: number;
+  readonly maxSnapshotAge: number;
+  free(): void;
+}
+
+export function init(config: ClientConfig): ClientHandle;
+export function handleRelease(handle: ClientHandle | PolicyHandle): void;
+export function negotiateVersion(
+  handle: ClientHandle,
+  major: number,
+  minor: number,
+  criticalFields?: readonly string[]
+): VerificationResult;
+export function negotiateVersionClaim(
+  handle: ClientHandle,
+  claim: VersionClaim
+): VersionDecision;
+export function loadPolicy(
+  handle: ClientHandle,
+  policyJson: string | Uint8Array
+): PolicyHandle;
+export function evaluatePolicy(
+  handle: ClientHandle,
+  policy: PolicyHandle,
+  ratings: readonly number[]
+): VerificationResult;
+export function checkPolicyBinding(
+  handle: ClientHandle,
+  policy: PolicyHandle,
+  presented: PresentedBinding
+): VerificationResult;
+export function checkFreshness(
+  handle: ClientHandle,
+  policy: PolicyHandle,
+  presentation: FreshnessPresentation,
+  now: number,
+  seenChallenges?: readonly string[]
+): VerificationResult;
+export function lifecycleApplyEvent(
+  handle: ClientHandle,
+  event: LifecycleEvent
+): LifecycleResult;
+/** BLOCKED by D3 and D4: always throws CipherRepError("CAPABILITY_UNAVAILABLE"). */
+export function verifyPresentation(
+  handle: ClientHandle,
+  policy: PolicyHandle,
+  input: PresentationInput
+): never;
+/** BLOCKED by D3 and D4: always throws CipherRepError("CAPABILITY_UNAVAILABLE"). */
+export function validateCredential(
+  handle: ClientHandle,
+  input: CredentialInput
+): never;
+export function conformanceRun(
+  handle: ClientHandle,
+  profile: string,
+  fixtureJson: string | Uint8Array
+): ConformanceResult;
+export function parseStrictIJson(input: string | Uint8Array): unknown;

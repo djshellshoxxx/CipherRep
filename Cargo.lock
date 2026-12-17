@@ -21,6 +21,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cipherrep-ffi"
+version = "0.1.0"
+dependencies = [
+ "cipherrep-sdk",
+]
+
+[[package]]
 name = "cipherrep-lifecycle"
 version = "0.1.0"
 dependencies = [
@@ -33,6 +40,18 @@ version = "0.1.0"
 dependencies = [
  "cipherrep-types",
  "num-bigint",
+]
+
+[[package]]
+name = "cipherrep-sdk"
+version = "0.1.0"
+dependencies = [
+ "cipherrep-lifecycle",
+ "cipherrep-reputation",
+ "cipherrep-types",
+ "cipherrep-verifier",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

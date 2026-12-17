@@ -1,0 +1,215 @@
+/*
+ * C11 ABI verification harness for libcipherrep_ffi.
+ * Exercises all exported symbols, buffer ownership rules, error tables,
+ * fail-closed D3/D4 operations, and conformance execution.
+ */
+
+#include "cipherrep.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void test_version_and_tables(void) {
+    assert(cr_abi_version() == CR_ABI_VERSION);
+    assert(strcmp(cr_error_code_str(CR_OK), "OK") == 0);
+    assert(strcmp(cr_error_code_str(CR_ERR_INVALID_ENCODING), "INVALID_ENCODING") == 0);
+    assert(strcmp(cr_error_code_str(CR_ERR_CAPABILITY_UNAVAILABLE), "CAPABILITY_UNAVAILABLE") == 0);
+    assert(strcmp(cr_error_code_str(CR_ERR_AUTHORIZATION_ALREADY_CONSUMED), "AUTHORIZATION_ALREADY_CONSUMED") == 0);
+    assert(strcmp(cr_error_category(CR_ERR_AUTHORIZATION_ALREADY_CONSUMED), "CONFLICT") == 0);
+    assert(strcmp(cr_error_category(CR_ERR_CAPABILITY_UNAVAILABLE), "CAPABILITY_UNAVAILABLE") == 0);
+    assert(strcmp(cr_error_category(CR_ERR_EXPIRED_PRESENTATION), "STALE") == 0);
+    assert(strcmp(cr_status_str(CR_STATUS_VALID), "VALID") == 0);
+    assert(strcmp(cr_status_str(CR_STATUS_CONTINUE), "CONTINUE") == 0);
+    assert(strcmp(cr_status_str(999), "UNKNOWN") == 0);
+}
+
+static void test_all_operations(void) {
+    const char *known[] = {"policy-id", "audience"};
+    const char *caps[] = {"clock", "storage"};
+    cr_init_config_t cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 1024 * 1024,
+        .max_list_length = 1000,
+        .known_critical_fields = known,
+        .known_critical_count = 2,
+        .capabilities = caps,
+        .capabilities_count = 2,
+    };
+
+    cr_client_t *client = NULL;
+    assert(cr_init(&cfg, &client) == CR_OK);
+    assert(client != NULL);
+
+    /* NULL and bad struct_size safety */
+    cr_init_config_t bad_cfg = cfg;
+    bad_cfg.struct_size = 1;
+    cr_client_t *bad_client = NULL;
+    assert(cr_init(&bad_cfg, &bad_client) == CR_ERR_INVALID_INPUT);
+    assert(bad_client == NULL);
+
+    /* Version negotiation */
+    cr_verification_result_t vres = {.struct_size = sizeof(cr_verification_result_t)};
+    const char *crit_ok[] = {"policy-id"};
+    assert(cr_negotiate_version(client, 1, 5, crit_ok, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_CONTINUE);
+    assert(vres.reason == 0);
+    assert(vres.mock == true);
+
+    const char *crit_bad[] = {"future-ext"};
+    assert(cr_negotiate_version(client, 1, 0, crit_bad, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_CRITICAL_FIELD);
+
+    assert(cr_negotiate_version(client, 2, 0, crit_bad, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_VERSION);
+
+    /* Policy load + caller-allocated out-buffer cr_policy_id */
+    const char *policy_json =
+        "{\"policy_id\":\"market-trade-v1\",\"domain_id\":\"marketplace.trade\","
+        "\"audience_id\":\"verifier-1\",\"allowed_suites\":[\"suite-a\"],"
+        "\"threshold\":90,\"minimum_count\":2,\"max_snapshot_age\":100,"
+        "\"protocol_major\":1}";
+    cr_policy_t *policy = NULL;
+    assert(cr_policy_load(client, (const uint8_t *)policy_json, strlen(policy_json), &policy) == CR_OK);
+    assert(policy != NULL);
+
+    /* Duplicate-key JSON rejected */
+    const char *dup_json =
+        "{\"policy_id\":\"a\",\"policy_id\":\"b\",\"domain_id\":\"d\",\"audience_id\":\"v\","
+        "\"allowed_suites\":[],\"threshold\":50,\"minimum_count\":1,\"max_snapshot_age\":0}";
+    cr_policy_t *dup_pol = NULL;
+    assert(cr_policy_load(client, (const uint8_t *)dup_json, strlen(dup_json), &dup_pol) == CR_ERR_INVALID_ENCODING);
+    assert(dup_pol == NULL);
+
+    /* Caller-allocated out-buffer sizing protocol */
+    size_t needed = 0;
+    char tiny[4] = {'X', 'X', 'X', 'X'};
+    assert(cr_policy_id(policy, tiny, sizeof(tiny), &needed) == CR_ERR_BUFFER_TOO_SMALL);
+    assert(tiny[0] == 'X'); /* wrote nothing on BUFFER_TOO_SMALL */
+    assert(needed == strlen("market-trade-v1") + 1);
+    char id_buf[64];
+    size_t written = 0;
+    assert(cr_policy_id(policy, id_buf, sizeof(id_buf), &written) == CR_OK);
+    assert(written == strlen("market-trade-v1"));
+    assert(strcmp(id_buf, "market-trade-v1") == 0);
+
+    /* Mock R0 evaluate_policy */
+    const int64_t ratings_ok[] = {90, 95};
+    assert(cr_evaluate_policy(client, policy, ratings_ok, 2, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_VALID);
+    assert(vres.reason == 0);
+    assert(vres.mock == true);
+
+    const int64_t ratings_low[] = {80, 85};
+    assert(cr_evaluate_policy(client, policy, ratings_low, 2, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_POLICY_MISMATCH);
+
+    /* Policy binding */
+    cr_presented_binding_t binding = {
+        .struct_size = sizeof(cr_presented_binding_t),
+        .policy_id = "market-trade-v1",
+        .domain_id = "marketplace.trade",
+        .suite_id = "suite-a",
+        .audience_id = "verifier-1",
+    };
+    assert(cr_check_policy_binding(client, policy, &binding, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_CONTINUE);
+
+    binding.suite_id = "suite-unknown";
+    assert(cr_check_policy_binding(client, policy, &binding, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_SUITE);
+
+    /* Freshness */
+    cr_freshness_presentation_t pres = {
+        .struct_size = sizeof(cr_freshness_presentation_t),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = "c-new",
+    };
+    const char *seen[] = {"c-old"};
+    assert(cr_check_freshness(client, policy, &pres, 1500, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_CONTINUE);
+
+    pres.challenge_id = "c-old";
+    assert(cr_check_freshness(client, policy, &pres, 1500, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_REPLAYED_CHALLENGE);
+
+    /* Lifecycle */
+    cr_lifecycle_event_t lev = {
+        .struct_size = sizeof(cr_lifecycle_event_t),
+        .machine = "authorization",
+        .current_state = "created",
+        .event = "issued",
+    };
+    cr_lifecycle_result_t lres = {.struct_size = sizeof(cr_lifecycle_result_t)};
+    assert(cr_lifecycle_apply_event(client, &lev, &lres) == CR_OK);
+    assert(lres.next_state.data != NULL);
+    assert(strcmp((const char *)lres.next_state.data, "issued") == 0);
+    assert(lres.idempotent_replay == false);
+    cr_free_buffer(lres.next_state);
+
+    lev.current_state = "consumed";
+    lev.event = "consumed";
+    assert(cr_lifecycle_apply_event(client, &lev, &lres) == CR_ERR_AUTHORIZATION_ALREADY_CONSUMED);
+    assert(lres.next_state.data == NULL);
+
+    /* Blocked D3/D4 operations ALWAYS fail closed */
+    const uint8_t opaque[] = {0xde, 0xad, 0xbe, 0xef};
+    cr_presentation_input_t p_in = {
+        .struct_size = sizeof(cr_presentation_input_t),
+        .presentation_bytes = opaque,
+        .presentation_len = sizeof(opaque),
+        .challenge_bytes = opaque,
+        .challenge_len = sizeof(opaque),
+        .audience = "verifier-1",
+        .snapshot_id = "snap-1",
+        .snapshot_epoch = 1,
+        .snapshot_policy_version = "v1",
+        .now_unix_seconds = 1700000000,
+    };
+    assert(cr_verify_presentation(client, policy, &p_in, &vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+
+    cr_credential_input_t c_in = {
+        .struct_size = sizeof(cr_credential_input_t),
+        .credential_bytes = opaque,
+        .credential_len = sizeof(opaque),
+    };
+    assert(cr_validate_credential(client, &c_in, &vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+
+    /* Conformance run */
+    const char *fx =
+        "{\"fixture_id\":\"life-auth-double-consume\",\"profile\":\"P05-lifecycle\","
+        "\"input\":{\"machine\":\"authorization\",\"events\":[\"issued\",\"consumed\",\"consumed\"]}}";
+    cr_conformance_result_t cres = {.struct_size = sizeof(cr_conformance_result_t)};
+    assert(cr_conformance_run(client, "P05-lifecycle", (const uint8_t *)fx, strlen(fx), &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "life-auth-double-consume") == 0);
+    assert(cres.status == CR_STATUS_INVALID);
+    assert(cres.reason == CR_ERR_DUPLICATE_AUTHORIZATION);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    /* Null frees are safe no-ops */
+    cr_buffer_t empty = {.data = NULL, .len = 0};
+    cr_free_buffer(empty);
+    cr_policy_free(NULL);
+    cr_handle_free(NULL);
+
+    cr_policy_free(policy);
+    cr_handle_free(client);
+}
+
+int main(void) {
+    test_version_and_tables();
+    test_all_operations();
+    printf("PASS: sdk/c/test_c_abi.c verified all C ABI operations and safety checks\n");
+    return 0;
+}

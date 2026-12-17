@@ -2,9 +2,9 @@
 
 Status: research drafts. Every decision record here is PROPOSED. None is accepted. No suite is selected. No ADR is accepted or changed. No code, benchmark, or measured number is claimed.
 
-Source baseline: R6 recon (the lane R6 recon notes (working notes, not committed to this repository), base commit 96145ed). Repo claims were re-read this session at: `docs/adr/0002-homomorphic-encryption.md:3,8`, `spec/protocol.md:84`, `spec/aggregation-integrity.md:11`.
+Source baseline: R6 recon (the lane R6 recon notes (working notes, not committed to this repository), base commit 96145ed) for DR-0001..0005; primary-source fetches on 2026-12-17 for DR-0006..0008. Repo claims re-read in the worktree include `docs/adr/0002-homomorphic-encryption.md:3,8`, `docs/adr/0001-language-neutral-protocol.md:12`, `docs/adr/0007-native-ratings-only.md:1-10`, `docs/adr/0008-product-policy-defaults.md:10,23`, `spec/protocol.md:63-69,84`, `spec/aggregation-integrity.md:11`, `spec/wire-format.md:11`, `spec/identifiers-and-policy.md:3,13`, and `spec/versioning-and-compatibility.md:41`.
 
-Access date for all fetched sources: 2026-12-16.
+Access date for fetched sources: 2026-12-16 (C1–C15) and 2026-12-17 (C16–C31).
 
 ## 1. Method
 
@@ -54,6 +54,26 @@ Claim IDs match the R6 numbering in the task (1)-(8), plus the extra claims need
 | C13 | BBS is pairing-based (BLS12-381), per-presentation unlinkability | UNVERIFIED | none | n/a | Not read in the draft text this session. |
 | C14 | Size and time of any candidate (proofs, prove/verify, WASM) | UNVERIFIED | none | n/a | No source. No benchmark run. |
 | C15 | Zama threshold support for tfhe-rs | UNVERIFIED | none | n/a | Same as C2b. |
+| C16 | RFC 8949 (STD 94, Dec 2020) defines Deterministically Encoded CBOR (§4.2.1: shortest heads, definite-length, bytewise map-key order, no duplicate keys), major types (-2^64..2^64-1), and tags 0/1/2/3 | VERIFIED | https://www.rfc-editor.org/rfc/inline-errata/rfc8949.html | 2026-12-17 | Used in DR-0006. |
+| C16a | `draft-ietf-cbor-cde-13` (expired Oct 2025 draft) profiles CBOR Common Deterministic Encoding (CDE) and notes decoders must check deterministic encoding (CDE-checking decoders) | VERIFIED | https://datatracker.ietf.org/doc/html/draft-ietf-cbor-cde-13 | 2026-12-17 | Expired Internet-Draft; normative rules pin RFC 8949 §4.2.1. |
+| C17 | RFC 8785 (Informational, June 2020) defines JCS using ECMAScript number formatting, UTF-16 code-unit property sorting, I-JSON constraints, and immutable string subtypes | VERIFIED | https://www.hjp.at/doc/rfc/rfc8785.html | 2026-12-17 | Used in DR-0006. |
+| C17a | RFC 7493 (Proposed Standard, March 2015) defines I-JSON: forbids duplicate names and lone surrogates; `[-(2^53)+1, (2^53)-1]` exact integer range; recommends string encoding for 64-bit ints, RFC 3339 timestamps, and base64url binary data | VERIFIED | https://greenbytes.de/tech/specs/rfc7493.html | 2026-12-17 | Used in DR-0006. |
+| C18 | Protobuf documentation states "Proto Serialization Is Not Canonical" and "Deterministic is not Canonical" (unknown-field wire-type ambiguity and undefined field ordering) | VERIFIED | https://protobuf.dev/programming-guides/serialization-not-canonical/ | 2026-12-17 | Used in DR-0006. |
+| C19 | Rust CBOR crates: `ciborium` 0.2.2 (`Apache-2.0`, liberal decoder per Robustness Principle); `minicbor` 2.3.1 (`BlueOak-1.0.0`, `no_std`, updated 2026-10-18); `serde_cbor` 0.11.2 (`MIT OR Apache-2.0`, archived Aug 2021) | VERIFIED | https://docs.rs/ciborium ; https://github.com/enarx/ciborium ; https://docs.rs/minicbor/latest/minicbor/bytes/index.html ; https://docs.rs/crate/serde_cbor/latest | 2026-12-17 | Exclude archived `serde_cbor`. `ciborium` requires strict CDE wrapper on decode. |
+| C19a | Non-Rust deterministic CBOR / JCS libraries (Python, Go, TS/WASM) and EVM adapter integration | UNVERIFIED | none | n/a | Must be verified before M3 cross-language vectors. |
+| C20 | Repo wire-format baseline (`spec/wire-format.md:11`, `spec/protocol.md:63-69`, `spec/identifiers-and-policy.md:3,13`, `spec/versioning-and-compatibility.md:41`, `docs/adr/0007-native-ratings-only.md:1-10`) | VERIFIED (repo) | spec/wire-format.md:11 ; spec/protocol.md:63-69 ; spec/identifiers-and-policy.md:3,13 ; spec/versioning-and-compatibility.md:41 | 2026-12-17 | Note `ADR-0007` is native ratings only; wire-format ADR needs an unused ADR number. |
+| C21 | RFC 8439 (Informational, June 2018) specifies `AEAD_CHACHA20_POLY1305` (256-bit key, 96-bit nonce, 128-bit tag, ARX constant-time design; nonce reuse leaks plaintext XOR and Poly1305 key; no tag truncation) | VERIFIED | https://www.hjp.at/(en)/doc/rfc/rfc8439.html | 2026-12-17 | Used in DR-0007. |
+| C21a | `draft-irtf-cfrg-xchacha-03` defines `AEAD_XChaCha20_Poly1305` (192-bit nonce via HChaCha20); Dead/Expired IRTF draft with no formal IETF standing | VERIFIED | https://datatracker.ietf.org/doc/draft-irtf-cfrg-xchacha/03/ | 2026-12-17 | Widely deployed (e.g., libsodium, RustCrypto) despite expired draft status. |
+| C22 | NIST SP 800-38D (Final, Nov 2007; under revision in SP 800-38D Rev. 1) specifies GCM/GMAC block cipher modes | VERIFIED | https://csrc.nist.gov/pubs/sp/800/38/d/final ; https://csrc.nist.gov/news/2024/nist-to-revise-sp-80038d-gcm-and-gmac-modes | 2026-12-17 | Used in DR-0007. |
+| C23 | Noise Protocol Framework Rev 34 (`official/unstable`, 2018-07-11): `XX`/`IK` patterns, 65535-byte max message, 64-bit counter nonce, `Rekey()`, handshake hash `h`, weak vs strong FS | VERIFIED | https://noiseprotocol.org/noise.html | 2026-12-17 | Used in DR-0007. |
+| C24 | Signal Double Ratchet Rev 4 (2025-11-04): KDF chain FS + DH ratchet PCS, bounded `MKSKIPPED`, §8.1 storage deletion caveat, §8.11 harvest-now-decrypt-later note | VERIFIED | https://signal.org/docs/specifications/doubleratchet/ | 2026-12-17 | Used in DR-0007. |
+| C25 | RFC 9420 (Proposed Standard, July 2023) specifies Messaging Layer Security (MLS) protocol for group key agreement | VERIFIED | https://www.rfc-editor.org/info/rfc9420/ | 2026-12-17 | Scope/status verified; internal TreeKEM mechanics not fetched in full. |
+| C26 | RustCrypto / dalek crates: `chacha20poly1305` 0.11.0 (`Apache-2.0 OR MIT`, NCC Group audit), `aes-gcm` 0.11.1 (`Apache-2.0 OR MIT`, NCC Group audit), `x25519-dalek` 3.0.0 (`BSD-3-Clause`, 2026-07-06, legacy repo archived), `hkdf` 0.13.0 (`Apache-2.0 OR MIT`), `sha2` 0.11.3 (`Apache-2.0 OR MIT`), `zeroize` 1.9.2 (`Apache-2.0 OR MIT`, explicit register/stack/microarch caveats), `subtle` 2.6.1 (`BSD-3-Clause`, release-mode constant-time caveat) | VERIFIED | https://docs.rs/chacha20poly1305 ; https://docs.rs/aes-gcm ; https://docs.rs/crate/x25519-dalek/latest ; https://docs.rs/hkdf/ ; https://docs.rs/sha2 ; https://docs.rs/zeroize/latest/zeroize/ ; https://docs.rs/subtle | 2026-12-17 | NCC Group audit predates 0.11.x releases; diff/re-audit required under DR-0005. |
+| C27 | RFC 4086 (BCP 106, June 2005) randomness requirements for security; warns pseudo-random processes yield pseudo-security for keys/OTP | VERIFIED | https://www.rfc-editor.org/info/rfc4086/ | 2026-12-17 | Used in DR-0008. |
+| C28 | RFC 2104 (Informational, Feb 1997) defines HMAC keyed-hashing for message authentication | VERIFIED | https://www.rfc-editor.org/info/rfc2104/ | 2026-12-17 | Used in DR-0008 for OTP integrity boundary. |
+| C29 | VeraCrypt Hidden Volume & Security Requirements: multi-snapshot sector diff leakage, OS temp/swap/log/activation leaks, journaling FS, explicit warning against SSD/flash wear-leveling | VERIFIED | https://veracrypt.io/en/Hidden%20Volume.html ; https://veracrypt.io/en/Security%20Requirements%20for%20Hidden%20Volumes.html | 2026-12-17 | Used in DR-0008. |
+| C30 | Wei et al. (USENIX FAST '11) empirical finding that HDD individual-file sanitization fails on SSDs and built-in firmware commands are sometimes misimplemented | VERIFIED | https://www.usenix.org/events/fast11/tech/techAbstracts.html | 2026-12-17 | Used in DR-0008. |
+| C31 | NIST SP 800-88 Rev. 2 (Sept 2025) flash/SSD media sanitization guidelines | SNIPPET | https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-88r2.pdf | not fetched | PDF not fetched in full. |
 
 Unfetched URLs carried from R6 (all UNVERIFIED, none used for a decision):
 - https://datatracker.ietf.org/doc/draft-irtf-cfrg-bbs-blind-signatures/ (UNVERIFIED, not fetched)
@@ -192,6 +212,9 @@ UNVERIFIED for every candidate (C14). Owner must not treat any number here as re
 - DR-0003.md: presentation scheme and unlinkability (maps R6 DR-R6-03, ADR-0005)
 - DR-0004.md: proof system (maps R6 DR-R6-04, ADR-0003)
 - DR-0005.md: library admission rule (maps R6 DR-R6-05)
+- DR-0006.md: canonical wire encoding and domain separation (maps gate D4, `spec/wire-format.md`, `docs/adr/0001-language-neutral-protocol.md:12`)
+- DR-0007.md: secure communications — AEAD, optional forward secrecy, and expiring messaging (maps CR-COM-001; isolated experimental pending audit)
+- DR-0008.md: experimental profiles isolation boundary — One-Time Pad (OTP) and deniable storage (maps CR-COM-001; DISABLED / RESEARCH-ONLY / UNQUALIFIED)
 
 All are PROPOSED. Owner acceptance is required. None selects a suite.
 
@@ -202,4 +225,7 @@ All are PROPOSED. Owner acceptance is required. None selects a suite.
 - Do not weaken integrity to gain privacy. Privacy changes must keep the D1 and soundness obligations.
 - License gates are explicit: tfhe-rs commercial use requires a Zama patent license (C2a). This is a gate, not a footnote.
 - Gate mismatch: ADR-0005 (unlinkability and nullifier privacy) overlaps D2 (identity unlinkability) and D5 (presentation unlinkability). Owner must assign it.
+- ADR numbering note: `docs/adr/0007-native-ratings-only.md` is already assigned to native-only ratings; wire-format acceptance (DR-0006 / Gate D4) requires assigning an unused ADR number.
+- Compartment separation: CR-COM-001 messaging and local retention expiry (DR-0007) MUST remain strictly isolated from reputation credentials, snapshots, and evidence.
+- Experimental isolation: OTP and deniable storage (DR-0008) remain DISABLED / RESEARCH-ONLY / UNQUALIFIED pending formal threat modeling, hardware/OS qualification, and external audit.
 - Nothing here claims anonymity, security, or production readiness.

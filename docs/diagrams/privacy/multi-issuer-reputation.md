@@ -1,16 +1,19 @@
 # Multi-issuer reputation
 
-> **Conceptual diagram — implementation-independent.** This is intended behavior, not a claim that cryptographic construction or deployment choices have been finalized.
+> **Conceptual diagram — implementation-independent.** This is intended behavior, not a claim that cryptographic construction or deployment choices have been finalized. Completeness across issuers (D1) and cryptographic proofs (D3/D4) remain UNRESOLVED.
 
 ```mermaid
 flowchart TD
  A["🏪 Trusted issuer A"] --> C["🗂️ Eligible domain-specific contributions"]
  B["🏪 Trusted issuer B"] --> C
+ K["❔ Completeness input and omission check (D1 UNRESOLVED)"] --> S["🔒 Authenticated aggregate snapshot"]
  C --> P["📜 Explicit composition policy"]
- P --> S["🔒 Authenticated aggregate snapshot"]
- S --> H["👤 Holder proof"]
+ P --> S
+ S --> H["👤 Holder proof (D3/D4 UNRESOLVED)"]
  H --> V["🛡️ Verifier applies own issuer policy"]
 ```
+
+> **RF-12 caveat:** Without a resolved canonical completeness mechanism (**D1 UNRESOLVED**), a holder or aggregator could omit unfavorable ratings from one or more issuers. Until D1 is resolved, multi-issuer aggregates MUST NOT be claimed as complete reputation.
 
 ## Visual legend
 

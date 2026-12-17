@@ -33,6 +33,7 @@ Icons are **generic visual cues**, not claims of a specific UI, algorithm, trust
 - [Offline verification](diagrams/developer/offline-verification.md)
 
 ### protocol
+- [End-to-end verification pipeline and compartment separation](diagrams/protocol/end-to-end-pipeline.md)
 - [Protocol message flow](diagrams/protocol/message-flow.md)
 - [Credential validation pipeline](diagrams/protocol/credential-validation.md)
 - [Proof request and response](diagrams/protocol/proof-request-response.md)

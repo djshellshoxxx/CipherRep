@@ -1,0 +1,47 @@
+{
+  "manifestVersion": 1,
+  "id": "example-domain-module",
+  "version": "0.1.0",
+  "layer": "domain",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-types"
+    ],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p example-domain-module --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p example-domain-module --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": "examples/basic.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

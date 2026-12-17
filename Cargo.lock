@@ -35,6 +35,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cipherrep-refapp"
+version = "0.1.0"
+dependencies = [
+ "cipherrep-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cipherrep-reputation"
 version = "0.1.0"
 dependencies = [

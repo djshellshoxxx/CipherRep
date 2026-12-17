@@ -8,6 +8,7 @@
     "cipherrep-lifecycle": "domain",
     "cipherrep-sdk": "adapter",
     "cipherrep-ffi": "composition",
+    "cipherrep-refapp": "composition",
     "cipherrep-conformance": "tooling"
   },
   "contract_external_allowlist": [],

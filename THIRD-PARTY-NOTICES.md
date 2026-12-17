@@ -46,9 +46,10 @@ Direct dependencies:
 | zmij | 1.0.23 | runtime | MIT | float formatting, transitive of serde_json | https://github.com/dtolnay/zmij | UNKNOWN |
 
 Workspace members (`cipherrep-types`, `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`,
-`cipherrep-sdk`, `cipherrep-ffi`, `cipherrep-conformance`) are first-party and carry
-`license = "UNLICENSED"` (the owner has not selected a license). `cipherrep-sdk` and `cipherrep-ffi`
-add zero new external dependencies beyond the `serde` and `serde_json` runtime crates already locked above.
+`cipherrep-sdk`, `cipherrep-ffi`, `cipherrep-refapp`, `cipherrep-conformance`) are first-party and carry
+`license = "UNLICENSED"` (the owner has not selected a license). `cipherrep-sdk`, `cipherrep-ffi`, and
+`cipherrep-refapp` add zero new external dependencies beyond the `serde` and `serde_json` runtime crates
+already locked above.
 
 ## Python tooling
 

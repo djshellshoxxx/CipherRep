@@ -1,0 +1,132 @@
+/**
+ * Pure, accessible DOM helpers for CipherRep Reference Studio.
+ * Contains ZERO protocol logic and uses ZERO inline style attributes (CSP-strict).
+ */
+
+import { MOCK_BANNER } from "./sdk-bridge.mjs";
+
+export function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") {
+      node.className = v;
+    } else if (k === "text") {
+      node.textContent = String(v);
+    } else if (k === "hidden") {
+      node.hidden = true;
+    } else if (k.startsWith("on") && typeof v === "function") {
+      node.addEventListener(k.slice(2).toLowerCase(), v);
+    } else if (v === true) {
+      node.setAttribute(k, "");
+    } else {
+      node.setAttribute(k, String(v));
+    }
+  }
+  const list = Array.isArray(children) ? children : [children];
+  for (const child of list) {
+    if (child === null || child === undefined || child === false) continue;
+    node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+export function clearNode(node) {
+  while (node.firstChild) {
+    node.removeChild(node.firstChild);
+  }
+}
+
+export function badge(label, tone = "neutral") {
+  return el("span", { class: `badge badge-${tone}`, text: label });
+}
+
+export function renderEnvelopeResult(container, envelope, { heading = "Evaluation Output" } = {}) {
+  clearNode(container);
+
+  const badges = [];
+  if (envelope.arithmetic_gate) {
+    badges.push(
+      badge(
+        `arithmetic_gate: ${envelope.arithmetic_gate}`,
+        envelope.arithmetic_gate === "PASS" ? "success" : "danger"
+      )
+    );
+  }
+  if (envelope.lifecycle_gate) {
+    badges.push(
+      badge(
+        `lifecycle_gate: ${envelope.lifecycle_gate}`,
+        envelope.lifecycle_gate === "CONTINUE" ? "info" : "danger"
+      )
+    );
+  }
+  if (envelope.final_state) {
+    badges.push(badge(`final_state: ${envelope.final_state}`, "neutral"));
+  }
+  if (envelope.policy_gate) {
+    badges.push(badge(`policy_gate: ${envelope.policy_gate}`, "info"));
+  }
+  if (envelope.freshness_gate) {
+    badges.push(badge(`freshness_gate: ${envelope.freshness_gate}`, "info"));
+  }
+  if (envelope.gate) {
+    badges.push(badge(`gate: ${envelope.gate}`, "info"));
+  }
+  if (envelope.status) {
+    const tone =
+      envelope.status === "STALE"
+        ? "warning"
+        : envelope.status === "UNSUPPORTED" || envelope.status === "INDETERMINATE"
+          ? "warning"
+          : "danger";
+    badges.push(badge(`status: ${envelope.status}`, tone));
+  }
+  if (envelope.reason) {
+    badges.push(badge(`reason: ${envelope.reason}`, "neutral"));
+  }
+  if (envelope.gap) {
+    badges.push(badge(`${envelope.gap}`, "gap"));
+  }
+  if (envelope.gate_pending) {
+    badges.push(badge(`gate_pending: ${envelope.gate_pending}`, "gap"));
+  }
+
+  const headerRow = el("div", { class: "result-header" }, [
+    el("strong", { text: heading }),
+    el("div", { class: "badge-row" }, badges),
+  ]);
+
+  const mockNotice = el("div", {
+    class: "mock-inline-banner",
+    role: "note",
+    text: envelope.banner || MOCK_BANNER,
+  });
+
+  const pre = el("pre", {
+    class: "json-preview",
+    tabindex: "0",
+    "aria-label": `${heading} JSON envelope`,
+    text: JSON.stringify(envelope, null, 2),
+  });
+
+  container.appendChild(mockNotice);
+  container.appendChild(headerRow);
+  container.appendChild(pre);
+}
+
+export function downloadJsonFile(filename, dataObject) {
+  const jsonText = JSON.stringify(dataObject, null, 2);
+  const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = el("a", {
+    href: url,
+    download: filename,
+    class: "sr-only",
+    text: "Download JSON",
+  });
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

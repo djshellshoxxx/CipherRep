@@ -34,6 +34,274 @@ const GATE_PRESETS = [
 
 const GAP_PRESETS = ["DS-021", "DS-022", "DS-023", "DS-024", "DS-025"];
 
+function parseCsvList(text) {
+  return text.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function parseAllowedSuites(text) {
+  if (typeof text !== "string" || text.length === 0) return [];
+  return text.split(",").filter((s) => s.length > 0);
+}
+
+function parseIntList(text) {
+  const t = text.trim();
+  if (!t) return [];
+  return t.split(",").map((s) => (/^-?\d+$/.test(s.trim()) ? Number(s.trim()) : Number.NaN));
+}
+
+export function runP10Inspection({
+  localMajor,
+  msgMajor,
+  msgMinor,
+  criticalFields,
+  verPolicyId,
+  verDomainId,
+  verAudienceId,
+  allowedSuitesText,
+  presPolicyId,
+  presDomainId,
+  presAudienceId,
+  presSuiteId,
+  now,
+  issuedAt,
+  expiresAt,
+  snapshotTime,
+  maxSnapshotAge,
+  challengeId,
+  machine,
+  events,
+  ratings,
+  threshold,
+  minimumCount,
+  seenChallenges = [],
+}) {
+  const allowedSuites = parseAllowedSuites(allowedSuitesText);
+  const lifecycleTraces = machine === "none" ? [] : [{ machine, events }];
+
+  const handle = init({
+    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    capabilities: ["mock-verifier"],
+    limits: { maxInputBytes: 65536, maxListLength: 256 },
+    knownCriticalFields: ["policy-id", "audience"],
+  });
+
+  let envelope;
+  const stages = [
+    { label: "1. Version Gate (P06)", badgeText: "PENDING", tone: "neutral" },
+    { label: "2. Policy Binding (P02)", badgeText: "PENDING", tone: "neutral" },
+    { label: "3. Freshness & Replay (P02)", badgeText: "PENDING", tone: "neutral" },
+    { label: "4. Lifecycle Preconditions (P05)", badgeText: machine === "none" ? "SKIPPED" : "PENDING", tone: "neutral" },
+    { label: "5. R0 Threshold Arithmetic", badgeText: "PENDING", tone: "neutral" },
+    { label: "6. Crypto Proof & Encoding (D3/D4)", badgeText: "PENDING", tone: "neutral" },
+  ];
+
+  try {
+    const { policyHandle } = load_policy(handle, {
+      encoding: "json-utf8",
+      document: JSON.stringify({
+        policy_id: verPolicyId,
+        domain_id: verDomainId,
+        audience_id: verAudienceId,
+        allowed_suites: allowedSuites,
+        threshold: Number.isInteger(threshold) ? threshold : 90,
+        minimum_count: Number.isInteger(minimumCount) && minimumCount >= 1 ? minimumCount : 1,
+        max_snapshot_age: maxSnapshotAge,
+      }),
+    });
+    try {
+      envelope = evaluatePipeline(
+        handle,
+        policyHandle,
+        {
+          version: { major: msgMajor, minor: msgMinor, criticalFields },
+          presentedBinding: {
+            policyId: presPolicyId,
+            domainId: presDomainId,
+            suiteId: presSuiteId,
+            audienceId: presAudienceId,
+          },
+          presentation: {
+            issuedAt,
+            expiresAt,
+            snapshotTime,
+            challengeId,
+          },
+          now,
+          lifecycleTraces,
+          ratings,
+        },
+        seenChallenges
+      );
+
+      // Reflect exact SDK precedence outcome across stages using SDK stage ops
+      if (envelope.status === "CONTINUE") {
+        stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
+        stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
+        stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
+        stages[3] = { ...stages[3], badgeText: machine === "none" ? "SKIPPED" : "CONTINUE", tone: machine === "none" ? "neutral" : "success" };
+        stages[4] = { ...stages[4], badgeText: "PASS -> CONTINUE", tone: "success" };
+        stages[5] = { ...stages[5], badgeText: "gate_pending: D3, D4", tone: "gap" };
+      } else {
+        const vRes = negotiate_version(handle, { major: msgMajor, minor: msgMinor, criticalFields });
+        const pRes = check_policy_binding(policyHandle, {
+          policy_id: presPolicyId,
+          domain_id: presDomainId,
+          audience_id: presAudienceId,
+          suite_id: presSuiteId,
+        });
+        const fRes = check_freshness(handle, {
+          now,
+          verifier: { max_snapshot_age: maxSnapshotAge, seen_challenges: seenChallenges },
+          presentation: {
+            issued_at: issuedAt,
+            expires_at: expiresAt,
+            snapshot_time: snapshotTime,
+            challenge_id: challengeId,
+          },
+        });
+        const lRes = machine === "none" ? { lifecycle_gate: "CONTINUE" } : lifecycle_apply_event(handle, { machine, events });
+        const rRes = evaluate_policy(policyHandle, { ratings, threshold, minimum_count: minimumCount });
+        const checks = [vRes.accepted, pRes.status === null, fRes.status === null, lRes.lifecycle_gate === "CONTINUE", rRes.arithmetic_gate === "PASS"];
+        let failed = false;
+        for (let idx = 0; idx < 5; idx++) {
+          if (failed) {
+            stages[idx] = { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
+          } else if (!checks[idx]) {
+            stages[idx] = { ...stages[idx], badgeText: `${envelope.status}: ${envelope.reason}`, tone: "danger" };
+            failed = true;
+          } else {
+            stages[idx] = { ...stages[idx], badgeText: idx === 4 ? "PASS" : "CONTINUE", tone: "success" };
+          }
+        }
+        stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
+      }
+    } finally {
+      handle_release(policyHandle);
+    }
+  } finally {
+    handle_release(handle);
+  }
+
+  return { envelope, stages };
+}
+
+export function runVerifierInspection({
+  localMajor,
+  msgMajor,
+  msgMinor,
+  criticalFields,
+  verPolicyId,
+  verDomainId,
+  verAudienceId,
+  allowedSuitesText,
+  presPolicyId,
+  presDomainId,
+  presAudienceId,
+  presSuiteId,
+  now,
+  issuedAt,
+  expiresAt,
+  snapshotTime,
+  maxSnapshotAge,
+  challengeId,
+  challengeStore,
+  recordChallenge = false,
+}) {
+  const allowedSuites = parseAllowedSuites(allowedSuitesText);
+
+  const handle = init({
+    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    capabilities: ["mock-verifier"],
+    limits: { maxInputBytes: 65536, maxListLength: 256 },
+    knownCriticalFields: ["policy-id", "audience"],
+  });
+
+  let envelope;
+  try {
+    const { policyHandle } = load_policy(handle, {
+      encoding: "json-utf8",
+      document: JSON.stringify({
+        policy_id: verPolicyId,
+        domain_id: verDomainId,
+        audience_id: verAudienceId,
+        allowed_suites: allowedSuites,
+        max_snapshot_age: maxSnapshotAge,
+      }),
+    });
+    try {
+      const versionEnv = negotiate_version(handle, {
+        major: msgMajor,
+        minor: msgMinor,
+        criticalFields,
+      });
+      if (!versionEnv.accepted) {
+        envelope = versionEnv;
+      } else {
+        const policyEnv = check_policy_binding(policyHandle, {
+          policy_id: presPolicyId,
+          domain_id: presDomainId,
+          audience_id: presAudienceId,
+          suite_id: presSuiteId,
+        });
+        if (policyEnv.status !== null) {
+          envelope = policyEnv;
+        } else {
+          // Check freshness BEFORE recording so verify_presentation does not self-replay
+          const freshEnv = check_freshness(handle, {
+            now,
+            verifier: { max_snapshot_age: maxSnapshotAge, seen_challenges: [] },
+            presentation: {
+              issued_at: issuedAt,
+              expires_at: expiresAt,
+              snapshot_time: snapshotTime,
+              challenge_id: challengeId,
+            },
+            challengeStore,
+            recordOnContinue: false,
+          });
+          if (freshEnv.status !== null) {
+            envelope = freshEnv;
+          } else {
+            const preRecordSeen = challengeStore ? challengeStore.list() : [];
+            envelope = verify_presentation(handle, policyHandle, {
+              versionClaim: { major: msgMajor, minor: msgMinor, criticalFields },
+              policyPresentation: {
+                policy_id: presPolicyId,
+                domain_id: presDomainId,
+                audience_id: presAudienceId,
+                suite_id: presSuiteId,
+              },
+              freshness: {
+                now,
+                verifier: { max_snapshot_age: maxSnapshotAge, seen_challenges: preRecordSeen },
+                presentation: {
+                  issued_at: issuedAt,
+                  expires_at: expiresAt,
+                  snapshot_time: snapshotTime,
+                  challenge_id: challengeId,
+                },
+              },
+            });
+            if (
+              recordChallenge &&
+              challengeStore?.record &&
+              envelope.checksPassed?.includes("freshness-replay")
+            ) {
+              challengeStore.record(challengeId);
+            }
+          }
+        }
+      }
+    } finally {
+      handle_release(policyHandle);
+    }
+  } finally {
+    handle_release(handle);
+  }
+
+  return envelope;
+}
+
 export function initVerifierPanel(container, announce) {
   const challengeStore = createChallengeStore(["c-old"]);
 
@@ -84,16 +352,6 @@ export function initVerifierPanel(container, announce) {
   const pipelineStageView = el("div", { class: "sub-box" });
   const outputBox = el("div", { class: "result-panel" });
 
-  function parseCsvList(text) {
-    return text.split(",").map((s) => s.trim()).filter(Boolean);
-  }
-
-  function parseIntList(text) {
-    const t = text.trim();
-    if (!t) return [];
-    return t.split(",").map((s) => (/^-?\d+$/.test(s.trim()) ? Number(s.trim()) : Number.NaN));
-  }
-
   function renderStoreView() {
     clearNode(storeView);
     const ids = challengeStore.list();
@@ -132,122 +390,32 @@ export function initVerifierPanel(container, announce) {
   }
 
   function runP10Pipeline() {
-    const localMajor = Number(localMajorInp.value);
-    const msgMajor = Number(msgMajorInp.value);
-    const msgMinor = Number(msgMinorInp.value);
-    const critical = parseCsvList(msgCriticalInp.value);
-    const allowedSuites = parseCsvList(verSuitesInp.value);
-    const ratings = parseIntList(p10RatingsInp.value);
-    const threshold = Number(p10ThresholdInp.value);
-    const minimum_count = Number(p10MinCountInp.value);
-    const machine = p10MachineSel.value;
-    const events = parseCsvList(p10EventsInp.value);
-    const lifecycleTraces = machine === "none" ? [] : [{ machine, events }];
-
-    const handle = init({
-      supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
-      capabilities: ["mock-verifier"],
-      limits: { maxInputBytes: 65536, maxListLength: 256 },
-      knownCriticalFields: ["policy-id", "audience"],
+    const { envelope, stages } = runP10Inspection({
+      localMajor: Number(localMajorInp.value),
+      msgMajor: Number(msgMajorInp.value),
+      msgMinor: Number(msgMinorInp.value),
+      criticalFields: parseCsvList(msgCriticalInp.value),
+      verPolicyId: verPolicyInp.value,
+      verDomainId: verDomainInp.value,
+      verAudienceId: verAudienceInp.value,
+      allowedSuitesText: verSuitesInp.value,
+      presPolicyId: presPolicyInp.value,
+      presDomainId: presDomainInp.value,
+      presAudienceId: presAudienceInp.value,
+      presSuiteId: presSuiteInp.value,
+      now: Number(nowInp.value),
+      issuedAt: Number(iatInp.value),
+      expiresAt: Number(expInp.value),
+      snapshotTime: Number(snapInp.value),
+      maxSnapshotAge: Number(maxAgeInp.value),
+      challengeId: cidInp.value,
+      machine: p10MachineSel.value,
+      events: parseCsvList(p10EventsInp.value),
+      ratings: parseIntList(p10RatingsInp.value),
+      threshold: Number(p10ThresholdInp.value),
+      minimumCount: Number(p10MinCountInp.value),
+      seenChallenges: challengeStore.list(),
     });
-
-    let envelope;
-    const stages = [
-      { label: "1. Version Gate (P06)", badgeText: "PENDING", tone: "neutral" },
-      { label: "2. Policy Binding (P02)", badgeText: "PENDING", tone: "neutral" },
-      { label: "3. Freshness & Replay (P02)", badgeText: "PENDING", tone: "neutral" },
-      { label: "4. Lifecycle Preconditions (P05)", badgeText: machine === "none" ? "SKIPPED" : "PENDING", tone: "neutral" },
-      { label: "5. R0 Threshold Arithmetic", badgeText: "PENDING", tone: "neutral" },
-      { label: "6. Crypto Proof & Encoding (D3/D4)", badgeText: "PENDING", tone: "neutral" },
-    ];
-
-    try {
-      const { policyHandle } = load_policy(handle, {
-        encoding: "json-utf8",
-        document: JSON.stringify({
-          policy_id: verPolicyInp.value.trim(),
-          domain_id: verDomainInp.value.trim(),
-          audience_id: verAudienceInp.value.trim(),
-          allowed_suites: allowedSuites,
-          threshold: Number.isInteger(threshold) ? threshold : 90,
-          minimum_count: Number.isInteger(minimum_count) && minimum_count >= 1 ? minimum_count : 1,
-          max_snapshot_age: Number(maxAgeInp.value),
-        }),
-      });
-      try {
-        const seen = challengeStore.list();
-        envelope = evaluatePipeline(
-          handle,
-          policyHandle,
-          {
-            version: { major: msgMajor, minor: msgMinor, criticalFields: critical },
-            presentedBinding: {
-              policyId: presPolicyInp.value.trim(),
-              domainId: presDomainInp.value.trim(),
-              suiteId: presSuiteInp.value.trim(),
-              audienceId: presAudienceInp.value.trim(),
-            },
-            presentation: {
-              issuedAt: Number(iatInp.value),
-              expiresAt: Number(expInp.value),
-              snapshotTime: Number(snapInp.value),
-              challengeId: cidInp.value.trim(),
-            },
-            now: Number(nowInp.value),
-            lifecycleTraces,
-            ratings,
-          },
-          seen
-        );
-
-        // Reflect exact SDK precedence outcome across stages using SDK stage ops
-        if (envelope.status === "CONTINUE") {
-          stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
-          stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
-          stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
-          stages[3] = { ...stages[3], badgeText: machine === "none" ? "SKIPPED" : "CONTINUE", tone: machine === "none" ? "neutral" : "success" };
-          stages[4] = { ...stages[4], badgeText: "PASS -> CONTINUE", tone: "success" };
-          stages[5] = { ...stages[5], badgeText: "gate_pending: D3, D4", tone: "gap" };
-        } else {
-          const vRes = negotiate_version(handle, { major: msgMajor, minor: msgMinor, criticalFields: critical });
-          const pRes = check_policy_binding(policyHandle, {
-            policy_id: presPolicyInp.value.trim(),
-            domain_id: presDomainInp.value.trim(),
-            audience_id: presAudienceInp.value.trim(),
-            suite_id: presSuiteInp.value.trim(),
-          });
-          const fRes = check_freshness(handle, {
-            now: Number(nowInp.value),
-            verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: seen },
-            presentation: {
-              issued_at: Number(iatInp.value),
-              expires_at: Number(expInp.value),
-              snapshot_time: Number(snapInp.value),
-              challenge_id: cidInp.value.trim(),
-            },
-          });
-          const lRes = machine === "none" ? { lifecycle_gate: "CONTINUE" } : lifecycle_apply_event(handle, { machine, events });
-          const rRes = evaluate_policy(policyHandle, { ratings, threshold, minimum_count });
-          const checks = [vRes.accepted, pRes.status === null, fRes.status === null, lRes.lifecycle_gate === "CONTINUE", rRes.arithmetic_gate === "PASS"];
-          let failed = false;
-          for (let idx = 0; idx < 5; idx++) {
-            if (failed) {
-              stages[idx] = { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
-            } else if (!checks[idx]) {
-              stages[idx] = { ...stages[idx], badgeText: `${envelope.status}: ${envelope.reason}`, tone: "danger" };
-              failed = true;
-            } else {
-              stages[idx] = { ...stages[idx], badgeText: idx === 4 ? "PASS" : "CONTINUE", tone: "success" };
-            }
-          }
-          stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
-        }
-      } finally {
-        handle_release(policyHandle);
-      }
-    } finally {
-      handle_release(handle);
-    }
 
     renderPipelineStages(stages);
     renderEnvelopeResult(outputBox, envelope, {
@@ -261,92 +429,28 @@ export function initVerifierPanel(container, announce) {
   }
 
   function runFullInspection({ recordChallenge = false } = {}) {
-    const localMajor = Number(localMajorInp.value);
-    const msgMajor = Number(msgMajorInp.value);
-    const msgMinor = Number(msgMinorInp.value);
-    const critical = parseCsvList(msgCriticalInp.value);
-    const allowedSuites = parseCsvList(verSuitesInp.value);
-
-    const handle = init({
-      supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
-      capabilities: ["mock-verifier"],
-      limits: { maxInputBytes: 65536, maxListLength: 256 },
-      knownCriticalFields: ["policy-id", "audience"],
+    const envelope = runVerifierInspection({
+      localMajor: Number(localMajorInp.value),
+      msgMajor: Number(msgMajorInp.value),
+      msgMinor: Number(msgMinorInp.value),
+      criticalFields: parseCsvList(msgCriticalInp.value),
+      verPolicyId: verPolicyInp.value,
+      verDomainId: verDomainInp.value,
+      verAudienceId: verAudienceInp.value,
+      allowedSuitesText: verSuitesInp.value,
+      presPolicyId: presPolicyInp.value,
+      presDomainId: presDomainInp.value,
+      presAudienceId: presAudienceInp.value,
+      presSuiteId: presSuiteInp.value,
+      now: Number(nowInp.value),
+      issuedAt: Number(iatInp.value),
+      expiresAt: Number(expInp.value),
+      snapshotTime: Number(snapInp.value),
+      maxSnapshotAge: Number(maxAgeInp.value),
+      challengeId: cidInp.value,
+      challengeStore,
+      recordChallenge,
     });
-
-    let envelope;
-    try {
-      const { policyHandle } = load_policy(handle, {
-        encoding: "json-utf8",
-        document: JSON.stringify({
-          policy_id: verPolicyInp.value.trim(),
-          domain_id: verDomainInp.value.trim(),
-          audience_id: verAudienceInp.value.trim(),
-          allowed_suites: allowedSuites,
-          max_snapshot_age: Number(maxAgeInp.value),
-        }),
-      });
-      try {
-        const versionEnv = negotiate_version(handle, {
-          major: msgMajor,
-          minor: msgMinor,
-          criticalFields: critical,
-        });
-        if (!versionEnv.accepted) {
-          envelope = versionEnv;
-        } else {
-          const policyEnv = check_policy_binding(policyHandle, {
-            policy_id: presPolicyInp.value.trim(),
-            domain_id: presDomainInp.value.trim(),
-            audience_id: presAudienceInp.value.trim(),
-            suite_id: presSuiteInp.value.trim(),
-          });
-          if (policyEnv.status !== null) {
-            envelope = policyEnv;
-          } else {
-            const freshEnv = check_freshness(handle, {
-              now: Number(nowInp.value),
-              verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: [] },
-              presentation: {
-                issued_at: Number(iatInp.value),
-                expires_at: Number(expInp.value),
-                snapshot_time: Number(snapInp.value),
-                challenge_id: cidInp.value.trim(),
-              },
-              challengeStore,
-              recordOnContinue: recordChallenge,
-            });
-            if (freshEnv.status !== null) {
-              envelope = freshEnv;
-            } else {
-              envelope = verify_presentation(handle, policyHandle, {
-                versionClaim: { major: msgMajor, minor: msgMinor, criticalFields: critical },
-                policyPresentation: {
-                  policy_id: presPolicyInp.value.trim(),
-                  domain_id: presDomainInp.value.trim(),
-                  audience_id: presAudienceInp.value.trim(),
-                  suite_id: presSuiteInp.value.trim(),
-                },
-                freshness: {
-                  now: Number(nowInp.value),
-                  verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: challengeStore.list() },
-                  presentation: {
-                    issued_at: Number(iatInp.value),
-                    expires_at: Number(expInp.value),
-                    snapshot_time: Number(snapInp.value),
-                    challenge_id: cidInp.value.trim(),
-                  },
-                },
-              });
-            }
-          }
-        }
-      } finally {
-        handle_release(policyHandle);
-      }
-    } finally {
-      handle_release(handle);
-    }
 
     renderStoreView();
     renderEnvelopeResult(outputBox, envelope, {
@@ -394,7 +498,7 @@ export function initVerifierPanel(container, announce) {
       verPolicyInp.value = sc.input.verifier.policy_id;
       verDomainInp.value = sc.input.verifier.domain_id;
       verAudienceInp.value = sc.input.verifier.audience_id;
-      verSuitesInp.value = sc.input.verifier.allowed_suites.join(", ");
+      verSuitesInp.value = sc.input.verifier.allowed_suites.join(",");
       presPolicyInp.value = sc.input.presentation.policy_id;
       presDomainInp.value = sc.input.presentation.domain_id;
       presAudienceInp.value = sc.input.presentation.audience_id;

@@ -399,6 +399,180 @@ pub struct LifecycleReplayResult {
     pub final_state: Option<String>,
 }
 
+/// Single lifecycle precondition trace checked in stage 4 of [`ClientHandle::evaluate_pipeline`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineLifecycleTrace {
+    /// Target lifecycle state machine.
+    pub machine: LifecycleMachine,
+    /// Sequence of event labels replayed from the machine's initial state.
+    pub events: Vec<String>,
+}
+
+/// Typed input to [`ClientHandle::evaluate_pipeline`] (`P10-pipeline`, PROVISIONAL).
+///
+/// Combines incoming protocol version, presented policy binding, freshness presentation,
+/// caller-supplied evaluation tick, optional lifecycle traces, and synthetic R0 ratings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineInput {
+    /// Incoming protocol version header checked against the client handle (P06).
+    pub version: VersionClaim,
+    /// Binding fields carried by the presentation checked against the loaded policy (P02).
+    pub presented_binding: PresentedBindingInput,
+    /// Presentation timing window and challenge checked against `now` and replay store (P02).
+    pub presentation: FreshnessPresentation,
+    /// Caller-supplied current tick (non-negative I-JSON safe integer; no ambient clock).
+    pub now: i64,
+    /// Optional lifecycle precondition traces checked in order (P05).
+    pub lifecycle_traces: Vec<PipelineLifecycleTrace>,
+    /// Synthetic ratings evaluated against the loaded policy's R0 threshold and minimum count.
+    pub ratings: Vec<i64>,
+}
+
+/// Record class separating private conversational messages from required reputation evidence
+/// (`CR-COM-retention`, PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordClass {
+    /// Private conversational message eligible for participant-configured local expiry.
+    ConversationalMessage,
+    /// Signed ratings, aggregate snapshots, dispute records, or recovery material.
+    /// Must never be expired or purged by conversational expiry policies (CR-COM-001).
+    ReputationEvidence,
+}
+
+impl RecordClass {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConversationalMessage => "conversational_message",
+            Self::ReputationEvidence => "reputation_evidence",
+        }
+    }
+
+    /// Parse from canonical lowercase wire label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "conversational_message" => Some(Self::ConversationalMessage),
+            "reputation_evidence" => Some(Self::ReputationEvidence),
+            _ => None,
+        }
+    }
+}
+
+/// Participant-configured local expiry policy (`CR-COM-retention`, PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExpiryPolicy {
+    /// Record does not expire automatically.
+    NoExpiry,
+    /// Record expires at half-open boundary `now >= sent_at + ttl`.
+    AfterSend {
+        /// Non-negative time-to-live in abstract ticks (I-JSON safe integer).
+        ttl: i64,
+    },
+    /// Record expires at half-open boundary `now >= read_at + ttl` once read.
+    AfterRead {
+        /// Non-negative time-to-live in abstract ticks after `read_at` (I-JSON safe integer).
+        ttl: i64,
+    },
+}
+
+/// Action requested against a record during retention evaluation (`CR-COM-retention`, PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetentionAction {
+    /// Inspect the record's retention state without executing a local purge.
+    Evaluate,
+    /// Request local removal of an expired conversational message.
+    Purge,
+}
+
+impl RetentionAction {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Evaluate => "evaluate",
+            Self::Purge => "purge",
+        }
+    }
+
+    /// Parse from canonical lowercase wire label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "evaluate" => Some(Self::Evaluate),
+            "purge" => Some(Self::Purge),
+            _ => None,
+        }
+    }
+}
+
+/// Resulting state of the CR-COM-001 messaging retention state machine (PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetentionState {
+    /// Local record is actively retained.
+    Retained,
+    /// Conversational message has reached or passed expiry and is eligible for local purge.
+    ExpiredPurgeEligible,
+    /// Expired conversational message has been locally purged. Terminal.
+    Purged,
+}
+
+impl RetentionState {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Retained => "retained",
+            Self::ExpiredPurgeEligible => "expired_purge_eligible",
+            Self::Purged => "purged",
+        }
+    }
+
+    /// Parse from canonical lowercase wire label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "retained" => Some(Self::Retained),
+            "expired_purge_eligible" => Some(Self::ExpiredPurgeEligible),
+            "purged" => Some(Self::Purged),
+            _ => None,
+        }
+    }
+}
+
+/// Typed input to [`ClientHandle::evaluate_retention`] (`CR-COM-retention`, PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RetentionInput {
+    /// Record class separating conversational messages from reputation evidence.
+    pub record_class: RecordClass,
+    /// Participant-configured local expiry policy.
+    pub policy: ExpiryPolicy,
+    /// Tick when the record was sent or created (non-negative I-JSON safe integer).
+    pub sent_at: i64,
+    /// Optional tick when a conversational message was read (non-negative I-JSON safe integer).
+    pub read_at: Option<i64>,
+    /// Caller-supplied current evaluation tick (non-negative I-JSON safe integer; no ambient clock).
+    pub now: i64,
+    /// Requested retention action (`Evaluate` or `Purge`).
+    pub requested_action: RetentionAction,
+}
+
+/// Result of [`ClientHandle::evaluate_retention`] (`CR-COM-retention`, PROVISIONAL).
+///
+/// Noncryptographic local retention outcome. Never emits [`VerifierStatus::Valid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RetentionResult {
+    /// Gate status (`CONTINUE` on acceptance, `INVALID` on rejection).
+    pub status: VerifierStatus,
+    /// Rejection reason when `status == VerifierStatus::Invalid`.
+    pub reason: Option<SdkErrorCode>,
+    /// Resulting retention state, present iff `status == VerifierStatus::Continue`.
+    pub state: Option<RetentionState>,
+    /// Always `true` in v0 (noncryptographic local retention model).
+    pub mock: bool,
+}
+
 /// Per-fixture conformance verdict (`contract.v0.json#ConformanceResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConformanceResult {
@@ -408,6 +582,6 @@ pub struct ConformanceResult {
     pub status: VerifierStatus,
     /// Observed reason code, if any.
     pub reason: Option<SdkErrorCode>,
-    /// Observed final lifecycle state (only set for accepted `P05-lifecycle` sequences).
+    /// Observed final state (set for accepted `P05-lifecycle` and `CR-COM-retention` fixtures).
     pub final_state: Option<String>,
 }

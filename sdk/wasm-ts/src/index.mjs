@@ -678,22 +678,425 @@ export function validateCredential(handle, _input) {
   );
 }
 
-const KNOWN_PROFILES = new Set([
+export const KNOWN_PROFILES = Object.freeze([
   "R0-arithmetic",
   "P06-version-gate",
   "P02-policy-binding",
   "P02-freshness",
   "P05-lifecycle",
+  "P10-pipeline",
+  "CR-COM-retention",
 ]);
+
+const KNOWN_PROFILE_SET = new Set(KNOWN_PROFILES);
+const P05_MACHINES = new Set(["authorization", "contribution"]);
+const ALL_LIFECYCLE_MACHINES = new Set(["authorization", "contribution", "snapshot", "presentation"]);
+
+function onlyKeys(obj, allowed) {
+  return isPlainObj(obj) && Object.keys(obj).every((k) => allowed.includes(k));
+}
+
+function nonEmptyStr(v) {
+  return typeof v === "string" && v.length > 0;
+}
+
+function identList(v, absentIsEmpty) {
+  if (v === undefined) return absentIsEmpty ? [] : null;
+  if (!Array.isArray(v) || !v.every(nonEmptyStr)) return null;
+  return v;
+}
+
+function replayLifecycleCore(machine, events, allowedMachines) {
+  if (typeof machine !== "string" || !allowedMachines.has(machine) || !Array.isArray(events)) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const def = MACHINES[machine];
+  if (!events.every((e) => typeof e === "string" && def.events.has(e))) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  let state = def.initial;
+  for (const ev of events) {
+    const allowed = def.edges[state] ?? [];
+    if (!allowed.includes(ev)) {
+      if (machine === "authorization" && state === "consumed" && ev === "consumed") {
+        return ["INVALID", "DUPLICATE_AUTHORIZATION", null];
+      }
+      return ["INVALID", "INVALID_TRANSITION", null];
+    }
+    state = ev;
+  }
+  return ["CONTINUE", null, state];
+}
+
+function evalPipelineGates({
+  localMajor,
+  knownCritical,
+  msgMajor,
+  msgMinor,
+  criticalFields,
+  verifierPolicy,
+  presentedBinding,
+  now,
+  maxSnapshotAge,
+  seenChallenges,
+  presentation,
+  lifecycleTraces,
+  allowedLifecycleMachines,
+  ratings,
+  threshold,
+  minimumCount,
+}) {
+  // 1. Validate version encoding (P06)
+  if (
+    !isExactSafeInt(localMajor) ||
+    localMajor < 0 ||
+    !isExactSafeInt(msgMajor) ||
+    msgMajor < 0 ||
+    !isExactSafeInt(msgMinor) ||
+    msgMinor < 0
+  ) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  const known = identList(knownCritical, true);
+  const crit = identList(criticalFields, false);
+  if (known === null || crit === null) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  // 2. Validate policy binding encoding (P02)
+  const suites = identList(verifierPolicy.allowedSuites, false);
+  if (
+    suites === null ||
+    ![
+      verifierPolicy.policyId,
+      verifierPolicy.domainId,
+      verifierPolicy.audienceId,
+      presentedBinding.policyId,
+      presentedBinding.domainId,
+      presentedBinding.suiteId,
+      presentedBinding.audienceId,
+    ].every(nonEmptyStr)
+  ) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  // 3. Validate freshness encoding (P02)
+  const seen = identList(seenChallenges, false);
+  const { issuedAt, expiresAt, snapshotTime, challengeId } = presentation;
+  if (
+    seen === null ||
+    ![now, issuedAt, expiresAt, snapshotTime, maxSnapshotAge].every((x) => isExactSafeInt(x) && x >= 0) ||
+    expiresAt <= issuedAt ||
+    !nonEmptyStr(challengeId)
+  ) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  // 4. Validate optional lifecycle preconditions (P05) before executing any gate
+  const lcResults = [];
+  for (const trace of lifecycleTraces) {
+    const [st, rs] = replayLifecycleCore(trace.machine, trace.events, allowedLifecycleMachines);
+    if (st === "INVALID" && rs === "INVALID_ENCODING") {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    lcResults.push([st, rs]);
+  }
+
+  // 5. Validate arithmetic encoding bounds (R0) before executing any gate
+  if (!Array.isArray(ratings) || !isExactSafeInt(threshold) || !isExactSafeInt(minimumCount)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (threshold < 0 || threshold > 100 || minimumCount < 1 || ratings.length > MOCK_MAX_N) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!ratings.every((r) => isExactSafeInt(r) && r >= 0 && r <= 100)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  // Gate 1: version (P06)
+  if (msgMajor !== localMajor) return ["UNSUPPORTED", "UNSUPPORTED_VERSION"];
+  if (crit.some((c) => !known.includes(c))) return ["UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"];
+
+  // Gate 2: policy binding (P02)
+  if (!suites.includes(presentedBinding.suiteId)) return ["UNSUPPORTED", "UNSUPPORTED_SUITE"];
+  if (
+    presentedBinding.domainId !== verifierPolicy.domainId ||
+    presentedBinding.policyId !== verifierPolicy.policyId
+  ) {
+    return ["INVALID", "POLICY_MISMATCH"];
+  }
+  if (presentedBinding.audienceId !== verifierPolicy.audienceId) {
+    return ["INVALID", "AUDIENCE_MISMATCH"];
+  }
+
+  // Gate 3: freshness & replay (P02)
+  if (now < issuedAt || snapshotTime > now) return ["INVALID", "NOT_YET_VALID"];
+  if (now >= expiresAt) return ["STALE", "EXPIRED_PRESENTATION"];
+  if (now - snapshotTime > maxSnapshotAge) return ["STALE", "STALE_SNAPSHOT"];
+  if (seen.includes(challengeId)) return ["INVALID", "REPLAYED_CHALLENGE"];
+
+  // Gate 4: lifecycle preconditions (P05)
+  for (const [st, rs] of lcResults) {
+    if (st !== "CONTINUE") return [st, rs];
+  }
+
+  // Gate 5: R0 arithmetic (normalized to CONTINUE, NEVER VALID)
+  const [st, rs] = evalR0Core(ratings, threshold, minimumCount);
+  if (st !== "VALID") return [st, rs];
+  return ["CONTINUE", null];
+}
+
+function evalRetentionCore(recordClass, policy, sentAt, readAt, now, requestedAction) {
+  if (recordClass !== "conversational_message" && recordClass !== "reputation_evidence") {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  if (requestedAction !== "evaluate" && requestedAction !== "purge") {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  if (!(isExactSafeInt(sentAt) && sentAt >= 0 && isExactSafeInt(now) && now >= sentAt)) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  if (readAt !== null && !(isExactSafeInt(readAt) && readAt >= sentAt && readAt <= now)) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  if (!isPlainObj(policy)) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const mode = policy.mode;
+  let ttl = null;
+  if (mode === "no_expiry") {
+    if (!onlyKeys(policy, ["mode"])) {
+      return ["INVALID", "INVALID_ENCODING", null];
+    }
+  } else if (mode === "after_send" || mode === "after_read") {
+    if (!onlyKeys(policy, ["mode", "ttl"]) || !Object.hasOwn(policy, "ttl")) {
+      return ["INVALID", "INVALID_ENCODING", null];
+    }
+    ttl = policy.ttl;
+    if (!(isExactSafeInt(ttl) && ttl >= 0)) {
+      return ["INVALID", "INVALID_ENCODING", null];
+    }
+  } else {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+
+  // CR-COM-001 evidence separation
+  if (recordClass === "reputation_evidence") {
+    if (mode !== "no_expiry" || requestedAction === "purge") {
+      return ["INVALID", "POLICY_MISMATCH", null];
+    }
+    return ["CONTINUE", null, "retained"];
+  }
+
+  let expired = false;
+  if (mode === "after_send") {
+    expired = BigInt(now) >= BigInt(sentAt) + BigInt(ttl);
+  } else if (mode === "after_read") {
+    expired = readAt !== null && BigInt(now) >= BigInt(readAt) + BigInt(ttl);
+  }
+  const state = expired ? "expired_purge_eligible" : "retained";
+  if (requestedAction === "evaluate") {
+    return ["CONTINUE", null, state];
+  }
+  if (state === "expired_purge_eligible") {
+    return ["CONTINUE", null, "purged"];
+  }
+  return ["INVALID", "INVALID_TRANSITION", null];
+}
+
+export function evaluatePipeline(handle, policy, input, seenChallenges = []) {
+  const client = requireClient(handle);
+  const pol = requirePolicy(policy);
+  if (!isPlainObj(input) || !Array.isArray(seenChallenges)) {
+    return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
+  }
+  if (seenChallenges.length > client.limits.maxListLength) {
+    throw sdkError("INVALID_INPUT", "seenChallenges exceeds configured maxListLength");
+  }
+  const { version, presentedBinding, presentation, now, lifecycleTraces, ratings } = input;
+  if (!isPlainObj(version) || !isPlainObj(presentedBinding) || !isPlainObj(presentation)) {
+    return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
+  }
+  if (Array.isArray(version.criticalFields) && version.criticalFields.length > client.limits.maxListLength) {
+    throw sdkError("INVALID_INPUT", "version.criticalFields exceeds configured maxListLength");
+  }
+  let traces = [];
+  if (lifecycleTraces !== undefined) {
+    if (!Array.isArray(lifecycleTraces)) {
+      return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
+    }
+    if (lifecycleTraces.length > client.limits.maxListLength) {
+      throw sdkError("INVALID_INPUT", "lifecycleTraces exceeds configured maxListLength");
+    }
+    for (const trace of lifecycleTraces) {
+      if (!isPlainObj(trace)) {
+        return makeVerificationResult("INVALID", "INVALID_ENCODING", pol.policyId, [], true);
+      }
+      if (Array.isArray(trace.events) && trace.events.length > client.limits.maxListLength) {
+        throw sdkError("INVALID_INPUT", "lifecycle trace events exceed configured maxListLength");
+      }
+    }
+    traces = lifecycleTraces;
+  }
+  if (Array.isArray(ratings) && ratings.length > client.limits.maxListLength) {
+    throw sdkError("INVALID_INPUT", "ratings exceeds configured maxListLength");
+  }
+
+  const [status, reason] = evalPipelineGates({
+    localMajor: client.supportedMajor,
+    knownCritical: client.knownCriticalFields,
+    msgMajor: version.major,
+    msgMinor: version.minor,
+    criticalFields: version.criticalFields,
+    verifierPolicy: {
+      policyId: pol.policyId,
+      domainId: pol.domainId,
+      audienceId: pol.audienceId,
+      allowedSuites: pol.allowedSuites,
+    },
+    presentedBinding,
+    now,
+    maxSnapshotAge: pol.maxSnapshotAge,
+    seenChallenges,
+    presentation,
+    lifecycleTraces: traces,
+    allowedLifecycleMachines: ALL_LIFECYCLE_MACHINES,
+    ratings,
+    threshold: pol.threshold,
+    minimumCount: pol.minimumCount,
+  });
+
+  const checksPassed =
+    status === "CONTINUE"
+      ? [
+          "version_gate",
+          "policy_binding",
+          "freshness",
+          ...(traces.length > 0 ? ["lifecycle"] : []),
+          "mock_r0_arithmetic",
+        ]
+      : [];
+  return makeVerificationResult(status, reason, pol.policyId, checksPassed, true);
+}
+
+export function evaluateRetention(handle, input) {
+  requireClient(handle);
+  if (!isPlainObj(input)) {
+    return Object.freeze({
+      status: "INVALID",
+      reason: "INVALID_ENCODING",
+      state: null,
+      mock: true,
+    });
+  }
+  const readAt = input.readAt === undefined ? null : input.readAt;
+  const [status, reason, state] = evalRetentionCore(
+    input.recordClass,
+    input.policy,
+    input.sentAt,
+    readAt,
+    input.now,
+    input.requestedAction
+  );
+  return Object.freeze({ status, reason, state, mock: true });
+}
+
+function evalP10Fixture(input) {
+  if (!onlyKeys(input, ["version", "policy", "freshness", "lifecycle", "arithmetic"])) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const { version, policy, freshness, arithmetic } = input;
+  if (
+    !onlyKeys(version, ["local", "message"]) ||
+    !onlyKeys(policy, ["verifier", "presentation"]) ||
+    !onlyKeys(freshness, ["now", "verifier", "presentation"]) ||
+    !onlyKeys(arithmetic, ["ratings", "threshold", "minimum_count"])
+  ) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const { local, message } = version;
+  if (!onlyKeys(local, ["major", "known_critical"]) || !onlyKeys(message, ["major", "minor", "critical"])) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const { verifier: pv, presentation: pp } = policy;
+  if (
+    !onlyKeys(pv, ["policy_id", "domain_id", "allowed_suites", "audience_id"]) ||
+    !onlyKeys(pp, ["policy_id", "domain_id", "suite_id", "audience_id"])
+  ) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const { now, verifier: fv, presentation: fp } = freshness;
+  if (
+    !onlyKeys(fv, ["max_snapshot_age", "seen_challenges"]) ||
+    !onlyKeys(fp, ["issued_at", "expires_at", "snapshot_time", "challenge_id"])
+  ) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const lifecycleTraces = [];
+  if (Object.hasOwn(input, "lifecycle")) {
+    if (!Array.isArray(input.lifecycle)) {
+      return ["INVALID", "INVALID_ENCODING", null];
+    }
+    for (const entry of input.lifecycle) {
+      if (!onlyKeys(entry, ["machine", "events"])) {
+        return ["INVALID", "INVALID_ENCODING", null];
+      }
+      lifecycleTraces.push({ machine: entry.machine, events: entry.events });
+    }
+  }
+  const [status, reason] = evalPipelineGates({
+    localMajor: local.major,
+    knownCritical: local.known_critical,
+    msgMajor: message.major,
+    msgMinor: message.minor,
+    criticalFields: message.critical,
+    verifierPolicy: {
+      policyId: pv.policy_id,
+      domainId: pv.domain_id,
+      audienceId: pv.audience_id,
+      allowedSuites: pv.allowed_suites,
+    },
+    presentedBinding: {
+      policyId: pp.policy_id,
+      domainId: pp.domain_id,
+      suiteId: pp.suite_id,
+      audienceId: pp.audience_id,
+    },
+    now,
+    maxSnapshotAge: fv.max_snapshot_age,
+    seenChallenges: fv.seen_challenges,
+    presentation: {
+      issuedAt: fp.issued_at,
+      expiresAt: fp.expires_at,
+      snapshotTime: fp.snapshot_time,
+      challengeId: fp.challenge_id,
+    },
+    lifecycleTraces,
+    allowedLifecycleMachines: P05_MACHINES,
+    ratings: arithmetic.ratings,
+    threshold: arithmetic.threshold,
+    minimumCount: arithmetic.minimum_count,
+  });
+  return [status, reason, null];
+}
+
+function evalRetentionFixture(input) {
+  if (!onlyKeys(input, ["record_class", "policy", "sent_at", "read_at", "now", "requested_action"])) {
+    return ["INVALID", "INVALID_ENCODING", null];
+  }
+  const readAt = Object.hasOwn(input, "read_at") ? input.read_at : null;
+  return evalRetentionCore(
+    input.record_class,
+    input.policy,
+    input.sent_at,
+    readAt,
+    input.now,
+    input.requested_action
+  );
+}
 
 function evalFixtureInput(profile, input) {
   if (!isPlainObj(input)) return ["INVALID", "INVALID_ENCODING", null];
-  const nonEmptyStr = (v) => typeof v === "string" && v.length > 0;
-  const identList = (v, absentIsEmpty) => {
-    if (v === undefined) return absentIsEmpty ? [] : null;
-    if (!Array.isArray(v) || !v.every(nonEmptyStr)) return null;
-    return v;
-  };
   if (profile === "R0-arithmetic") {
     const [s, r] = evalR0Core(input.ratings, input.threshold, input.minimum_count);
     return [s, r, null];
@@ -742,26 +1145,13 @@ function evalFixtureInput(profile, input) {
     return ["CONTINUE", null, null];
   }
   if (profile === "P05-lifecycle") {
-    const { machine, events } = input;
-    if ((machine !== "authorization" && machine !== "contribution") || !Array.isArray(events)) {
-      return ["INVALID", "INVALID_ENCODING", null];
-    }
-    const def = MACHINES[machine];
-    if (!events.every((e) => typeof e === "string" && def.events.has(e))) {
-      return ["INVALID", "INVALID_ENCODING", null];
-    }
-    let state = def.initial;
-    for (const ev of events) {
-      const allowed = def.edges[state] ?? [];
-      if (!allowed.includes(ev)) {
-        if (machine === "authorization" && state === "consumed" && ev === "consumed") {
-          return ["INVALID", "DUPLICATE_AUTHORIZATION", null];
-        }
-        return ["INVALID", "INVALID_TRANSITION", null];
-      }
-      state = ev;
-    }
-    return ["CONTINUE", null, state];
+    return replayLifecycleCore(input.machine, input.events, P05_MACHINES);
+  }
+  if (profile === "P10-pipeline") {
+    return evalP10Fixture(input);
+  }
+  if (profile === "CR-COM-retention") {
+    return evalRetentionFixture(input);
   }
   return ["INVALID", "INVALID_ENCODING", null];
 }
@@ -783,7 +1173,7 @@ export function conformanceRun(handle, profile, fixtureJson) {
     }
     effectiveProfile = profile;
   }
-  if (!KNOWN_PROFILES.has(effectiveProfile)) {
+  if (!KNOWN_PROFILE_SET.has(effectiveProfile)) {
     throw sdkError("CAPABILITY_UNAVAILABLE", "requested conformance profile is not supported");
   }
   const fixtureId = typeof doc.fixture_id === "string" && doc.fixture_id.length > 0 ? doc.fixture_id : "unnamed-fixture";

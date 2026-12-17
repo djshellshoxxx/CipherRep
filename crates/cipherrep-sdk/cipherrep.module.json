@@ -1,0 +1,77 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-sdk",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "src/lib.rs",
+    "src/conformance.rs",
+    "src/error.rs",
+    "src/types.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-types",
+      "cipherrep-reputation",
+      "cipherrep-verifier",
+      "cipherrep-lifecycle"
+    ],
+    "external": [
+      {
+        "name": "serde",
+        "version": "1.0.230",
+        "kind": "runtime"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.157",
+        "kind": "runtime"
+      }
+    ]
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p cipherrep-sdk --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-sdk --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/conformance.rs",
+      "src/error.rs",
+      "src/json.rs",
+      "src/lifecycle.rs",
+      "src/types.rs"
+    ]
+  },
+  "consumerExample": "tests/sdk_contract.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

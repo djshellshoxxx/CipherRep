@@ -15,7 +15,7 @@ Implements the unblocked noncryptographic operations from
 
 ## Running Tests
 
-Build the C ABI shared library first, then run the unit and 107-fixture conformance suite:
+Build the C ABI shared library first, then run the unit and 144-fixture conformance suite:
 
 ```bash
 cargo build -p cipherrep-ffi --locked

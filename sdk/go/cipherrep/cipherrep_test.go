@@ -224,7 +224,7 @@ func TestBlockedD3D4OperationsFailClosed(t *testing.T) {
 	}
 }
 
-func TestConformanceMatchesAll107Fixtures(t *testing.T) {
+func TestConformanceMatchesAll144Fixtures(t *testing.T) {
 	fixturesDir := filepath.Join("..", "..", "..", "tests", "fixtures")
 	var files []string
 	err := filepath.WalkDir(fixturesDir, func(path string, d fs.DirEntry, err error) error {
@@ -243,8 +243,8 @@ func TestConformanceMatchesAll107Fixtures(t *testing.T) {
 		t.Fatalf("walk fixtures: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) != 107 {
-		t.Fatalf("expected 107 fixtures, found %d", len(files))
+	if len(files) != 144 {
+		t.Fatalf("expected 144 fixtures, found %d", len(files))
 	}
 
 	client, err := cr.Init(defaultConfig())

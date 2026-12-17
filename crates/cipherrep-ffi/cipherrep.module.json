@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-ffi",
+  "version": "0.1.0",
+  "layer": "composition",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-sdk"
+    ],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust",
+    "c-abi"
+  ],
+  "build": {
+    "command": "cargo build -p cipherrep-ffi --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-ffi --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

@@ -184,7 +184,7 @@ static void test_all_operations(void) {
     };
     assert(cr_validate_credential(client, &c_in, &vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
 
-    /* Conformance run */
+    /* Conformance run: P05-lifecycle */
     const char *fx =
         "{\"fixture_id\":\"life-auth-double-consume\",\"profile\":\"P05-lifecycle\","
         "\"input\":{\"machine\":\"authorization\",\"events\":[\"issued\",\"consumed\",\"consumed\"]}}";
@@ -194,6 +194,41 @@ static void test_all_operations(void) {
     assert(cres.status == CR_STATUS_INVALID);
     assert(cres.reason == CR_ERR_DUPLICATE_AUTHORIZATION);
     assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    /* Conformance run: P10-pipeline (all-pass yields CONTINUE, never VALID) */
+    const char *fx_pipe =
+        "{\"fixture_id\":\"pipe-c-abi-pass\",\"profile\":\"P10-pipeline\",\"input\":{"
+        "\"version\":{\"local\":{\"major\":1,\"known_critical\":[\"policy-id\"]},"
+        "\"message\":{\"major\":1,\"minor\":0,\"critical\":[\"policy-id\"]}},"
+        "\"policy\":{\"verifier\":{\"policy_id\":\"p1\",\"domain_id\":\"d1\","
+        "\"allowed_suites\":[\"s1\"],\"audience_id\":\"a1\"},"
+        "\"presentation\":{\"policy_id\":\"p1\",\"domain_id\":\"d1\","
+        "\"suite_id\":\"s1\",\"audience_id\":\"a1\"}},"
+        "\"freshness\":{\"now\":1500,\"verifier\":{\"max_snapshot_age\":100,"
+        "\"seen_challenges\":[\"c-old\"]},\"presentation\":{\"issued_at\":1000,"
+        "\"expires_at\":2000,\"snapshot_time\":1450,\"challenge_id\":\"c-new\"}},"
+        "\"arithmetic\":{\"ratings\":[90,95],\"threshold\":90,\"minimum_count\":2}}}";
+    assert(cr_conformance_run(client, "P10-pipeline", (const uint8_t *)fx_pipe, strlen(fx_pipe), &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "pipe-c-abi-pass") == 0);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.reason == 0);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    /* Conformance run: CR-COM-retention */
+    const char *fx_ret =
+        "{\"fixture_id\":\"ret-c-abi-purge\",\"profile\":\"CR-COM-retention\",\"input\":{"
+        "\"record_class\":\"conversational_message\",\"policy\":{\"mode\":\"after_send\",\"ttl\":60},"
+        "\"sent_at\":1000,\"read_at\":null,\"now\":1060,\"requested_action\":\"purge\"}}";
+    assert(cr_conformance_run(client, "CR-COM-retention", (const uint8_t *)fx_ret, strlen(fx_ret), &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "ret-c-abi-purge") == 0);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.reason == 0);
+    assert(cres.final_state.data != NULL);
+    assert(strcmp((const char *)cres.final_state.data, "purged") == 0);
     cr_free_buffer(cres.fixture_id);
     cr_free_buffer(cres.final_state);
 

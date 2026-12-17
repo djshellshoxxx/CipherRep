@@ -22,22 +22,31 @@ mod json;
 mod lifecycle;
 pub mod types;
 
-use cipherrep_reputation::{SCALE_MAX, SCALE_MIN, evaluate};
+use cipherrep_lifecycle::{
+    ExpiryPolicy as CoreExpiryPolicy, RecordClass as CoreRecordClass,
+    RetentionAction as CoreRetentionAction, RetentionState as CoreRetentionState,
+    evaluate_retention as core_evaluate_retention,
+};
+use cipherrep_reputation::{MOCK_MAX_N, SCALE_MAX, SCALE_MIN, evaluate};
+use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
-    PresentedBinding, VerifierPolicy, check_freshness as core_check_freshness,
-    check_policy_binding as core_check_policy_binding, check_version_gate,
+    PresentedBinding, VerifierGateInput, VerifierPolicy, check_freshness as core_check_freshness,
+    check_noncrypto_pipeline, check_policy_binding as core_check_policy_binding,
+    check_version_gate,
 };
 
 pub use crate::conformance::KNOWN_PROFILES;
 pub use crate::error::{ErrorCategory, SdkError, SdkErrorCode, VerifierStatus};
 pub use crate::json::{MAX_SAFE_INT, MIN_SAFE_INT, is_safe_int};
 pub use crate::types::{
-    ClientConfig, ClientHandle, ConformanceResult, CredentialInput, FreshnessPresentation,
-    LifecycleEventInput, LifecycleMachine, LifecycleReplayResult, LifecycleResult, OpaqueBytes,
-    PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput, PresentedBindingInput,
-    ReplayStore, ResourceLimits, SliceReplayStore, SnapshotRef, VecReplayStore, VerificationResult,
-    VersionClaim, VersionDecision,
+    ClientConfig, ClientHandle, ConformanceResult, CredentialInput, ExpiryPolicy,
+    FreshnessPresentation, LifecycleEventInput, LifecycleMachine, LifecycleReplayResult,
+    LifecycleResult, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
+    PolicyEncoding, PolicyHandle, PresentationInput, PresentedBindingInput, RecordClass,
+    ReplayStore, ResourceLimits, RetentionAction, RetentionInput, RetentionResult, RetentionState,
+    SliceReplayStore, SnapshotRef, VecReplayStore, VerificationResult, VersionClaim,
+    VersionDecision,
 };
 
 use crate::json::{JsonValue, parse_strict};
@@ -715,4 +724,314 @@ pub fn conformance_run_bytes(
         )
     })?;
     conformance_run(handle, profile, text)
+}
+
+/// Evaluate the full P10 noncryptographic verification pipeline against a loaded [`PolicyHandle`]
+/// and caller-supplied replay store [`ReplayStore`].
+///
+/// Validates all sub-stage encodings up front (fail-closed encoding precedence), then delegates
+/// deterministic gate ordering and non-overclaim normalization to
+/// `cipherrep-verifier::check_noncrypto_pipeline`:
+/// 1. Version gate (P06) against `handle` (`supported_major`, `known_critical_fields`)
+/// 2. Policy binding (P02) against `policy`
+/// 3. Freshness and replay (P02) against `policy.max_snapshot_age()`, `input.now`, and `store`
+/// 4. Optional lifecycle precondition traces (P05) in declaration order
+/// 5. Mock R0 arithmetic threshold against `policy.threshold()` and `policy.minimum_count()`
+///
+/// **Non-overclaim invariant:** When every noncryptographic gate passes, returns
+/// [`VerifierStatus::Continue`] with `reason: None` and `mock: true` — NEVER
+/// [`VerifierStatus::Valid`]. Cryptographic checks remain blocked by D1/D3/D4.
+///
+/// # Errors
+/// - [`SdkErrorCode::InvalidInput`] if list inputs exceed `handle.max_list_length()` or if
+///   the loaded policy contains an empty identifier.
+pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
+    handle: &ClientHandle,
+    policy: &PolicyHandle,
+    input: &PipelineInput,
+    store: &S,
+) -> Result<VerificationResult, SdkError> {
+    if input.version.critical_fields.len() > handle.max_list_length {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "version critical_fields exceeds configured max_list_length",
+        ));
+    }
+    if input.lifecycle_traces.len() > handle.max_list_length {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "lifecycle_traces length exceeds configured max_list_length",
+        ));
+    }
+    for trace in &input.lifecycle_traces {
+        if trace.events.len() > handle.max_list_length {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "lifecycle trace event list exceeds configured max_list_length",
+            ));
+        }
+    }
+    if input.ratings.len() > handle.max_list_length {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "ratings length exceeds configured max_list_length",
+        ));
+    }
+
+    let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
+        Identifier::new(&policy.policy_id),
+        Identifier::new(&policy.domain_id),
+        Identifier::new(&policy.audience_id),
+    ) else {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "loaded policy contains empty identifier",
+        ));
+    };
+
+    let invalid_enc = || VerificationResult {
+        status: VerifierStatus::Invalid,
+        reason: Some(SdkErrorCode::InvalidEncoding),
+        policy_id: Some(policy.policy_id.clone()),
+        checks_passed: Vec::new(),
+        mock: true,
+    };
+
+    // 1. Validate version encoding (P06)
+    if !is_safe_int(input.version.major)
+        || input.version.major < 0
+        || !is_safe_int(input.version.minor)
+        || input.version.minor < 0
+    {
+        return Ok(invalid_enc());
+    }
+    let (Ok(msg_major), Ok(msg_minor)) = (
+        u64::try_from(input.version.major),
+        u64::try_from(input.version.minor),
+    ) else {
+        return Ok(invalid_enc());
+    };
+    let known: Vec<Identifier<'_>> = handle
+        .known_critical_fields
+        .iter()
+        .filter_map(|s| Identifier::new(s.as_str()))
+        .collect();
+    let mut critical = Vec::with_capacity(input.version.critical_fields.len());
+    for field in &input.version.critical_fields {
+        let Some(id) = Identifier::new(field.as_str()) else {
+            return Ok(invalid_enc());
+        };
+        critical.push(id);
+    }
+
+    // 2. Validate policy binding encoding (P02)
+    let suites: Vec<Identifier<'_>> = policy
+        .allowed_suites
+        .iter()
+        .filter_map(|s| Identifier::new(s.as_str()))
+        .collect();
+    let (Some(p_pol), Some(p_dom), Some(p_suite), Some(p_aud)) = (
+        Identifier::new(&input.presented_binding.policy_id),
+        Identifier::new(&input.presented_binding.domain_id),
+        Identifier::new(&input.presented_binding.suite_id),
+        Identifier::new(&input.presented_binding.audience_id),
+    ) else {
+        return Ok(invalid_enc());
+    };
+
+    // 3. Validate freshness encoding (P02)
+    if !is_safe_int(input.now)
+        || !is_safe_int(input.presentation.issued_at)
+        || !is_safe_int(input.presentation.expires_at)
+        || !is_safe_int(input.presentation.snapshot_time)
+    {
+        return Ok(invalid_enc());
+    }
+    let (Some(now), Some(iat), Some(exp), Some(snap), Some(cid)) = (
+        Instant::new(input.now),
+        Instant::new(input.presentation.issued_at),
+        Instant::new(input.presentation.expires_at),
+        Instant::new(input.presentation.snapshot_time),
+        Identifier::new(&input.presentation.challenge_id),
+    ) else {
+        return Ok(invalid_enc());
+    };
+    let Some(presentation) = Presentation::new(iat, exp, snap, cid) else {
+        return Ok(invalid_enc());
+    };
+
+    // 4. Validate optional lifecycle traces (P05) up front
+    let mut lifecycle_outcomes = Vec::with_capacity(input.lifecycle_traces.len());
+    for trace in &input.lifecycle_traces {
+        let refs: Vec<&str> = trace.events.iter().map(String::as_str).collect();
+        let res = lifecycle::replay_events(trace.machine, &refs)?;
+        match (res.status, res.reason) {
+            (VerifierStatus::Continue, None) => {
+                lifecycle_outcomes.push(Outcome::new(Status::Continue, None));
+            }
+            (VerifierStatus::Invalid, Some(SdkErrorCode::DuplicateAuthorization)) => {
+                lifecycle_outcomes.push(Outcome::invalid(Reason::DuplicateAuthorization));
+            }
+            (VerifierStatus::Invalid, Some(SdkErrorCode::InvalidTransition)) => {
+                lifecycle_outcomes.push(Outcome::invalid(Reason::InvalidTransition));
+            }
+            _ => return Ok(invalid_enc()),
+        }
+    }
+
+    // 5. Validate arithmetic encoding bounds (R0) up front
+    if !(SCALE_MIN..=SCALE_MAX).contains(&policy.threshold) || policy.minimum_count < 1 {
+        return Ok(invalid_enc());
+    }
+    let Ok(n) = u64::try_from(input.ratings.len()) else {
+        return Ok(invalid_enc());
+    };
+    if n > MOCK_MAX_N {
+        return Ok(invalid_enc());
+    }
+    if input
+        .ratings
+        .iter()
+        .any(|r| !is_safe_int(*r) || !(SCALE_MIN..=SCALE_MAX).contains(r))
+    {
+        return Ok(invalid_enc());
+    }
+
+    let verifier_input = VerifierGateInput {
+        local_version: LocalVersion::new(handle.supported_major, &known),
+        message_version: MessageVersion::new(msg_major, msg_minor, &critical),
+        verifier_policy: VerifierPolicy::new(v_pol, v_dom, v_aud, &suites),
+        presented_binding: PresentedBinding::new(p_pol, p_dom, p_suite, p_aud),
+        now,
+        presentation,
+        max_snapshot_age: policy.max_snapshot_age,
+    };
+    let bridge = ReplayStoreBridge(store);
+    let outcome = check_noncrypto_pipeline(&verifier_input, &bridge, lifecycle_outcomes, || {
+        evaluate(&input.ratings, policy.threshold, policy.minimum_count)
+    });
+
+    let status = VerifierStatus::from_core_status(outcome.status);
+    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
+    let checks_passed = if matches!(status, VerifierStatus::Continue) {
+        let mut passed = vec![
+            "version_gate".to_owned(),
+            "policy_binding".to_owned(),
+            "freshness".to_owned(),
+        ];
+        if !input.lifecycle_traces.is_empty() {
+            passed.push("lifecycle".to_owned());
+        }
+        passed.push("mock_r0_arithmetic".to_owned());
+        passed
+    } else {
+        Vec::new()
+    };
+
+    Ok(VerificationResult {
+        status,
+        reason,
+        policy_id: Some(policy.policy_id.clone()),
+        checks_passed,
+        mock: true,
+    })
+}
+
+/// Evaluate CR-COM-001 message expiry and evidence retention rules (`CR-COM-retention`, PROVISIONAL).
+///
+/// Delegates to `cipherrep-lifecycle::evaluate_retention`. Strictly enforces CR-COM-001
+/// evidence separation: attaching expiry policies or requesting conversational purge on
+/// [`RecordClass::ReputationEvidence`] fails closed with `INVALID / POLICY_MISMATCH`.
+/// Never emits [`VerifierStatus::Valid`].
+///
+/// # Errors
+/// Returns `Ok(RetentionResult)` for all typed inputs; out-of-range I-JSON safe integers
+/// map to `INVALID / INVALID_ENCODING` matching `CR-COM-retention` fixtures.
+pub fn evaluate_retention(
+    _handle: &ClientHandle,
+    input: &RetentionInput,
+) -> Result<RetentionResult, SdkError> {
+    let invalid_enc = || RetentionResult {
+        status: VerifierStatus::Invalid,
+        reason: Some(SdkErrorCode::InvalidEncoding),
+        state: None,
+        mock: true,
+    };
+    if !is_safe_int(input.sent_at)
+        || !is_safe_int(input.now)
+        || input.read_at.is_some_and(|r| !is_safe_int(r))
+    {
+        return Ok(invalid_enc());
+    }
+    let core_policy = match input.policy {
+        ExpiryPolicy::NoExpiry => CoreExpiryPolicy::NoExpiry,
+        ExpiryPolicy::AfterSend { ttl } => {
+            if !is_safe_int(ttl) {
+                return Ok(invalid_enc());
+            }
+            CoreExpiryPolicy::AfterSend { ttl }
+        }
+        ExpiryPolicy::AfterRead { ttl } => {
+            if !is_safe_int(ttl) {
+                return Ok(invalid_enc());
+            }
+            CoreExpiryPolicy::AfterRead { ttl }
+        }
+    };
+    let core_class = match input.record_class {
+        RecordClass::ConversationalMessage => CoreRecordClass::ConversationalMessage,
+        RecordClass::ReputationEvidence => CoreRecordClass::ReputationEvidence,
+    };
+    let core_action = match input.requested_action {
+        RetentionAction::Evaluate => CoreRetentionAction::Evaluate,
+        RetentionAction::Purge => CoreRetentionAction::Purge,
+    };
+
+    let out = core_evaluate_retention(
+        core_class,
+        core_policy,
+        input.sent_at,
+        input.read_at,
+        input.now,
+        core_action,
+    );
+    let state = out.state.map(|s| match s {
+        CoreRetentionState::Retained => RetentionState::Retained,
+        CoreRetentionState::ExpiredPurgeEligible => RetentionState::ExpiredPurgeEligible,
+        CoreRetentionState::Purged => RetentionState::Purged,
+    });
+    Ok(RetentionResult {
+        status: VerifierStatus::from_core_status(out.outcome.status),
+        reason: out.outcome.reason.map(SdkErrorCode::from_core_reason),
+        state,
+        mock: true,
+    })
+}
+
+impl ClientHandle {
+    /// Evaluate the full P10 noncryptographic verification pipeline against `policy` and `store`.
+    ///
+    /// Delegates to [`evaluate_pipeline`]. Always returns [`VerifierStatus::Continue`] (never
+    /// [`VerifierStatus::Valid`]) when all noncryptographic gates pass.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`evaluate_pipeline`].
+    pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
+        &self,
+        policy: &PolicyHandle,
+        input: &PipelineInput,
+        store: &S,
+    ) -> Result<VerificationResult, SdkError> {
+        evaluate_pipeline(self, policy, input, store)
+    }
+
+    /// Evaluate CR-COM-001 message expiry and evidence retention rules.
+    ///
+    /// Delegates to [`evaluate_retention`]. Never returns [`VerifierStatus::Valid`].
+    ///
+    /// # Errors
+    /// Returns the same errors as [`evaluate_retention`].
+    pub fn evaluate_retention(&self, input: &RetentionInput) -> Result<RetentionResult, SdkError> {
+        evaluate_retention(self, input)
+    }
 }

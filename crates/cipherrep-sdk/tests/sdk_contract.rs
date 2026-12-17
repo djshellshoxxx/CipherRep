@@ -9,12 +9,14 @@
 use std::path::{Path, PathBuf};
 
 use cipherrep_sdk::{
-    ClientConfig, CredentialInput, ErrorCategory, FreshnessPresentation, LifecycleEventInput,
-    LifecycleMachine, MAX_SAFE_INT, OpaqueBytes, PolicyDocument, PolicyEncoding, PresentationInput,
-    PresentedBindingInput, ResourceLimits, SdkErrorCode, SliceReplayStore, SnapshotRef,
-    VerifierStatus, VersionClaim, check_freshness, check_policy_binding, conformance_run,
-    conformance_run_bytes, evaluate_policy, handle_release, init, lifecycle_apply_event,
-    lifecycle_replay, load_policy, load_policy_document, negotiate_version,
+    ClientConfig, CredentialInput, ErrorCategory, ExpiryPolicy, FreshnessPresentation,
+    KNOWN_PROFILES, LifecycleEventInput, LifecycleMachine, MAX_SAFE_INT, OpaqueBytes,
+    PipelineInput, PipelineLifecycleTrace, PolicyDocument, PolicyEncoding, PresentationInput,
+    PresentedBindingInput, RecordClass, ResourceLimits, RetentionAction, RetentionInput,
+    RetentionState, SdkErrorCode, SliceReplayStore, SnapshotRef, VerifierStatus, VersionClaim,
+    check_freshness, check_policy_binding, conformance_run, conformance_run_bytes,
+    evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
+    lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document, negotiate_version,
     negotiate_version_claim, policy_release, validate_credential, verify_presentation,
 };
 
@@ -430,13 +432,14 @@ fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn conformance_run_matches_all_107_checked_in_fixtures() {
+fn conformance_run_matches_all_144_checked_in_fixtures() {
+    assert_eq!(KNOWN_PROFILES.len(), 7);
     let handle = init(default_config()).unwrap();
     let root = repo_root().join("tests/fixtures");
     let mut files = Vec::new();
     collect_fixture_files(&root, &mut files);
     files.sort();
-    assert_eq!(files.len(), 107, "expected 107 fixtures in tests/fixtures");
+    assert_eq!(files.len(), 144, "expected 144 fixtures in tests/fixtures");
 
     for path in &files {
         let bytes = std::fs::read(path).unwrap();
@@ -479,4 +482,224 @@ fn conformance_run_matches_all_107_checked_in_fixtures() {
             .code(),
         SdkErrorCode::CapabilityUnavailable
     );
+}
+
+#[test]
+fn evaluate_pipeline_enforces_precedence_and_never_emits_valid() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let store = SliceReplayStore(&["c-old"]);
+
+    let base_input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: vec!["policy-id".to_owned()],
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: vec![
+            PipelineLifecycleTrace {
+                machine: LifecycleMachine::Authorization,
+                events: vec!["issued".to_owned(), "consumed".to_owned()],
+            },
+            PipelineLifecycleTrace {
+                machine: LifecycleMachine::Contribution,
+                events: vec!["validated".to_owned(), "included".to_owned()],
+            },
+        ],
+        ratings: vec![90; 20],
+    };
+
+    // Method on ClientHandle and free function agree; all-pass yields CONTINUE, never VALID
+    let ok = handle
+        .evaluate_pipeline(&policy, &base_input, &store)
+        .unwrap();
+    assert_eq!(ok.status, VerifierStatus::Continue);
+    assert_eq!(ok.reason, None);
+    assert!(ok.mock);
+    assert!(!ok.authorizes_claim());
+    assert_eq!(
+        ok.checks_passed,
+        vec![
+            "version_gate",
+            "policy_binding",
+            "freshness",
+            "lifecycle",
+            "mock_r0_arithmetic",
+        ]
+    );
+    assert_eq!(
+        evaluate_pipeline(&handle, &policy, &base_input, &store).unwrap(),
+        ok
+    );
+
+    // Encoding check in arithmetic precedes version gate failure
+    let mut bad_enc = base_input.clone();
+    bad_enc.version.major = 9;
+    bad_enc.ratings[0] = 101;
+    let enc_res = handle.evaluate_pipeline(&policy, &bad_enc, &store).unwrap();
+    assert_eq!(enc_res.status, VerifierStatus::Invalid);
+    assert_eq!(enc_res.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    // Version gate precedes policy/freshness/lifecycle/arithmetic
+    let mut bad_ver = base_input.clone();
+    bad_ver.version.major = 2;
+    bad_ver.presented_binding.audience_id = "wrong-aud".to_owned();
+    bad_ver.now = 2500;
+    let ver_res = handle.evaluate_pipeline(&policy, &bad_ver, &store).unwrap();
+    assert_eq!(ver_res.status, VerifierStatus::Unsupported);
+    assert_eq!(ver_res.reason, Some(SdkErrorCode::UnsupportedVersion));
+
+    // Lifecycle duplicate authorization precedes arithmetic failure
+    let mut dup_auth = base_input.clone();
+    dup_auth.lifecycle_traces[0]
+        .events
+        .push("consumed".to_owned());
+    dup_auth.ratings = vec![10; 20];
+    let lc_res = handle
+        .evaluate_pipeline(&policy, &dup_auth, &store)
+        .unwrap();
+    assert_eq!(lc_res.status, VerifierStatus::Invalid);
+    assert_eq!(lc_res.reason, Some(SdkErrorCode::DuplicateAuthorization));
+
+    // Arithmetic failure surfaces when all earlier gates pass
+    let mut low_arith = base_input;
+    low_arith.ratings[19] = 89;
+    let arith_res = handle
+        .evaluate_pipeline(&policy, &low_arith, &store)
+        .unwrap();
+    assert_eq!(arith_res.status, VerifierStatus::Invalid);
+    assert_eq!(arith_res.reason, Some(SdkErrorCode::PolicyMismatch));
+}
+
+#[test]
+fn evaluate_retention_enforces_cr_com_001_evidence_separation_and_boundaries() {
+    let handle = init(default_config()).unwrap();
+
+    // Conversational message: AfterSend half-open boundary + purge
+    let before = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            policy: ExpiryPolicy::AfterSend { ttl: 60 },
+            sent_at: 1000,
+            read_at: None,
+            now: 1059,
+            requested_action: RetentionAction::Evaluate,
+        })
+        .unwrap();
+    assert_eq!(before.status, VerifierStatus::Continue);
+    assert_eq!(before.reason, None);
+    assert_eq!(before.state, Some(RetentionState::Retained));
+    assert!(before.mock);
+
+    let purge_early = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            policy: ExpiryPolicy::AfterSend { ttl: 60 },
+            sent_at: 1000,
+            read_at: None,
+            now: 1059,
+            requested_action: RetentionAction::Purge,
+        })
+        .unwrap();
+    assert_eq!(purge_early.status, VerifierStatus::Invalid);
+    assert_eq!(purge_early.reason, Some(SdkErrorCode::InvalidTransition));
+    assert_eq!(purge_early.state, None);
+
+    let purge_at = evaluate_retention(
+        &handle,
+        &RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            policy: ExpiryPolicy::AfterSend { ttl: 60 },
+            sent_at: 1000,
+            read_at: None,
+            now: 1060,
+            requested_action: RetentionAction::Purge,
+        },
+    )
+    .unwrap();
+    assert_eq!(purge_at.status, VerifierStatus::Continue);
+    assert_eq!(purge_at.state, Some(RetentionState::Purged));
+
+    // Safe-integer boundary no-wrap
+    let safe_boundary = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            policy: ExpiryPolicy::AfterSend { ttl: 100 },
+            sent_at: MAX_SAFE_INT,
+            read_at: None,
+            now: MAX_SAFE_INT,
+            requested_action: RetentionAction::Evaluate,
+        })
+        .unwrap();
+    assert_eq!(safe_boundary.status, VerifierStatus::Continue);
+    assert_eq!(safe_boundary.state, Some(RetentionState::Retained));
+
+    // Unsafe integer fails closed with INVALID_ENCODING
+    let unsafe_ts = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            policy: ExpiryPolicy::NoExpiry,
+            sent_at: MAX_SAFE_INT + 1,
+            read_at: None,
+            now: MAX_SAFE_INT + 1,
+            requested_action: RetentionAction::Evaluate,
+        })
+        .unwrap();
+    assert_eq!(unsafe_ts.status, VerifierStatus::Invalid);
+    assert_eq!(unsafe_ts.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    // CR-COM-001 evidence separation: ReputationEvidence rejects expiry policy and purge
+    let ev_ok = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ReputationEvidence,
+            policy: ExpiryPolicy::NoExpiry,
+            sent_at: 1000,
+            read_at: None,
+            now: 5000,
+            requested_action: RetentionAction::Evaluate,
+        })
+        .unwrap();
+    assert_eq!(ev_ok.status, VerifierStatus::Continue);
+    assert_eq!(ev_ok.state, Some(RetentionState::Retained));
+
+    let ev_expiry = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ReputationEvidence,
+            policy: ExpiryPolicy::AfterRead { ttl: 30 },
+            sent_at: 1000,
+            read_at: Some(1010),
+            now: 5000,
+            requested_action: RetentionAction::Evaluate,
+        })
+        .unwrap();
+    assert_eq!(ev_expiry.status, VerifierStatus::Invalid);
+    assert_eq!(ev_expiry.reason, Some(SdkErrorCode::PolicyMismatch));
+    assert_eq!(ev_expiry.state, None);
+
+    let ev_purge = handle
+        .evaluate_retention(&RetentionInput {
+            record_class: RecordClass::ReputationEvidence,
+            policy: ExpiryPolicy::NoExpiry,
+            sent_at: 1000,
+            read_at: None,
+            now: 5000,
+            requested_action: RetentionAction::Purge,
+        })
+        .unwrap();
+    assert_eq!(ev_purge.status, VerifierStatus::Invalid);
+    assert_eq!(ev_purge.reason, Some(SdkErrorCode::PolicyMismatch));
+    assert_eq!(ev_purge.state, None);
 }

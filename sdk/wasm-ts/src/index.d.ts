@@ -139,6 +139,56 @@ export interface CredentialInput {
   credentialBytes: Uint8Array;
 }
 
+export type ConformanceProfile =
+  | "R0-arithmetic"
+  | "P06-version-gate"
+  | "P02-policy-binding"
+  | "P02-freshness"
+  | "P05-lifecycle"
+  | "P10-pipeline"
+  | "CR-COM-retention";
+
+export const KNOWN_PROFILES: readonly ConformanceProfile[];
+
+export interface PipelineLifecycleTrace {
+  machine: LifecycleMachine;
+  events: readonly string[];
+}
+
+export interface PipelineInput {
+  version: VersionClaim;
+  presentedBinding: PresentedBinding;
+  presentation: FreshnessPresentation;
+  now: number;
+  lifecycleTraces?: readonly PipelineLifecycleTrace[];
+  ratings: readonly number[];
+}
+
+export type RetentionRecordClass = "conversational_message" | "reputation_evidence";
+export type RetentionAction = "evaluate" | "purge";
+export type RetentionState = "retained" | "expired_purge_eligible" | "purged";
+
+export type RetentionPolicy =
+  | { readonly mode: "no_expiry" }
+  | { readonly mode: "after_send"; readonly ttl: number }
+  | { readonly mode: "after_read"; readonly ttl: number };
+
+export interface RetentionInput {
+  recordClass: RetentionRecordClass;
+  policy: RetentionPolicy;
+  sentAt: number;
+  readAt?: number | null;
+  now: number;
+  requestedAction: RetentionAction;
+}
+
+export interface RetentionResult {
+  readonly status: VerifierStatus;
+  readonly reason: ErrorCode | null;
+  readonly state: RetentionState | null;
+  readonly mock: boolean;
+}
+
 export interface ConformanceResult {
   readonly fixtureId: string;
   readonly status: VerifierStatus;
@@ -213,6 +263,24 @@ export function lifecycleApplyEvent(
   handle: ClientHandle,
   event: LifecycleEvent
 ): LifecycleResult;
+/**
+ * Evaluate the full P10 noncryptographic verification pipeline (PROVISIONAL).
+ * Always emits CONTINUE (never VALID) when all noncryptographic gates pass.
+ */
+export function evaluatePipeline(
+  handle: ClientHandle,
+  policy: PolicyHandle,
+  input: PipelineInput,
+  seenChallenges?: readonly string[]
+): VerificationResult;
+/**
+ * Evaluate CR-COM-001 message expiry and evidence retention rules (PROVISIONAL).
+ * Never emits VALID; strictly protects reputation_evidence from expiry and purge.
+ */
+export function evaluateRetention(
+  handle: ClientHandle,
+  input: RetentionInput
+): RetentionResult;
 /** BLOCKED by D3 and D4: always throws CipherRepError("CAPABILITY_UNAVAILABLE"). */
 export function verifyPresentation(
   handle: ClientHandle,

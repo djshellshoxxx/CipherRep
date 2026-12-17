@@ -13,7 +13,7 @@ browser/Node package is intended to compile `crates/cipherrep-sdk` to
 external dependency approval cover `wasm-bindgen` and `js-sys`. Because this workspace
 currently adds zero new external Cargo crates (`Cargo.lock` unchanged), this package
 provides a pure zero-dependency ES module implementing the exact unblocked v0 contract
-surface and strict I-JSON (RFC 7493) parser, verified for 100% parity against all 107
+surface and strict I-JSON (RFC 7493) parser, verified for 100% parity against all 144
 conformance fixtures in `tests/fixtures/`.
 
 ## Scope & Blockers

@@ -123,3 +123,21 @@ fn otp_rejects_empty_pad_zero_mac_key_and_redacts_debug() -> Result<(), CommsErr
     assert!(dbg.contains("REDACTED"));
     Ok(())
 }
+
+#[test]
+fn otp_new_error_paths_with_spare_capacity_fail_closed() {
+    let mut padded_vec = Vec::with_capacity(256);
+    padded_vec.extend_from_slice(&[0xCCu8; 64]);
+    assert_eq!(
+        OtpPad::new(padded_vec, SecretKey::from_bytes([0u8; 32])).err(),
+        Some(CommsError::WeakOrLowOrderKey)
+    );
+
+    let mut cleared_vec = Vec::with_capacity(128);
+    cleared_vec.extend_from_slice(&[0xBBu8; 32]);
+    cleared_vec.clear();
+    assert_eq!(
+        OtpPad::new(cleared_vec, SecretKey::from_bytes([0x55u8; 32])).err(),
+        Some(CommsError::KeyExhausted)
+    );
+}

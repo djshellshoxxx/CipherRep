@@ -44,7 +44,8 @@ pub enum CommsError {
     CounterOverflow,
     /// HKDF key derivation failed.
     KeyDerivationFailed,
-    /// Retention policy parameters are invalid (for example, zero TTL or malformed bytes).
+    /// Retention policy parameters or timestamps are invalid (for example, zero TTL, malformed
+    /// bytes, or non-monotonic `now < sent_at`).
     InvalidRetentionPolicy,
     /// Requested conversational message does not exist in the vault.
     MessageNotFound,

@@ -44,24 +44,51 @@ const AAD_DOMAIN_TAG: &[u8] = b"cipherrep.exp.comms.v0.aad\0";
 pub struct SecretKey([u8; KEY_LEN]);
 
 impl SecretKey {
-    /// Wraps raw 32-byte key material.
+    /// Constructs a [`SecretKey`] in place via a fallible writer closure, avoiding intermediate
+    /// unzeroized `[u8; 32]` stack copies.
+    ///
+    /// If `f` returns an error, any bytes written to the buffer are still zeroized on drop.
+    pub fn try_new_with<F, E>(f: F) -> Result<Self, E>
+    where
+        F: FnOnce(&mut [u8; KEY_LEN]) -> Result<(), E>,
+    {
+        let mut key = Self([0u8; KEY_LEN]);
+        f(&mut key.0)?;
+        Ok(key)
+    }
+
+    /// Constructs a [`SecretKey`] in place via an infallible writer closure, avoiding
+    /// intermediate unzeroized `[u8; 32]` stack copies.
     #[must_use]
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
+    pub fn new_with<F>(f: F) -> Self
+    where
+        F: FnOnce(&mut [u8; KEY_LEN]),
+    {
+        let mut key = Self([0u8; KEY_LEN]);
+        f(&mut key.0);
+        key
     }
 
-    /// Parses a 32-byte slice into a [`SecretKey`], failing closed on length mismatch.
+    /// Wraps raw 32-byte key material and zeroizes the local parameter buffer before returning.
+    #[must_use]
+    pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
+        let key = Self::new_with(|dst| dst.copy_from_slice(&bytes));
+        bytes.zeroize();
+        key
+    }
+
+    /// Parses a 32-byte slice into a [`SecretKey`] in place, failing closed on length mismatch.
     pub fn from_slice(slice: &[u8]) -> Result<Self, CommsError> {
-        let arr: [u8; KEY_LEN] = slice.try_into().map_err(|_| CommsError::InvalidKeyLength)?;
-        Ok(Self(arr))
+        if slice.len() != KEY_LEN {
+            return Err(CommsError::InvalidKeyLength);
+        }
+        Ok(Self::new_with(|dst| dst.copy_from_slice(slice)))
     }
 
-    /// Generates a fresh 256-bit key from an injected cryptographic RNG.
+    /// Generates a fresh 256-bit key in place from an injected cryptographic RNG.
     #[must_use]
     pub fn generate<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
-        let mut buf = Zeroizing::new([0u8; KEY_LEN]);
-        rng.fill_bytes(buf.as_mut());
-        Self(*buf)
+        Self::new_with(|dst| rng.fill_bytes(dst))
     }
 
     /// Generates a fresh 256-bit key using OS randomness (`rand_core::OsRng`).
@@ -117,6 +144,15 @@ impl PlaintextBuf {
         Self(bytes)
     }
 
+    /// Wraps an owned byte vector in a full-capacity zeroizing container.
+    ///
+    /// Identical to [`PlaintextBuf::new`]; preferred at security boundaries where callers must
+    /// immediately take ownership of sensitive heap buffers before fallible checks.
+    #[must_use]
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
     /// Copies a plaintext slice into a new zeroizing container.
     #[must_use]
     pub fn from_slice(bytes: &[u8]) -> Self {
@@ -127,6 +163,12 @@ impl PlaintextBuf {
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         self.0.as_slice()
+    }
+
+    /// Mutably borrows the underlying byte slice within this crate without unwrapping the
+    /// full-capacity zeroizing guard.
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
     }
 
     /// Returns the plaintext byte length.
@@ -184,8 +226,9 @@ impl fmt::Debug for PlaintextBuf {
 /// Canonical AEAD associated-data (AAD) binding context.
 ///
 /// Binds protocol version, suite identifier, conversation context, sender identity,
-/// ratchet epoch/counter, optional DH public key, and retention policy so tampering with
-/// any metadata field causes AEAD authentication failure.
+/// ratchet epoch/counter, optional previous chain length, optional DH public key,
+/// retention policy, and optional padding block size so tampering with any metadata
+/// field causes AEAD authentication failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AadContext {
     /// Experimental protocol version.
@@ -200,6 +243,8 @@ pub struct AadContext {
     pub epoch: u64,
     /// Per-epoch monotonic message counter.
     pub counter: u64,
+    /// Previous sending chain length bound into AAD for ratcheted messages (`None` for static PSK).
+    pub prev_chain_len: Option<u64>,
     /// Optional sender ratchet X25519 public key bound into AAD.
     pub dh_public: Option<[u8; 32]>,
     /// Retention policy bound into AAD so TTL tampering fails authentication.
@@ -240,6 +285,7 @@ impl AadContext {
             .saturating_add(self.sender_id.len())
             .saturating_add(8)
             .saturating_add(8)
+            .saturating_add(9)
             .saturating_add(33)
             .saturating_add(4)
             .saturating_add(retention_bytes.len())
@@ -255,6 +301,15 @@ impl AadContext {
         out.extend_from_slice(&self.sender_id);
         out.extend_from_slice(&self.epoch.to_be_bytes());
         out.extend_from_slice(&self.counter.to_be_bytes());
+        match self.prev_chain_len {
+            Some(prev_len) => {
+                out.push(1u8);
+                out.extend_from_slice(&prev_len.to_be_bytes());
+            }
+            None => {
+                out.push(0u8);
+            }
+        }
         match self.dh_public {
             Some(pk) => {
                 out.push(1u8);
@@ -295,8 +350,9 @@ pub(crate) fn validate_block_size(block_size: usize) -> Result<(), CommsError> {
 /// Pads `plaintext` with a 4-byte big-endian length prefix and zero trailing bytes to the
 /// smallest multiple of `block_size` that fits `4 + plaintext.len()`.
 ///
-/// Returns a [`Zeroizing<Vec<u8>>`] so padded plaintext buffers are automatically wiped on drop.
-pub fn pad_to_block(plaintext: &[u8], block_size: usize) -> Result<Zeroizing<Vec<u8>>, CommsError> {
+/// Returns a [`PlaintextBuf`] so full heap capacity (`0..capacity`) of the padded plaintext
+/// buffer is automatically wiped on drop (avoiding spare-capacity partial wipes).
+pub fn pad_to_block(plaintext: &[u8], block_size: usize) -> Result<PlaintextBuf, CommsError> {
     validate_block_size(block_size)?;
     if plaintext.len() > MAX_PLAINTEXT_LEN {
         return Err(CommsError::PlaintextTooLarge);
@@ -313,10 +369,16 @@ pub fn pad_to_block(plaintext: &[u8], block_size: usize) -> Result<Zeroizing<Vec
         .ok_or(CommsError::PlaintextTooLarge)?
         & !mask;
 
-    let mut out = Zeroizing::new(vec![0u8; padded_len]);
-    let prefix = out.get_mut(0..4).ok_or(CommsError::InvalidPadding)?;
+    let mut out = PlaintextBuf::from_vec(vec![0u8; padded_len]);
+    let prefix = out
+        .as_mut_slice()
+        .get_mut(0..4)
+        .ok_or(CommsError::InvalidPadding)?;
     prefix.copy_from_slice(&len_u32.to_be_bytes());
-    let payload_slot = out.get_mut(4..raw_len).ok_or(CommsError::InvalidPadding)?;
+    let payload_slot = out
+        .as_mut_slice()
+        .get_mut(4..raw_len)
+        .ok_or(CommsError::InvalidPadding)?;
     payload_slot.copy_from_slice(plaintext);
     Ok(out)
 }
@@ -326,6 +388,16 @@ pub fn pad_to_block(plaintext: &[u8], block_size: usize) -> Result<Zeroizing<Vec
 /// Public buffer-size and block-size invariants are validated first; all checks depending on
 /// the secret embedded length prefix and padding bytes are evaluated without secret-dependent
 /// early exits or hardware division instructions.
+///
+/// # Security Note (Post-AEAD & Local Allocator Side-Channel Trade-Off)
+///
+/// When called through [`open_padded`], `unpad_checked` executes **strictly after** AEAD tag
+/// verification (`aead_decrypt`) has succeeded; it is therefore **not** exposed as a remote
+/// network padding oracle. After padding validation succeeds, constructing the returned
+/// [`PlaintextBuf`] allocates and copies exact `plaintext_len` bytes on the local heap, so a
+/// co-located microarchitectural or heap-allocator observer may still infer exact unpadded
+/// `plaintext_len` within the padding bucket. Callers requiring local (same-host) length hiding
+/// should retain fixed-bucket storage alongside a separate length field.
 pub fn unpad_checked(padded: &[u8], block_size: usize) -> Result<PlaintextBuf, CommsError> {
     validate_block_size(block_size)?;
     let mask = block_size - 1;
@@ -399,23 +471,21 @@ pub fn aead_encrypt(
     match suite {
         CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
         | CommSuite::StaticPskXChaCha20Poly1305V0Exp => {
-            let nonce_arr: [u8; XCHACHA_NONCE_LEN] = nonce
-                .try_into()
-                .map_err(|_| CommsError::InvalidNonceLength)?;
-            let xnonce = XNonce::from(nonce_arr);
+            let mut nonce_arr = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
+            nonce_arr.copy_from_slice(nonce);
+            let xnonce: &XNonce = (&*nonce_arr).into();
             let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
             cipher
-                .encrypt(&xnonce, payload)
+                .encrypt(xnonce, payload)
                 .map_err(|_| CommsError::AuthenticationFailed)
         }
         CommSuite::Aes256GcmX25519HkdfSha256V0Exp => {
-            let nonce_arr: [u8; AES_GCM_NONCE_LEN] = nonce
-                .try_into()
-                .map_err(|_| CommsError::InvalidNonceLength)?;
-            let gcm_nonce = AesGcmNonce::from(nonce_arr);
+            let mut nonce_arr = Zeroizing::new([0u8; AES_GCM_NONCE_LEN]);
+            nonce_arr.copy_from_slice(nonce);
+            let gcm_nonce: &AesGcmNonce<_> = (&*nonce_arr).into();
             let cipher = Aes256Gcm::new(key.as_bytes().into());
             cipher
-                .encrypt(&gcm_nonce, payload)
+                .encrypt(gcm_nonce, payload)
                 .map_err(|_| CommsError::AuthenticationFailed)
         }
     }
@@ -449,23 +519,21 @@ pub fn aead_decrypt(
     let decrypted = match suite {
         CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
         | CommSuite::StaticPskXChaCha20Poly1305V0Exp => {
-            let nonce_arr: [u8; XCHACHA_NONCE_LEN] = nonce
-                .try_into()
-                .map_err(|_| CommsError::InvalidNonceLength)?;
-            let xnonce = XNonce::from(nonce_arr);
+            let mut nonce_arr = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
+            nonce_arr.copy_from_slice(nonce);
+            let xnonce: &XNonce = (&*nonce_arr).into();
             let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
             cipher
-                .decrypt(&xnonce, payload)
+                .decrypt(xnonce, payload)
                 .map_err(|_| CommsError::AuthenticationFailed)?
         }
         CommSuite::Aes256GcmX25519HkdfSha256V0Exp => {
-            let nonce_arr: [u8; AES_GCM_NONCE_LEN] = nonce
-                .try_into()
-                .map_err(|_| CommsError::InvalidNonceLength)?;
-            let gcm_nonce = AesGcmNonce::from(nonce_arr);
+            let mut nonce_arr = Zeroizing::new([0u8; AES_GCM_NONCE_LEN]);
+            nonce_arr.copy_from_slice(nonce);
+            let gcm_nonce: &AesGcmNonce<_> = (&*nonce_arr).into();
             let cipher = Aes256Gcm::new(key.as_bytes().into());
             cipher
-                .decrypt(&gcm_nonce, payload)
+                .decrypt(gcm_nonce, payload)
                 .map_err(|_| CommsError::AuthenticationFailed)?
         }
     };
@@ -497,4 +565,27 @@ pub fn open_padded(
 ) -> Result<PlaintextBuf, CommsError> {
     let decrypted_padded = aead_decrypt(suite, key, nonce, ciphertext, aad)?;
     unpad_checked(decrypted_padded.as_slice(), block_size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_buf_zeroize_wipes_spare_capacity_and_pad_returns_plaintext_buf()
+    -> Result<(), CommsError> {
+        let mut raw = Vec::with_capacity(128);
+        raw.extend_from_slice(&[0xABu8; 64]);
+        raw.truncate(16);
+        assert!(raw.capacity() >= 128);
+        let mut buf = PlaintextBuf::from_vec(raw);
+        buf.zeroize();
+        assert!(buf.is_empty());
+
+        let mut padded: PlaintextBuf = pad_to_block(b"secret-payload", 64)?;
+        assert_eq!(padded.len(), 64);
+        padded.zeroize();
+        assert!(padded.is_empty());
+        Ok(())
+    }
 }

@@ -22,10 +22,16 @@ os-rng = ["rand_core/getrandom"]
 experimental-otp-research = ["dep:hmac"]
 
 [dependencies]
+# Direct Cargo feature unification (AUD-004): enables `zeroize` on transitive AES-256,
+# GHASH, POLYVAL, and Poly1305 crates so expanded round keys and MAC states wipe on drop.
+aes = { version = "0.8.4", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+ghash = { version = "0.5.1", default-features = false, features = ["zeroize"] }
 hkdf = { version = "0.12.4", default-features = false }
 hmac = { version = "0.12.1", default-features = false, optional = true }
+poly1305 = { version = "0.8.0", default-features = false, features = ["zeroize"] }
+polyval = { version = "0.6.2", default-features = false, features = ["zeroize"] }
 rand_core = { version = "0.6.4", default-features = false }
 sha2 = { version = "0.10.9", default-features = false }
 subtle = { version = "2.6.1", default-features = false }

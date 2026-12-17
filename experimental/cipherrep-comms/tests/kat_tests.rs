@@ -138,7 +138,7 @@ fn kat_fs_session_aes256_gcm_matches_independent_openssl_vector() -> Result<(), 
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "7bfb537c46d0f4475af0f803da2c832b8a9135de6caef9e762ea5b36f0cf3858ef0efd002446a29cb754"
+        "7bfb537c46d0f4475af0f803da2c832b8a9135de6caef9e762ea62113e618f1d34f3f086aac6fd13a8ee"
     );
     assert_eq!(
         bob.decrypt(&msg0)?.as_slice(),
@@ -181,7 +181,7 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "2974ed3eab51d8be8c66c3e6b63d143089ecbe1165c32ce3f882d70111aa62c6b560992ed59ed7c52615"
+        "2974ed3eab51d8be8c66c3e6b63d143089ecbe1165c32ce3f8825de3d9a995336970229185a9a603e7ae"
     );
 
     let msg1 = alice.encrypt(
@@ -192,7 +192,7 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     )?;
     assert_eq!(
         to_hex(&msg1.ciphertext),
-        "9191ba1e242dd81a74a871cd552651b33417bd46bdc4fee6a270230f380f8a0753dc5e0b313b1950d19f"
+        "9191ba1e242dd81a74a871cd552651b33417bd46bdc4fee6a270c93d399dca2275d3d5eab783e69fa5a4"
     );
 
     assert_eq!(

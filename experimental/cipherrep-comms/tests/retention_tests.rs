@@ -197,3 +197,79 @@ fn vault_rejects_zero_key_duplicate_message_id_and_redacts_debug() -> Result<(),
     assert!(!dbg.contains("first"));
     Ok(())
 }
+
+#[test]
+fn u64_max_boundary_does_not_prematurely_expire() -> Result<(), CommsError> {
+    // AfterSend: sent_at = u64::MAX - 5, ttl_secs = 10, now = u64::MAX -> elapsed = 5 < 10 -> NOT expired!
+    let after_send_10 = RetentionPolicy::AfterSend { ttl_secs: 10 };
+    assert!(!after_send_10.is_expired(u64::MAX - 5, None, u64::MAX));
+    assert!(after_send_10.is_expired(u64::MAX - 10, None, u64::MAX));
+    assert!(!RetentionPolicy::AfterSend { ttl_secs: 1 }.is_expired(u64::MAX, None, u64::MAX));
+
+    // AfterRead: read_at = u64::MAX - 5, ttl_secs = 10, now = u64::MAX -> NOT expired!
+    let after_read_10 = RetentionPolicy::AfterRead { ttl_secs: 10 };
+    assert!(!after_read_10.is_expired(u64::MAX - 20, Some(u64::MAX - 5), u64::MAX));
+    assert!(after_read_10.is_expired(u64::MAX - 20, Some(u64::MAX - 10), u64::MAX));
+    assert!(!RetentionPolicy::AfterRead { ttl_secs: 1 }.is_expired(
+        u64::MAX,
+        Some(u64::MAX),
+        u64::MAX
+    ));
+
+    // VaultCompartment must retain and read a u64::MAX-adjacent message without premature purge.
+    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let id = MessageId([0xEEu8; 16]);
+    vault.store_message(
+        id,
+        b"near-u64-max-payload",
+        after_send_10,
+        u64::MAX - 5,
+        None,
+    )?;
+    let report = vault.purge_expired(u64::MAX);
+    assert_eq!(report.purged_messages, 0);
+    assert_eq!(report.remaining_messages, 1);
+    assert_eq!(
+        vault.read_message(&id, u64::MAX)?.as_slice(),
+        b"near-u64-max-payload"
+    );
+    Ok(())
+}
+
+#[test]
+fn mark_read_rejects_timestamp_before_sent_at() -> Result<(), CommsError> {
+    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let id = MessageId([0xDDu8; 16]);
+    vault.store_message(
+        id,
+        b"after-read-monotonicity",
+        RetentionPolicy::AfterRead { ttl_secs: 30 },
+        1_000,
+        None,
+    )?;
+
+    // Reject now < sent_at without latching read_at or purging the message.
+    assert_eq!(
+        vault.mark_read(&id, 999),
+        Err(CommsError::InvalidRetentionPolicy)
+    );
+    assert!(vault.contains_message(&id));
+
+    // If 999 had been latched, 999 + 30 == 1_029 would falsely expire the message.
+    assert_eq!(
+        vault.read_message(&id, 1_029)?.as_slice(),
+        b"after-read-monotonicity"
+    );
+
+    // Valid mark_read at 1_050 latches read_at = 1_050 (expires at 1_080).
+    vault.mark_read(&id, 1_050)?;
+    assert_eq!(
+        vault.read_message(&id, 1_079)?.as_slice(),
+        b"after-read-monotonicity"
+    );
+    assert_eq!(
+        vault.read_message(&id, 1_080),
+        Err(CommsError::MessageExpired)
+    );
+    Ok(())
+}

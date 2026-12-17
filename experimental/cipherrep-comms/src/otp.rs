@@ -48,7 +48,7 @@ pub struct OtpCiphertext {
 ///   any pad bytes so forged packets cannot drain the pad.
 /// - Consumed pad slices are zeroized in place immediately upon use.
 pub struct OtpPad {
-    pad: Vec<u8>,
+    pad: PlaintextBuf,
     offset: usize,
     mac_key: SecretKey,
 }
@@ -57,16 +57,20 @@ impl OtpPad {
     /// Constructs an authenticated OTP stream from pre-distributed `pad_material` and an
     /// independent `mac_key`.
     ///
+    /// Immediately wraps `pad_material` in [`PlaintextBuf::from_vec`] before any fallible
+    /// validation so every error path wipes full heap capacity prior to deallocation.
     /// Fails closed on empty pad material or an all-zero MAC key.
     pub fn new(pad_material: Vec<u8>, mac_key: SecretKey) -> Result<Self, CommsError> {
-        if pad_material.is_empty() {
+        // AUD-005: guard full heap capacity BEFORE any fallible check so error paths wipe pad bytes.
+        let pad = PlaintextBuf::from_vec(pad_material);
+        if pad.is_empty() {
             return Err(CommsError::KeyExhausted);
         }
         if mac_key.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
         Ok(Self {
-            pad: pad_material,
+            pad,
             offset: 0,
             mac_key,
         })
@@ -101,8 +105,9 @@ impl OtpPad {
         let ct_len_u64 =
             u64::try_from(ciphertext.len()).map_err(|_| CommsError::PlaintextTooLarge)?;
 
-        // Derive an offset-bound per-message HMAC key and zeroize it immediately on return.
-        let hk = Hkdf::<Sha256>::new(Some(&offset_u64.to_be_bytes()), self.mac_key.as_bytes());
+        // Derive an offset-bound per-message HMAC key and zeroize inputs/outputs on return.
+        let salt = Zeroizing::new(offset_u64.to_be_bytes());
+        let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), self.mac_key.as_bytes());
         let mut msg_mac_key = Zeroizing::new([0u8; KEY_LEN]);
         hk.expand(hkdf_labels::OTP_MAC_KEY, msg_mac_key.as_mut())
             .map_err(|_| CommsError::KeyDerivationFailed)?;
@@ -144,6 +149,7 @@ impl OtpPad {
         {
             let pad_slice = self
                 .pad
+                .as_mut_slice()
                 .get_mut(start..end)
                 .ok_or(CommsError::KeyExhausted)?;
             for (&pt_byte, &pad_byte) in plaintext.iter().zip(pad_slice.iter()) {
@@ -190,33 +196,34 @@ impl OtpPad {
             return Err(CommsError::AuthenticationFailed);
         }
 
-        let mut plaintext = Vec::with_capacity(message.ciphertext.len());
+        let mut plaintext = PlaintextBuf::from_vec(vec![0u8; message.ciphertext.len()]);
         {
             let pad_slice = self
                 .pad
+                .as_slice()
                 .get(message.offset..end)
                 .ok_or(CommsError::KeyExhausted)?;
-            for (&ct_byte, &pad_byte) in message.ciphertext.iter().zip(pad_slice.iter()) {
-                plaintext.push(ct_byte ^ pad_byte);
+            for (dst, (&ct_byte, &pad_byte)) in plaintext
+                .as_mut_slice()
+                .iter_mut()
+                .zip(message.ciphertext.iter().zip(pad_slice.iter()))
+            {
+                *dst = ct_byte ^ pad_byte;
             }
         }
 
         // Zeroize any skipped range plus the consumed slice immediately upon use.
-        if let Some(wipe_slice) = self.pad.get_mut(self.offset..end) {
+        if let Some(wipe_slice) = self.pad.as_mut_slice().get_mut(self.offset..end) {
             wipe_slice.zeroize();
         }
         self.offset = end;
 
-        Ok(PlaintextBuf::new(plaintext))
+        Ok(plaintext)
     }
 }
 
 impl Zeroize for OtpPad {
     fn zeroize(&mut self) {
-        let cap = self.pad.capacity();
-        if cap > self.pad.len() {
-            self.pad.resize(cap, 0u8);
-        }
         self.pad.zeroize();
         self.offset = 0;
         self.mac_key.zeroize();
@@ -253,19 +260,58 @@ mod tests {
         let mut sender = OtpPad::new(pad_bytes.clone(), SecretKey::from_bytes([0x22u8; 32]))?;
         let mut receiver = OtpPad::new(pad_bytes, SecretKey::from_bytes([0x22u8; 32]))?;
 
+        // Verify internal pad storage uses full-capacity zeroizing PlaintextBuf (AUD-005).
+        let _: &PlaintextBuf = &sender.pad;
+
         let msg = sender.encrypt(b"twelve-bytes", b"aad")?;
         // First 12 bytes of sender pad MUST be zeroized; last 12 bytes remain unconsumed (0xFF).
-        let sender_consumed = sender.pad.get(0..12).ok_or(CommsError::KeyExhausted)?;
-        let sender_unconsumed = sender.pad.get(12..24).ok_or(CommsError::KeyExhausted)?;
+        let sender_consumed = sender
+            .pad
+            .as_slice()
+            .get(0..12)
+            .ok_or(CommsError::KeyExhausted)?;
+        let sender_unconsumed = sender
+            .pad
+            .as_slice()
+            .get(12..24)
+            .ok_or(CommsError::KeyExhausted)?;
         assert!(sender_consumed.iter().all(|&b| b == 0));
         assert!(sender_unconsumed.iter().all(|&b| b == 0xFF));
 
         let pt = receiver.decrypt(&msg, b"aad")?;
         assert_eq!(pt.as_slice(), b"twelve-bytes");
-        let recv_consumed = receiver.pad.get(0..12).ok_or(CommsError::KeyExhausted)?;
-        let recv_unconsumed = receiver.pad.get(12..24).ok_or(CommsError::KeyExhausted)?;
+        let recv_consumed = receiver
+            .pad
+            .as_slice()
+            .get(0..12)
+            .ok_or(CommsError::KeyExhausted)?;
+        let recv_unconsumed = receiver
+            .pad
+            .as_slice()
+            .get(12..24)
+            .ok_or(CommsError::KeyExhausted)?;
         assert!(recv_consumed.iter().all(|&b| b == 0));
         assert!(recv_unconsumed.iter().all(|&b| b == 0xFF));
         Ok(())
+    }
+
+    #[test]
+    fn constructor_error_paths_accept_and_reject_spare_capacity_pads_fail_closed() {
+        // Non-empty pad with spare heap capacity + all-zero MAC key -> fails closed via PlaintextBuf guard.
+        let mut pad_with_spare = Vec::with_capacity(128);
+        pad_with_spare.extend_from_slice(&[0xEEu8; 48]);
+        assert_eq!(
+            OtpPad::new(pad_with_spare, SecretKey::from_bytes([0u8; 32])).err(),
+            Some(CommsError::WeakOrLowOrderKey)
+        );
+
+        // Empty pad with allocated spare heap capacity -> fails closed via PlaintextBuf guard.
+        let mut empty_with_spare = Vec::with_capacity(64);
+        empty_with_spare.extend_from_slice(&[0xDDu8; 32]);
+        empty_with_spare.clear();
+        assert_eq!(
+            OtpPad::new(empty_with_spare, SecretKey::from_bytes([0x33u8; 32])).err(),
+            Some(CommsError::KeyExhausted)
+        );
     }
 }

@@ -25,6 +25,7 @@ fn sample_aad(suite: CommSuite, retention: RetentionPolicy) -> Result<Vec<u8>, C
         sender_id: b"alice".to_vec(),
         epoch: 1,
         counter: 7,
+        prev_chain_len: Some(3),
         dh_public: Some([0x33u8; 32]),
         retention,
         padding_block_size: None,
@@ -135,17 +136,17 @@ fn padding_roundtrips_all_boundary_lengths_and_rejects_malformed_padding() -> Re
             let input: Vec<u8> = (0..len)
                 .map(|i| (i as u8).wrapping_mul(37).wrapping_add(1))
                 .collect();
-            let padded = pad_to_block(&input, block_size)?;
+            let padded: PlaintextBuf = pad_to_block(&input, block_size)?;
             assert_eq!(padded.len() % block_size, 0);
             assert!(padded.len() >= input.len() + 4);
             assert!(padded.len() - (input.len() + 4) < block_size);
 
-            let unpadded = unpad_checked(&padded, block_size)?;
+            let unpadded = unpad_checked(padded.as_slice(), block_size)?;
             assert_eq!(unpadded.as_slice(), input.as_slice());
 
             // Corrupt trailing padding byte when padding exists -> must fail closed.
             if padded.len() > input.len() + 4 {
-                let mut corrupted = padded.to_vec();
+                let mut corrupted = padded.as_slice().to_vec();
                 if let Some(last) = corrupted.last_mut() {
                     *last = 0x01;
                 }
@@ -239,5 +240,58 @@ fn debug_formatting_redacts_secrets_and_plaintexts() -> Result<(), CommsError> {
     let zero_key = SecretKey::from_bytes([0u8; KEY_LEN]);
     assert!(zero_key.is_all_zero());
     assert!(!key.is_all_zero());
+    Ok(())
+}
+
+#[test]
+fn aad_context_canonically_binds_prev_chain_len() -> Result<(), CommsError> {
+    let base = AadContext {
+        protocol_version: PROTOCOL_VERSION,
+        suite: CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        conversation_id: b"conv-pcl".to_vec(),
+        sender_id: b"alice".to_vec(),
+        epoch: 2,
+        counter: 0,
+        prev_chain_len: None,
+        dh_public: Some([0x11u8; 32]),
+        retention: RetentionPolicy::NoExpiry,
+        padding_block_size: None,
+    };
+    let mut with_zero = base.clone();
+    with_zero.prev_chain_len = Some(0);
+    let mut with_five = base.clone();
+    with_five.prev_chain_len = Some(5);
+
+    let b_none = base.to_canonical_bytes()?;
+    let b_zero = with_zero.to_canonical_bytes()?;
+    let b_five = with_five.to_canonical_bytes()?;
+
+    assert_ne!(b_none, b_zero);
+    assert_ne!(b_zero, b_five);
+    assert_ne!(b_none, b_five);
+    Ok(())
+}
+
+#[test]
+fn secret_key_try_new_with_and_new_with_construct_in_place() -> Result<(), CommsError> {
+    let k1 = SecretKey::try_new_with::<_, CommsError>(|dst| {
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_add(1);
+        }
+        Ok(())
+    })?;
+    let k2 = SecretKey::new_with(|dst| {
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_add(1);
+        }
+    });
+    assert_eq!(k1, k2);
+    assert!(!k1.is_all_zero());
+
+    let err = SecretKey::try_new_with::<_, CommsError>(|dst| {
+        dst.fill(0xFE);
+        Err(CommsError::KeyDerivationFailed)
+    });
+    assert_eq!(err, Err(CommsError::KeyDerivationFailed));
     Ok(())
 }

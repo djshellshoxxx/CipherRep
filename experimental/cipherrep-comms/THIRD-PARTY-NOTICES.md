@@ -24,10 +24,14 @@ the upstream crate (even where third-party public audits exist upstream).
 
 ## Direct Dependencies
 
+- `aes` `0.8.4` (`runtime`): AES-256 block cipher (direct Cargo feature unification enabling `zeroize` on expanded round keys).
 - `aes-gcm` `0.10.3` (`runtime`): AES-256-GCM AEAD (96-bit nonce) with `zeroize` feature.
 - `chacha20poly1305` `0.10.1` (`runtime`): XChaCha20-Poly1305 AEAD (192-bit nonce) with `zeroize`.
+- `ghash` `0.5.1` (`runtime`): GHASH universal hash (direct Cargo feature unification enabling `zeroize`).
 - `hkdf` `0.12.4` (`runtime`): HKDF-SHA256 domain-separated key derivation.
 - `hmac` `0.12.1` (`runtime` transitive via `hkdf`; direct optional dep under `experimental-otp-research`): HMAC-SHA256 authentication.
+- `poly1305` `0.8.0` (`runtime`): Poly1305 MAC (direct Cargo feature unification enabling `zeroize`).
+- `polyval` `0.6.2` (`runtime`): POLYVAL universal hash (direct Cargo feature unification enabling `zeroize`).
 - `rand_core` `0.6.4` (`runtime`; optional `getrandom` feature under `os-rng`): Injectable cryptographic RNG traits (`RngCore`, `CryptoRng`, optional `OsRng`).
 - `sha2` `0.10.9` (`runtime`): SHA-256 digest for HKDF/HMAC.
 - `subtle` `2.6.1` (`runtime`): Constant-time equality and comparison primitives (`ConstantTimeEq`, `ConstantTimeLess`, `Choice`).
@@ -39,7 +43,7 @@ the upstream crate (even where third-party public audits exist upstream).
 | crate | version | class | license | purpose | source | audit |
 |---|---|---|---|---|---|---|
 | aead | 0.5.2 | runtime | MIT OR Apache-2.0 | AEAD trait definitions (transitive of chacha20poly1305, aes-gcm) | https://github.com/RustCrypto/traits | UNKNOWN |
-| aes | 0.8.4 | runtime | MIT OR Apache-2.0 | AES-256 block cipher (transitive of aes-gcm) | https://github.com/RustCrypto/block-ciphers | UNKNOWN |
+| aes | 0.8.4 | runtime | MIT OR Apache-2.0 | AES-256 block cipher (direct `zeroize` feature unification for aes-gcm) | https://github.com/RustCrypto/block-ciphers | UNKNOWN |
 | aes-gcm | 0.10.3 | runtime | Apache-2.0 OR MIT | AES-256-GCM authenticated encryption | https://github.com/RustCrypto/AEADs | UNKNOWN |
 | block-buffer | 0.10.4 | runtime | MIT OR Apache-2.0 | Fixed-size block buffering (transitive of sha2, digest) | https://github.com/RustCrypto/utils | UNKNOWN |
 | cfg-if | 1.0.5 | runtime | MIT OR Apache-2.0 | Conditional compilation macro (transitive of sha2, curve25519-dalek, getrandom) | https://github.com/rust-lang/cfg-if | UNKNOWN |
@@ -55,14 +59,14 @@ the upstream crate (even where third-party public audits exist upstream).
 | fiat-crypto | 0.2.9 | runtime | MIT OR Apache-2.0 OR BSD-1-Clause | Formally-generated finite-field arithmetic (transitive of curve25519-dalek) | https://github.com/mit-plv/fiat-crypto | UNKNOWN |
 | generic-array | 0.14.7 | runtime | MIT | Generic fixed-length arrays (transitive of RustCrypto traits) | https://github.com/fizyk20/generic-array.git | UNKNOWN |
 | getrandom | 0.2.17 | optional-feature | MIT OR Apache-2.0 | OS cryptographic randomness backend (only under `os-rng` feature) | https://github.com/rust-random/getrandom | UNKNOWN |
-| ghash | 0.5.1 | runtime | Apache-2.0 OR MIT | GHASH universal hash (transitive of aes-gcm) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
+| ghash | 0.5.1 | runtime | Apache-2.0 OR MIT | GHASH universal hash (direct `zeroize` feature unification for aes-gcm) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
 | hkdf | 0.12.4 | runtime | MIT OR Apache-2.0 | HKDF-SHA256 domain-separated key derivation | https://github.com/RustCrypto/KDFs/ | UNKNOWN |
 | hmac | 0.12.1 | runtime | MIT OR Apache-2.0 | HMAC-SHA256 (transitive of hkdf; direct under `experimental-otp-research`) | https://github.com/RustCrypto/MACs | UNKNOWN |
 | inout | 0.1.4 | runtime | MIT OR Apache-2.0 | In-place cipher buffer abstraction (transitive of cipher, aes, ctr) | https://github.com/RustCrypto/utils | UNKNOWN |
 | libc | 0.2.191 | runtime | MIT OR Apache-2.0 | Platform C bindings (transitive of cpufeatures/getrandom) | https://github.com/rust-lang/libc | UNKNOWN |
 | opaque-debug | 0.3.1 | runtime | MIT OR Apache-2.0 | Redacted Debug macro helper (transitive of polyval, universal-hash) | https://github.com/RustCrypto/utils | UNKNOWN |
-| poly1305 | 0.8.0 | runtime | Apache-2.0 OR MIT | Poly1305 MAC (transitive of chacha20poly1305) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
-| polyval | 0.6.2 | runtime | Apache-2.0 OR MIT | POLYVAL universal hash (transitive of ghash) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
+| poly1305 | 0.8.0 | runtime | Apache-2.0 OR MIT | Poly1305 MAC (direct `zeroize` feature unification for chacha20poly1305) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
+| polyval | 0.6.2 | runtime | Apache-2.0 OR MIT | POLYVAL universal hash (direct `zeroize` feature unification for ghash/aes-gcm) | https://github.com/RustCrypto/universal-hashes | UNKNOWN |
 | proc-macro2 | 1.0.107 | runtime | MIT OR Apache-2.0 | Proc-macro token support (build-time, transitive of zeroize_derive, curve25519-dalek-derive) | https://github.com/dtolnay/proc-macro2 | UNKNOWN |
 | quote | 1.0.47 | runtime | MIT OR Apache-2.0 | Quasi-quoting for proc macros (build-time, transitive of zeroize_derive, curve25519-dalek-derive) | https://github.com/dtolnay/quote | UNKNOWN |
 | rand_core | 0.6.4 | runtime | MIT OR Apache-2.0 | Injectable `RngCore`/`CryptoRng` traits (and `OsRng` under `os-rng`) | https://github.com/rust-random/rand | UNKNOWN |

@@ -35,8 +35,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aead::{
-    AadContext, KEY_LEN, PlaintextBuf, SecretKey, aead_decrypt, aead_encrypt, open_padded,
-    seal_padded, validate_block_size,
+    AES_GCM_NONCE_LEN, AadContext, KEY_LEN, PlaintextBuf, SecretKey, XCHACHA_NONCE_LEN,
+    aead_decrypt, aead_encrypt, open_padded, seal_padded, validate_block_size,
 };
 use crate::error::CommsError;
 use crate::retention::RetentionPolicy;
@@ -97,7 +97,7 @@ impl RatchetKeyPair {
         if !shared.was_contributory() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
-        let key = SecretKey::from_bytes(*shared.as_bytes());
+        let key = SecretKey::new_with(|dst| dst.copy_from_slice(shared.as_bytes()));
         if key.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
@@ -149,11 +149,64 @@ pub struct RatchetMessage {
     pub ciphertext: Vec<u8>,
 }
 
+/// Fixed-size zeroizing AEAD nonce buffer avoiding heap `Vec` spare-capacity partial wipes (AUD-012).
+enum NonceBytes {
+    /// 192-bit nonce for XChaCha20-Poly1305 suites.
+    XChaCha(Zeroizing<[u8; XCHACHA_NONCE_LEN]>),
+    /// 96-bit nonce for AES-256-GCM suites.
+    AesGcm(Zeroizing<[u8; AES_GCM_NONCE_LEN]>),
+}
+
+impl NonceBytes {
+    fn new_for_suite(suite: CommSuite) -> Self {
+        match suite {
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
+            | CommSuite::StaticPskXChaCha20Poly1305V0Exp => {
+                Self::XChaCha(Zeroizing::new([0u8; XCHACHA_NONCE_LEN]))
+            }
+            CommSuite::Aes256GcmX25519HkdfSha256V0Exp => {
+                Self::AesGcm(Zeroizing::new([0u8; AES_GCM_NONCE_LEN]))
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::XChaCha(buf) => buf.as_slice(),
+            Self::AesGcm(buf) => buf.as_slice(),
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Self::XChaCha(buf) => buf.as_mut_slice(),
+            Self::AesGcm(buf) => buf.as_mut_slice(),
+        }
+    }
+}
+
+impl Zeroize for NonceBytes {
+    fn zeroize(&mut self) {
+        match self {
+            Self::XChaCha(buf) => buf.zeroize(),
+            Self::AesGcm(buf) => buf.zeroize(),
+        }
+    }
+}
+
+impl ZeroizeOnDrop for NonceBytes {}
+
+/// Map key identifying a skipped message by `(remote_dh_public, counter)`.
+type SkippedKeyId = ([u8; 32], u64);
+
+/// Batch of heap-boxed skipped message keys prepared during transactional trial decryption.
+type SkippedKeyBatch = Vec<(SkippedKeyId, Box<SkippedKeyEntry>)>;
+
 /// Single skipped out-of-order message key + deterministic nonce, zeroized on drop.
 struct SkippedKeyEntry {
     epoch: u64,
     msg_key: SecretKey,
-    nonce: Zeroizing<Vec<u8>>,
+    nonce: NonceBytes,
 }
 
 impl Zeroize for SkippedKeyEntry {
@@ -178,14 +231,15 @@ fn kdf_root_init(
     conversation_id: &[u8],
     initial_shared: &SecretKey,
 ) -> Result<SecretKey, CommsError> {
-    let mut salt = Vec::with_capacity(2 + conversation_id.len());
-    salt.extend_from_slice(&suite.wire_id().to_be_bytes());
-    salt.extend_from_slice(conversation_id);
-    let hk = Hkdf::<Sha256>::new(Some(&salt), initial_shared.as_bytes());
-    let mut okm = Zeroizing::new([0u8; KEY_LEN]);
-    hk.expand(hkdf_labels::ROOT_INIT, okm.as_mut())
-        .map_err(|_| CommsError::KeyDerivationFailed)?;
-    let root = SecretKey::from_bytes(*okm);
+    let mut salt_vec = Vec::with_capacity(2 + conversation_id.len());
+    salt_vec.extend_from_slice(&suite.wire_id().to_be_bytes());
+    salt_vec.extend_from_slice(conversation_id);
+    let salt = PlaintextBuf::from_vec(salt_vec);
+    let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), initial_shared.as_bytes());
+    let root = SecretKey::try_new_with(|dst| {
+        hk.expand(hkdf_labels::ROOT_INIT, dst)
+            .map_err(|_| CommsError::KeyDerivationFailed)
+    })?;
     if root.is_all_zero() {
         return Err(CommsError::KeyDerivationFailed);
     }
@@ -226,9 +280,9 @@ fn kdf_chain_step(
     chain_key: &SecretKey,
     epoch: u64,
     counter: u64,
-) -> Result<(SecretKey, SecretKey, Zeroizing<Vec<u8>>), CommsError> {
-    let salt = suite.wire_id().to_be_bytes();
-    let hk = Hkdf::<Sha256>::new(Some(&salt), chain_key.as_bytes());
+) -> Result<(SecretKey, SecretKey, NonceBytes), CommsError> {
+    let salt = Zeroizing::new(suite.wire_id().to_be_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), chain_key.as_bytes());
 
     let mut step_info = Vec::with_capacity(hkdf_labels::CHAIN_STEP.len() + 16);
     step_info.extend_from_slice(hkdf_labels::CHAIN_STEP);
@@ -245,19 +299,18 @@ fn kdf_chain_step(
     nonce_info.extend_from_slice(&epoch.to_be_bytes());
     nonce_info.extend_from_slice(&counter.to_be_bytes());
 
-    let mut next_chain_buf = Zeroizing::new([0u8; KEY_LEN]);
-    let mut msg_key_buf = Zeroizing::new([0u8; KEY_LEN]);
-    let mut nonce_buf = Zeroizing::new(vec![0u8; suite.nonce_len()]);
-
-    hk.expand(&step_info, next_chain_buf.as_mut())
-        .map_err(|_| CommsError::KeyDerivationFailed)?;
-    hk.expand(&key_info, msg_key_buf.as_mut())
-        .map_err(|_| CommsError::KeyDerivationFailed)?;
+    let next_chain = SecretKey::try_new_with(|dst| {
+        hk.expand(&step_info, dst)
+            .map_err(|_| CommsError::KeyDerivationFailed)
+    })?;
+    let msg_key = SecretKey::try_new_with(|dst| {
+        hk.expand(&key_info, dst)
+            .map_err(|_| CommsError::KeyDerivationFailed)
+    })?;
+    let mut nonce_buf = NonceBytes::new_for_suite(suite);
     hk.expand(&nonce_info, nonce_buf.as_mut_slice())
         .map_err(|_| CommsError::KeyDerivationFailed)?;
 
-    let next_chain = SecretKey::from_bytes(*next_chain_buf);
-    let msg_key = SecretKey::from_bytes(*msg_key_buf);
     if next_chain.is_all_zero() || msg_key.is_all_zero() {
         return Err(CommsError::KeyDerivationFailed);
     }
@@ -267,7 +320,7 @@ fn kdf_chain_step(
 /// Copies a `SecretKey` strictly within this module for transactional trial decryption so
 /// failed decrypt attempts leave session state untouched while temporary keys are zeroized.
 fn clone_key_for_trial(key: &SecretKey) -> SecretKey {
-    SecretKey::from_bytes(*key.as_bytes())
+    SecretKey::new_with(|dst| dst.copy_from_slice(key.as_bytes()))
 }
 
 /// Optional forward-secret symmetric + X25519 DH ratchet session.
@@ -292,8 +345,10 @@ pub struct FsSession {
     recv_epoch: u64,
     recv_counter: u64,
     needs_send_ratchet: bool,
-    skipped_keys: BTreeMap<([u8; 32], u64), SkippedKeyEntry>,
-    skipped_order: VecDeque<([u8; 32], u64)>,
+    /// Boxed entries pin secret keys/nonces at stable heap addresses so B-tree rebalancing,
+    /// eviction, and removal move only 8-byte pointers while `Zeroize`/`Drop` wipes in place.
+    skipped_keys: BTreeMap<SkippedKeyId, Box<SkippedKeyEntry>>,
+    skipped_order: VecDeque<SkippedKeyId>,
     seen_remote_dh_keys: BTreeSet<[u8; 32]>,
     seen_remote_dh_order: VecDeque<[u8; 32]>,
 }
@@ -466,6 +521,7 @@ impl FsSession {
             sender_id: self.local_id.clone(),
             epoch: self.send_epoch,
             counter: self.send_counter,
+            prev_chain_len: Some(self.prev_send_chain_len),
             dh_public: Some(dh_public),
             retention,
             padding_block_size: padding_u32,
@@ -529,6 +585,7 @@ impl FsSession {
             sender_id: hdr.sender_id.clone(),
             epoch: hdr.epoch,
             counter: hdr.counter,
+            prev_chain_len: Some(hdr.prev_chain_len),
             dh_public: Some(hdr.dh_public),
             retention: hdr.retention,
             padding_block_size: hdr.padding_block_size,
@@ -576,7 +633,7 @@ impl FsSession {
                 .ok_or(CommsError::CounterOverflow)?;
             let start_chain = self.recv_chain.as_ref().ok_or(CommsError::EpochMismatch)?;
             let mut trial_chain = clone_key_for_trial(start_chain);
-            let mut pending_skips: Vec<(([u8; 32], u64), SkippedKeyEntry)> =
+            let mut pending_skips: SkippedKeyBatch =
                 Vec::with_capacity(usize::try_from(skip_count).unwrap_or(0));
 
             for c in self.recv_counter..hdr.counter {
@@ -585,11 +642,11 @@ impl FsSession {
                 trial_chain = next_ck;
                 pending_skips.push((
                     (hdr.dh_public, c),
-                    SkippedKeyEntry {
+                    Box::new(SkippedKeyEntry {
                         epoch: hdr.epoch,
                         msg_key: mk,
                         nonce,
-                    },
+                    }),
                 ));
             }
 
@@ -648,7 +705,7 @@ impl FsSession {
             .checked_add(1)
             .ok_or(CommsError::CounterOverflow)?;
 
-        let mut pending_skips: Vec<(([u8; 32], u64), SkippedKeyEntry)> =
+        let mut pending_skips: SkippedKeyBatch =
             Vec::with_capacity(usize::try_from(total_skips).unwrap_or(0));
 
         // 1. Collect skipped keys from previous receiving chain (if active).
@@ -661,11 +718,11 @@ impl FsSession {
                 trial_prev = next_ck;
                 pending_skips.push((
                     (prev_dh, c),
-                    SkippedKeyEntry {
+                    Box::new(SkippedKeyEntry {
                         epoch: self.recv_epoch,
                         msg_key: mk,
                         nonce,
-                    },
+                    }),
                 ));
             }
             trial_prev.zeroize();
@@ -681,11 +738,11 @@ impl FsSession {
             trial_new_chain = next_ck;
             pending_skips.push((
                 (hdr.dh_public, c),
-                SkippedKeyEntry {
+                Box::new(SkippedKeyEntry {
                     epoch: hdr.epoch,
                     msg_key: mk,
                     nonce,
-                },
+                }),
             ));
         }
 
@@ -740,7 +797,7 @@ impl FsSession {
         }
     }
 
-    fn insert_skipped_entries(&mut self, entries: Vec<(([u8; 32], u64), SkippedKeyEntry)>) {
+    fn insert_skipped_entries(&mut self, entries: SkippedKeyBatch) {
         for (id, entry) in entries {
             while self.skipped_keys.len() >= MAX_SKIPPED_KEYS {
                 if let Some(oldest_id) = self.skipped_order.pop_front() {
@@ -923,12 +980,13 @@ impl StaticPskSession {
         &self,
         sender_id: &[u8],
         counter: u64,
-    ) -> Result<(SecretKey, Zeroizing<Vec<u8>>), CommsError> {
+    ) -> Result<(SecretKey, NonceBytes), CommsError> {
         let suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
-        let mut salt = Vec::with_capacity(2 + self.conversation_id.len());
-        salt.extend_from_slice(&suite.wire_id().to_be_bytes());
-        salt.extend_from_slice(&self.conversation_id);
-        let hk = Hkdf::<Sha256>::new(Some(&salt), self.psk.as_bytes());
+        let mut salt_vec = Vec::with_capacity(2 + self.conversation_id.len());
+        salt_vec.extend_from_slice(&suite.wire_id().to_be_bytes());
+        salt_vec.extend_from_slice(&self.conversation_id);
+        let salt = PlaintextBuf::from_vec(salt_vec);
+        let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), self.psk.as_bytes());
 
         let mut key_info =
             Vec::with_capacity(hkdf_labels::STATIC_PSK_MESSAGE_KEY.len() + 8 + sender_id.len());
@@ -942,14 +1000,14 @@ impl StaticPskSession {
         nonce_info.extend_from_slice(&counter.to_be_bytes());
         nonce_info.extend_from_slice(sender_id);
 
-        let mut key_buf = Zeroizing::new([0u8; KEY_LEN]);
-        let mut nonce_buf = Zeroizing::new(vec![0u8; suite.nonce_len()]);
-        hk.expand(&key_info, key_buf.as_mut())
-            .map_err(|_| CommsError::KeyDerivationFailed)?;
+        let msg_key = SecretKey::try_new_with(|dst| {
+            hk.expand(&key_info, dst)
+                .map_err(|_| CommsError::KeyDerivationFailed)
+        })?;
+        let mut nonce_buf = NonceBytes::new_for_suite(suite);
         hk.expand(&nonce_info, nonce_buf.as_mut_slice())
             .map_err(|_| CommsError::KeyDerivationFailed)?;
 
-        let msg_key = SecretKey::from_bytes(*key_buf);
         if msg_key.is_all_zero() {
             return Err(CommsError::KeyDerivationFailed);
         }
@@ -984,6 +1042,7 @@ impl StaticPskSession {
             sender_id: self.local_id.clone(),
             epoch: 0,
             counter: self.send_counter,
+            prev_chain_len: None,
             dh_public: None,
             retention,
             padding_block_size: padding_u32,
@@ -1008,8 +1067,13 @@ impl StaticPskSession {
         })
     }
 
-    /// Decrypts a static PSK message, rejecting replayed or out-of-order counters fail-closed.
+    /// Decrypts a static PSK message, rejecting self-reflected messages and replayed or
+    /// out-of-order counters fail-closed.
     pub fn decrypt(&mut self, message: &StaticPskMessage) -> Result<PlaintextBuf, CommsError> {
+        // AUD-013: reject reflected packets purporting to come from our own local_id.
+        if message.sender_id == self.local_id {
+            return Err(CommsError::InvalidHeader);
+        }
         let suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
         if message.protocol_version != PROTOCOL_VERSION {
             return Err(CommsError::UnsupportedProtocolVersion);
@@ -1043,6 +1107,7 @@ impl StaticPskSession {
             sender_id: message.sender_id.clone(),
             epoch: 0,
             counter: message.counter,
+            prev_chain_len: None,
             dh_public: None,
             retention: message.retention,
             padding_block_size: message.padding_block_size,
@@ -1257,6 +1322,7 @@ mod tests {
             sender_id: m0.header.sender_id.clone(),
             epoch: m0.header.epoch,
             counter: m0.header.counter,
+            prev_chain_len: Some(m0.header.prev_chain_len),
             dh_public: Some(m0.header.dh_public),
             retention: m0.header.retention,
             padding_block_size: m0.header.padding_block_size,
@@ -1423,6 +1489,84 @@ mod tests {
         if let Some(evicted_msg) = e1_msgs.first() {
             assert_eq!(bob.decrypt(evicted_msg), Err(CommsError::ReplayDetected));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_key_entry_heap_address_is_pinned_across_btree_rebalancing_and_removal()
+    -> Result<(), CommsError> {
+        let mut a_rng = UnitTestRng::new(41);
+        let mut b_rng = UnitTestRng::new(42);
+        let shared = SecretKey::generate(&mut a_rng);
+        let bob_kp = RatchetKeyPair::generate(&mut b_rng);
+
+        let mut alice = FsSession::init_initiator(
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            b"conv-pinned-skip".to_vec(),
+            b"alice".to_vec(),
+            &shared,
+            bob_kp.public_bytes(),
+            &mut a_rng,
+        )?;
+        let mut bob = FsSession::init_responder(
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            b"conv-pinned-skip".to_vec(),
+            b"bob".to_vec(),
+            &shared,
+            bob_kp,
+        )?;
+
+        // Buffer 30 skipped keys in epoch 1 (counters 0..30).
+        let mut e1_msgs = Vec::new();
+        for i in 0..31usize {
+            e1_msgs.push(alice.encrypt(
+                format!("pin-e1-{i}").as_bytes(),
+                RetentionPolicy::NoExpiry,
+                None,
+                &mut a_rng,
+            )?);
+        }
+        let e1_dh = alice.local_dh_public();
+        if let Some(last) = e1_msgs.last() {
+            let _ = bob.decrypt(last)?;
+        }
+        let target_key = (e1_dh, 25u64);
+        let initial_ref: &SkippedKeyEntry = bob
+            .skipped_keys
+            .get(&target_key)
+            .ok_or(CommsError::MessageNotFound)?;
+        let initial_addr = core::ptr::from_ref(initial_ref) as usize;
+
+        // Ratchet to epoch 2 and insert 40 more skipped keys, forcing BTreeMap splits & oldest evictions.
+        let _ = alice.ratchet_dh_step(&mut a_rng)?;
+        let mut e2_msgs = Vec::new();
+        for i in 0..41usize {
+            e2_msgs.push(alice.encrypt(
+                format!("pin-e2-{i}").as_bytes(),
+                RetentionPolicy::NoExpiry,
+                None,
+                &mut a_rng,
+            )?);
+        }
+        if let Some(last) = e2_msgs.last() {
+            let _ = bob.decrypt(last)?;
+        }
+
+        let after_rebalance_ref: &SkippedKeyEntry = bob
+            .skipped_keys
+            .get(&target_key)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_rebalance_addr = core::ptr::from_ref(after_rebalance_ref) as usize;
+        assert_eq!(after_rebalance_addr, initial_addr);
+
+        let mut removed = bob
+            .skipped_keys
+            .remove(&target_key)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_remove_ref: &SkippedKeyEntry = &removed;
+        let after_remove_addr = core::ptr::from_ref(after_remove_ref) as usize;
+        assert_eq!(after_remove_addr, initial_addr);
+        removed.zeroize();
         Ok(())
     }
 }

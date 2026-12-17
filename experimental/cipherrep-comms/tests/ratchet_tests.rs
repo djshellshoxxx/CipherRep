@@ -409,3 +409,95 @@ fn stress_test_over_2000_ratcheted_messages_with_reordering_and_dh_steps() -> Re
     assert_eq!(bob.skipped_key_count(), 0);
     Ok(())
 }
+
+#[test]
+fn tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state() -> Result<(), CommsError>
+{
+    for (idx, suite) in [
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut alice, mut bob, mut a_rng, _b_rng) = establish_pair(suite, 110 + (idx as u8) * 4)?;
+
+        let e1_m0 = alice.encrypt(b"epoch1-msg0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+        let e1_m1 = alice.encrypt(b"epoch1-msg1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+        let e1_m2 = alice.encrypt(b"epoch1-msg2", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+
+        // Bob receives e1_m0; e1_m1 and e1_m2 are delayed in transit.
+        assert_eq!(bob.decrypt(&e1_m0)?.as_slice(), b"epoch1-msg0");
+        assert_eq!(bob.recv_epoch(), 1);
+        assert_eq!(bob.recv_counter(), 1);
+        assert_eq!(bob.skipped_key_count(), 0);
+
+        // Alice DH-ratchets to epoch 2 (prev_chain_len == 3) and sends e2_m0.
+        let _ = alice.ratchet_dh_step(&mut a_rng)?;
+        let e2_m0 = alice.encrypt(b"epoch2-msg0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+        assert_eq!(e2_m0.header.epoch, 2);
+        assert_eq!(e2_m0.header.prev_chain_len, 3);
+
+        // Attack 1 (silent message loss): MITM lowers prev_chain_len to bob.recv_counter (1).
+        let mut tampered_down = e2_m0.clone();
+        tampered_down.header.prev_chain_len = 1;
+        assert_eq!(
+            bob.decrypt(&tampered_down),
+            Err(CommsError::AuthenticationFailed)
+        );
+        assert_eq!(bob.recv_epoch(), 1);
+        assert_eq!(bob.recv_counter(), 1);
+        assert_eq!(bob.skipped_key_count(), 0);
+
+        // Attack 2 (skipped-key eviction DoS): MITM inflates prev_chain_len by MAX_SKIPPED_KEYS.
+        let mut tampered_up = e2_m0.clone();
+        tampered_up.header.prev_chain_len = 1 + (MAX_SKIPPED_KEYS as u64);
+        assert_eq!(
+            bob.decrypt(&tampered_up),
+            Err(CommsError::AuthenticationFailed)
+        );
+        assert_eq!(bob.recv_epoch(), 1);
+        assert_eq!(bob.recv_counter(), 1);
+        assert_eq!(bob.skipped_key_count(), 0);
+
+        // Authentic e2_m0 still decrypts cleanly and buffers skipped keys for e1_m1 & e1_m2.
+        assert_eq!(bob.decrypt(&e2_m0)?.as_slice(), b"epoch2-msg0");
+        assert_eq!(bob.recv_epoch(), 2);
+        assert_eq!(bob.skipped_key_count(), 2);
+        assert_eq!(bob.decrypt(&e1_m1)?.as_slice(), b"epoch1-msg1");
+        assert_eq!(bob.decrypt(&e1_m2)?.as_slice(), b"epoch1-msg2");
+        assert_eq!(bob.skipped_key_count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn static_psk_session_rejects_self_reflection_and_preserves_recv_counter() -> Result<(), CommsError>
+{
+    let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut alice = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk-reflect".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x9Au8; 32]),
+    )?;
+    let mut bob = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk-reflect".to_vec(),
+        b"bob".to_vec(),
+        SecretKey::from_bytes([0x9Au8; 32]),
+    )?;
+
+    let alice_m0 = alice.encrypt(b"alice-outgoing-0", RetentionPolicy::NoExpiry, None)?;
+    // Active MITM reflects Alice's own message back to Alice -> MUST fail closed!
+    assert_eq!(alice.decrypt(&alice_m0), Err(CommsError::InvalidHeader));
+
+    // Bob can still decrypt Alice's message, and Bob's counter-0 message still decrypts on Alice
+    // (confirming the reflected packet did NOT advance Alice's recv counter).
+    assert_eq!(bob.decrypt(&alice_m0)?.as_slice(), b"alice-outgoing-0");
+    let bob_m0 = bob.encrypt(b"bob-outgoing-0", RetentionPolicy::NoExpiry, None)?;
+    assert_eq!(alice.decrypt(&bob_m0)?.as_slice(), b"bob-outgoing-0");
+    Ok(())
+}

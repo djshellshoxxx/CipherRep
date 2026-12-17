@@ -25,7 +25,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aead::{
-    KEY_LEN, PlaintextBuf, SecretKey, XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, open_padded,
+    PlaintextBuf, SecretKey, XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, open_padded,
     seal_padded, validate_block_size,
 };
 use crate::error::CommsError;
@@ -53,6 +53,13 @@ pub enum RetentionPolicy {
 
 impl RetentionPolicy {
     /// Validates policy parameters fail-closed (rejects zero TTL).
+    ///
+    /// # Alignment Note (`CR-COM-retention` / `AUD-014`)
+    ///
+    /// The noncryptographic lifecycle evaluator in `crates/cipherrep-lifecycle/src/retention.rs`
+    /// permits `ttl == 0` (immediate expiry). This experimental encrypted vault intentionally
+    /// requires `ttl_secs >= 1` so already-expired ciphertexts are never admitted into encrypted
+    /// storage.
     pub fn validate(self) -> Result<(), CommsError> {
         match self {
             Self::NoExpiry => Ok(()),
@@ -130,15 +137,18 @@ impl RetentionPolicy {
 
     /// Returns `true` if a message with this policy has expired at timestamp `now`.
     ///
-    /// Uses saturating addition so `u64::MAX` timestamps never wrap around.
+    /// Uses widened `u128` addition so `u64::MAX`-adjacent deadlines never wrap around or
+    /// saturate into premature expiry.
     #[must_use]
     pub fn is_expired(self, sent_at: u64, read_at: Option<u64>, now: u64) -> bool {
         match self {
             Self::NoExpiry => false,
-            Self::AfterSend { ttl_secs } => now >= sent_at.saturating_add(ttl_secs),
-            Self::AfterRead { ttl_secs } => {
-                read_at.is_some_and(|first_read| now >= first_read.saturating_add(ttl_secs))
+            Self::AfterSend { ttl_secs } => {
+                u128::from(now) >= u128::from(sent_at) + u128::from(ttl_secs)
             }
+            Self::AfterRead { ttl_secs } => read_at.is_some_and(|first_read| {
+                u128::from(now) >= u128::from(first_read) + u128::from(ttl_secs)
+            }),
         }
     }
 }
@@ -288,7 +298,7 @@ fn derive_storage_entry_key_and_nonce(
     id: MessageId,
     storage_counter: u64,
 ) -> Result<(SecretKey, Zeroizing<[u8; XCHACHA_NONCE_LEN]>), CommsError> {
-    let mut salt = [0u8; 24];
+    let mut salt = Zeroizing::new([0u8; 24]);
     let id_slot = salt.get_mut(0..16).ok_or(CommsError::KeyDerivationFailed)?;
     id_slot.copy_from_slice(&id.0);
     let ctr_slot = salt
@@ -296,15 +306,15 @@ fn derive_storage_entry_key_and_nonce(
         .ok_or(CommsError::KeyDerivationFailed)?;
     ctr_slot.copy_from_slice(&storage_counter.to_be_bytes());
 
-    let hk = Hkdf::<Sha256>::new(Some(&salt), master_key.as_bytes());
-    let mut key_buf = Zeroizing::new([0u8; KEY_LEN]);
+    let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), master_key.as_bytes());
+    let per_msg_key = SecretKey::try_new_with(|dst| {
+        hk.expand(hkdf_labels::STORAGE_WRAP, dst)
+            .map_err(|_| CommsError::KeyDerivationFailed)
+    })?;
     let mut nonce_buf = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
-    hk.expand(hkdf_labels::STORAGE_WRAP, key_buf.as_mut())
-        .map_err(|_| CommsError::KeyDerivationFailed)?;
     hk.expand(hkdf_labels::STORAGE_NONCE, nonce_buf.as_mut())
         .map_err(|_| CommsError::KeyDerivationFailed)?;
 
-    let per_msg_key = SecretKey::from_bytes(*key_buf);
     if per_msg_key.is_all_zero() {
         return Err(CommsError::KeyDerivationFailed);
     }
@@ -331,7 +341,9 @@ pub struct PurgeReport {
 pub struct VaultCompartment {
     storage_master_key: SecretKey,
     storage_counter: u64,
-    messages: BTreeMap<MessageId, StoredMessage>,
+    /// Boxed entries pin secret keys/nonces at stable heap addresses so B-tree rebalancing,
+    /// eviction, and removal move only 8-byte pointers while `Zeroize`/`Drop` wipes in place.
+    messages: BTreeMap<MessageId, Box<StoredMessage>>,
     evidence: EvidenceLedger,
 }
 
@@ -394,7 +406,7 @@ impl VaultCompartment {
         self.storage_counter = next_counter;
         self.messages.insert(
             id,
-            StoredMessage {
+            Box::new(StoredMessage {
                 id,
                 retention,
                 sent_at,
@@ -403,19 +415,26 @@ impl VaultCompartment {
                 per_message_key,
                 nonce,
                 ciphertext: Zeroizing::new(ct),
-            },
+            }),
         );
         Ok(())
     }
 
     /// Marks a conversational message as read at `now`.
     ///
-    /// Latches only the *first* read timestamp so repeated reads cannot extend an
-    /// [`RetentionPolicy::AfterRead`] TTL. If the message is already expired at `now`, it is
-    /// immediately zeroized, removed, and [`CommsError::MessageExpired`] is returned.
+    /// Rejects non-monotonic timestamps (`now < sent_at`) fail-closed with
+    /// [`CommsError::InvalidRetentionPolicy`]. Latches only the *first* read timestamp so
+    /// repeated reads cannot extend an [`RetentionPolicy::AfterRead`] TTL. If the message is
+    /// already expired at `now`, it is immediately zeroized, removed, and
+    /// [`CommsError::MessageExpired`] is returned.
     pub fn mark_read(&mut self, id: &MessageId, now: u64) -> Result<(), CommsError> {
         let expired = match self.messages.get(id) {
-            Some(entry) => entry.is_expired(now),
+            Some(entry) => {
+                if now < entry.sent_at {
+                    return Err(CommsError::InvalidRetentionPolicy);
+                }
+                entry.is_expired(now)
+            }
             None => return Err(CommsError::MessageNotFound),
         };
         if expired {
@@ -608,6 +627,61 @@ mod tests {
         assert!(entry.per_message_key.is_all_zero());
         assert!(entry.nonce.iter().all(|&b| b == 0));
         assert!(entry.ciphertext.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stored_message_heap_address_is_pinned_across_btree_rebalancing_and_removal()
+    -> Result<(), CommsError> {
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let target_id = MessageId([0x80u8; 16]);
+        vault.store_message(
+            target_id,
+            b"pinned-secret-payload",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        let initial_ref: &StoredMessage = vault
+            .messages
+            .get(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let initial_addr = core::ptr::from_ref(initial_ref) as usize;
+
+        // Insert 48 surrounding messages to force multiple BTreeMap node splits/rebalances.
+        for i in 0u8..48 {
+            let key_byte = if i < 24 {
+                i
+            } else {
+                0x90u8.wrapping_add(i - 24)
+            };
+            vault.store_message(
+                MessageId([key_byte; 16]),
+                b"neighbor",
+                RetentionPolicy::AfterSend { ttl_secs: 10 },
+                1_000,
+                None,
+            )?;
+        }
+        // Purge all 48 neighbors to trigger BTreeMap merges/steals.
+        let _ = vault.purge_expired(1_010);
+
+        let after_rebalance_ref: &StoredMessage = vault
+            .messages
+            .get(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_rebalance_addr = core::ptr::from_ref(after_rebalance_ref) as usize;
+        assert_eq!(after_rebalance_addr, initial_addr);
+
+        // Removing from BTreeMap must move only a pointer, keeping StoredMessage at the exact same address.
+        let mut removed = vault
+            .messages
+            .remove(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_remove_ref: &StoredMessage = &removed;
+        let after_remove_addr = core::ptr::from_ref(after_remove_ref) as usize;
+        assert_eq!(after_remove_addr, initial_addr);
+        removed.zeroize();
         Ok(())
     }
 }

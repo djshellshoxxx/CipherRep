@@ -115,6 +115,13 @@ export function createStudioServer() {
       return;
     }
 
+    if (decoded === "/favicon.ico") {
+      setSecurityHeaders(res);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     // Strictly allowlist the single canonical SDK entry file at /sdk/wasm-ts/src/index.mjs
     if (decoded === "/sdk" || decoded.startsWith("/sdk/")) {
       if (decoded !== SDK_PUBLIC_ROUTE) {

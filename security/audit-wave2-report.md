@@ -617,3 +617,41 @@ Compiled `experimental/cipherrep-comms` (`--all-features --locked --lib -C codeg
 3. **Static timing inspection only:** Constant-time findings reflect static disassembly inspection, not statistical runtime timing benchmarks (e.g., `dudect`) or hardware power/EM side-channel measurements.
 4. **JSON Schema validator dependency:** `tools/validate_schemas.py` could not run in this stdlib-only environment because third-party `jsonschema` is not installed; schema compliance was audited by manual inspection against `spec/schemas/**/*.json`.
 5. **Undecided cryptographic primitives (`D1`–`D5`):** Zero-knowledge proof systems, credential signatures, anonymity sets, and on-chain verifier contracts (`sdk/evm/ICipherRepVerifier.sol` stub) remain undecided and are outside executable cryptographic audit scope.
+
+---
+
+## 9. Wave 3 Remediation & Requalification Addendum
+
+All 20 findings from this report (`AUD-001` through `AUD-020`) were remediated across three isolated remediation lanes (`ea360aa`, `fc336df`, `7412395`) and requalified on the merged branch `dev/wave3-remediation` (`c7f1012`).
+
+| ID | Severity | Wave 3 Status | Remediation Summary & Verification Evidence |
+| --- | --- | --- | --- |
+| `AUD-001` | CRITICAL | **RESOLVED** | Added ownership-clearing `free_buffer` in `sdk/python/cipherrep/_ffi.py` and guarded all error paths in `sdk/python/cipherrep/__init__.py`. Verified by `test_no_double_free_on_decode_error_aud_001` (Python SDK 11/11 pass). |
+| `AUD-002` | HIGH | **RESOLVED** | Added canonical `prev_chain_len: Option<u64>` to `AadContext::to_canonical_bytes()` in `experimental/cipherrep-comms/src/aead.rs` and bound it in `FsSession::{encrypt,decrypt}`. Recomputed OpenSSL-verified KATs; verified by `tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state`. |
+| `AUD-003` | HIGH | **RESOLVED** | Boxed `StoredMessage` and `SkippedKeyEntry` in `BTreeMap` values (`retention.rs`, `ratchet.rs`). Verified by heap-address pinning unit tests and `--release` LLVM IR confirming pointer-only `BTreeMap::remove`. |
+| `AUD-004` | HIGH | **PARTIALLY RESOLVED (UPSTREAM CAVEAT DOCUMENTED)** | Unified `zeroize` feature on `aes 0.8.4`, `ghash 0.5.1`, `polyval 0.6.2`, and `poly1305 0.8.0` in `experimental/cipherrep-comms/Cargo.toml` (verified via `cargo tree` and 38 volatile stores in `--release` `AesGcm` drop glue + `poly1305::State::drop`). Wrapped all caller HKDF/HMAC inputs/outputs in `Zeroizing`. Residual upstream RustCrypto `0.12.x` `hkdf`/`hmac` internal stack state and `polyval` `aarch64` `pmull` caveat explicitly documented in `experimental/cipherrep-comms/SECURITY_STATUS.md`. |
+| `AUD-005` | HIGH | **RESOLVED** | Wrapped `pad_material` in `PlaintextBuf` at entry of `OtpPad::new` before validation checks. Verified by `--release` LLVM IR and `otp_new_error_paths_with_spare_capacity_fail_closed`. |
+| `AUD-006` | HIGH | **RESOLVED** | Rejected embedded `\0` and invalid UTF-8 / lone surrogates across C ABI (`cr_policy_load`/`cr_policy_id`), Python (`_encode_c_str`), and Go (`validateCString`). Verified by regression tests in C, Python, and Go. |
+| `AUD-007` | HIGH | **RESOLVED** | Added `ptr::read_unaligned` `struct_size` checks before forming references, checked alignment & `isize::MAX` slice helper, pre-allocation `max_input_bytes`/`max_list_length` enforcement (including `seen_challenges` across Rust/FFI/Python/Go/WASM-TS), and Go `C.malloc` nil/overflow/zero-len/fail-closed guards. |
+| `AUD-008` | HIGH | **RESOLVED** | Rejected `(Status::Valid, _)` and `(Status::Continue, Some(_))` inside `check_noncrypto_pipeline`'s `lifecycle_gates` loop (`crates/cipherrep-verifier/src/pipeline.rs`). Verified by `lifecycle_gate_valid_status_fails_closed_non_overclaim`. |
+| `AUD-009` | HIGH | **RESOLVED** | Added `MAX_JSON_DEPTH = 128`, rejected `-0`, enforced UTF-8 byte lengths (`utf8ByteLengthStrict`), and rejected lone surrogates across all APIs in `sdk/wasm-ts/src/index.mjs`; clarified pure-JS vs planned native `wasm32` status in `sdk/wasm-ts/README.md`. Verified by 13/13 Node tests including `'['.repeat(20000)`. |
+| `AUD-010` | HIGH | **RESOLVED** | Aligned Python, Node, Rust, and WASM-TS evaluators on `exp <= iat`, explicit P05 event vocabularies, required `message.critical`, `local.major` strict checks, empty critical strings, `-0`, and lone surrogates. Verified by 144/144 3-way agreement (`tools/compare_evaluators.py`) and 6 new parity regression cases in `tools/selftest_evaluators.py`. |
+| `AUD-011` | MEDIUM | **RESOLVED** | Added in-place `SecretKey::try_new_with`/`new_with` and wrapped AEAD stack nonces in `Zeroizing<[u8; N]>`. Verified volatile zeroization in `--release` LLVM IR. |
+| `AUD-012` | MEDIUM | **RESOLVED** | Changed `pad_to_block` to return full-capacity-wiping `PlaintextBuf` and replaced `Zeroizing<Vec<u8>>` nonces with fixed-size `NonceBytes` (`Zeroizing<[u8; N]>`). |
+| `AUD-013` | MEDIUM | **RESOLVED** | Rejected `message.sender_id == self.local_id` in `StaticPskSession::decrypt`. Verified by `static_psk_session_rejects_self_reflection_and_preserves_recv_counter`. |
+| `AUD-014` | MEDIUM | **RESOLVED** | Switched expiry calculation to widened `u128` arithmetic, rejected `now < sent_at` in `VaultCompartment::mark_read`, and documented `ttl_secs >= 1` vs lifecycle `ttl == 0` semantics. |
+| `AUD-015` | MEDIUM | **RESOLVED** | Gated undecided `B15` machines (`snapshot`/`presentation`) with `CAPABILITY_UNAVAILABLE`, enforced `conformance_run` bounds & `kind`/`fixture_id` checks, unified unsafe-integer errors, caught Python `UnicodeEncodeError`, and documented opt-in `CIPHERREP_FFI_LIB` override. |
+| `AUD-016` | MEDIUM | **RESOLVED** | Migrated `apps/refapp-web/src/sdk-bridge.mjs` directly to `sdk/wasm-ts/src/index.mjs`, fixed challenge self-replay ordering in `verifier.mjs`, removed `.trim()` on opaque identifiers, restricted `server.mjs` to an explicit browser-asset allowlist with `realpathSync` confinement (blocking `/server.mjs`, `/tests/*`, dotfiles), and added `object-src 'none'; frame-ancestors 'none';` to CSP. Verified by 11/11 automated web studio tests. |
+| `AUD-017` | MEDIUM | **RESOLVED** | Replaced O(N^2) linear duplicate-key scans with `BTreeSet<String>` across `cipherrep-conformance`, `cipherrep-sdk`, and `cipherrep-refapp` JSON parsers; verified with 2,000-key stress tests. |
+| `AUD-018` | LOW | **RESOLVED** | Replaced assertion-free `let _ = ...` property loops with explicit fail-closed and exact-precedence oracles plus `MessagingRetention` model tests. |
+| `AUD-019` | LOW | **RESOLVED** | Implemented manual redacted `Debug` (`[REDACTED; N bytes]`) on `PresentationInput` and `PolicyDocument` (`crates/cipherrep-sdk/src/types.rs`), verified by unit test. |
+| `AUD-020` | LOW | **DOCUMENTED** | Explicitly documented post-AEAD `unpad_checked` local heap allocator length trade-off (not a remote padding oracle) in `src/aead.rs` and `experimental/cipherrep-comms/SECURITY_STATUS.md`. |
+
+### Requalification Run Summary (`c7f1012`)
+
+- **Core Rust Workspace:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings), `cargo test --workspace --locked` (**145/145 passed** across 8 crates).
+- **Isolated Experimental Comms (`experimental/cipherrep-comms`):** `cargo fmt`, `cargo clippy --all-targets --all-features --locked -- -D warnings` (0 warnings), `cargo test --locked` (**40/40 passed**), `cargo test --all-features --locked` (**47/47 passed**), 0 `div`/`idiv` across 146 `--release` ASM functions.
+- **Multi-Target SDKs:** C11 ABI (`gcc -std=c11 -Wall -Wextra -Werror`, PASS), Python SDK (**11/11**), Go SDK (`go vet` clean, **6/6**), WASM-TS SDK (**13/13**).
+- **Reference App & External Consumers:** `apps/refapp-web` (**11/11**), `tools/check_external_consumers.py` (**4/4** clean-temp consumers: Rust, Python, Go, JS), `tools/test_check_external_consumers.py` (**12/12**).
+- **Protocol Conformance & Governance:** 144/144 3-way fixture agreement (`[python, node, rust]`), 15 schemas + 35/35 schema selftests, 8 crate manifests + 13/13 manifest selftests + 15/15 tests, 22/22 SDK contract tests, 72 mermaid blocks + 16/16 tests, 25 refapp scenarios + 13/13 tests, 26/26 boundary tests, 21/21 license tests, 30/30 workflow tests, `tools/validate_docs.py` (0 findings).
+

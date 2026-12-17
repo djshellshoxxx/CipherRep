@@ -20,7 +20,7 @@ use cipherrep_sdk::{
     LifecycleMachine, OpaqueBytes, PolicyHandle, PresentationInput, PresentedBindingInput,
     ResourceLimits, SdkErrorCode, SliceReplayStore, SnapshotRef, VerificationResult,
     VerifierStatus, check_freshness, check_policy_binding, conformance_run_bytes, evaluate_policy,
-    init, lifecycle_apply_event, load_policy_document, negotiate_version, validate_credential,
+    init, is_safe_int, lifecycle_apply_event, load_policy, negotiate_version, validate_credential,
     verify_presentation,
 };
 
@@ -198,6 +198,108 @@ pub struct CrConformanceResult {
     pub final_state: CrBuffer,
 }
 
+/// Versioned C ABI struct whose first field is `struct_size: usize`.
+trait SizedFfiStruct: Sized {
+    /// Read `struct_size` directly from a raw pointer without forming `&Self`.
+    ///
+    /// # Safety
+    /// `raw` must be non-NULL and point to at least `size_of::<usize>()` readable bytes.
+    unsafe fn read_struct_size(raw: *const Self) -> usize;
+}
+
+macro_rules! impl_sized_ffi_struct {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl SizedFfiStruct for $ty {
+                unsafe fn read_struct_size(raw: *const Self) -> usize {
+                    // SAFETY: Caller guarantees `raw` is non-NULL and `struct_size` is readable.
+                    // Using `addr_of!` + `read_unaligned` avoids creating `&Self` before validating
+                    // that the caller-provided buffer is at least `size_of::<Self>()` bytes.
+                    unsafe { ptr::read_unaligned(ptr::addr_of!((*raw).struct_size)) }
+                }
+            }
+        )+
+    };
+}
+
+impl_sized_ffi_struct!(
+    CrInitConfig,
+    CrVerificationResult,
+    CrPresentedBinding,
+    CrFreshnessPresentation,
+    CrLifecycleEvent,
+    CrLifecycleResult,
+    CrPresentationInput,
+    CrCredentialInput,
+    CrConformanceResult,
+);
+
+fn is_aligned_for<T>(raw: *const T) -> bool {
+    (raw as usize).is_multiple_of(align_of::<T>())
+}
+
+unsafe fn checked_handle_ref<'a, T>(raw: *const T) -> Result<&'a T, i32> {
+    if raw.is_null() || !is_aligned_for(raw) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL, properly aligned for `T`, and caller guarantees handle liveness.
+    Ok(unsafe { &*raw })
+}
+
+unsafe fn checked_out_ptr<'a, T>(raw: *mut T) -> Result<&'a mut T, i32> {
+    if raw.is_null() || !is_aligned_for(raw.cast_const()) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL, properly aligned for `T`, and caller guarantees writable storage.
+    Ok(unsafe { &mut *raw })
+}
+
+unsafe fn checked_struct_ref<'a, T: SizedFfiStruct>(raw: *const T) -> Result<&'a T, i32> {
+    if raw.is_null() || !is_aligned_for(raw) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL and aligned; reading `struct_size` via `read_unaligned` does
+    // not create `&T` prior to verifying `struct_size == size_of::<T>()`.
+    let declared_size = unsafe { T::read_struct_size(raw) };
+    if declared_size != size_of::<T>() {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL, properly aligned for `T`, and declared `size_of::<T>()` bytes.
+    Ok(unsafe { &*raw })
+}
+
+unsafe fn checked_struct_mut<'a, T: SizedFfiStruct>(raw: *mut T) -> Result<&'a mut T, i32> {
+    if raw.is_null() || !is_aligned_for(raw.cast_const()) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL and aligned; reading `struct_size` via `read_unaligned` does
+    // not create `&mut T` prior to verifying `struct_size == size_of::<T>()`.
+    let declared_size = unsafe { T::read_struct_size(raw.cast_const()) };
+    if declared_size != size_of::<T>() {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL, properly aligned for `T`, writable, and declared `size_of::<T>()`.
+    Ok(unsafe { &mut *raw })
+}
+
+unsafe fn checked_slice<'a, T>(raw: *const T, len: usize) -> Result<&'a [T], i32> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if raw.is_null() || !is_aligned_for(raw) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    let Some(byte_len) = len.checked_mul(size_of::<T>()) else {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    };
+    if byte_len > isize::MAX as usize {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `raw` is non-NULL, properly aligned for `T`, `len * size_of::<T>() <= isize::MAX`,
+    // and caller guarantees `len` readable `T` entries for the call duration.
+    Ok(unsafe { slice::from_raw_parts(raw, len) })
+}
+
 fn empty_buffer() -> CrBuffer {
     CrBuffer {
         data: ptr::null_mut(),
@@ -225,15 +327,16 @@ fn read_c_str(ptr: *const c_char) -> Result<String, i32> {
         .map_err(|_| SdkErrorCode::InvalidEncoding.numeric_code())
 }
 
-fn read_c_str_array(arr: *const *const c_char, count: usize) -> Result<Vec<String>, i32> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    if arr.is_null() {
+fn read_c_str_array(
+    arr: *const *const c_char,
+    count: usize,
+    max_count: usize,
+) -> Result<Vec<String>, i32> {
+    if count > max_count {
         return Err(SdkErrorCode::InvalidInput.numeric_code());
     }
-    // SAFETY: Caller guarantees `arr` points to `count` valid `const char *` entries for the call.
-    let ptrs = unsafe { slice::from_raw_parts(arr, count) };
+    // SAFETY: `checked_slice` validates non-NULL, alignment, and `isize::MAX` byte-length bound.
+    let ptrs = unsafe { checked_slice(arr, count)? };
     let mut out = Vec::with_capacity(count);
     for &p in ptrs {
         out.push(read_c_str(p)?);
@@ -241,33 +344,18 @@ fn read_c_str_array(arr: *const *const c_char, count: usize) -> Result<Vec<Strin
     Ok(out)
 }
 
-fn read_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], i32> {
-    if len == 0 {
-        return Ok(&[]);
-    }
-    if ptr.is_null() {
+fn read_bytes<'a>(ptr: *const u8, len: usize, max_bytes: usize) -> Result<&'a [u8], i32> {
+    if len > max_bytes {
         return Err(SdkErrorCode::InvalidInput.numeric_code());
     }
-    // SAFETY: Caller guarantees `ptr` points to `len` readable bytes for the call duration.
-    Ok(unsafe { slice::from_raw_parts(ptr, len) })
+    // SAFETY: `checked_slice` validates non-NULL, alignment, and `isize::MAX` byte-length bound.
+    unsafe { checked_slice(ptr, len) }
 }
 
-fn write_verification_result(
-    out_ptr: *mut CrVerificationResult,
-    res: &VerificationResult,
-) -> Result<(), i32> {
-    if out_ptr.is_null() {
-        return Err(SdkErrorCode::InvalidInput.numeric_code());
-    }
-    // SAFETY: Caller provided a writable, properly aligned `CrVerificationResult` struct.
-    let out = unsafe { &mut *out_ptr };
-    if out.struct_size != size_of::<CrVerificationResult>() {
-        return Err(SdkErrorCode::InvalidInput.numeric_code());
-    }
+fn write_verification_result(out: &mut CrVerificationResult, res: &VerificationResult) {
     out.status = res.status.numeric_code();
     out.reason = res.reason.map_or(0, SdkErrorCode::numeric_code);
     out.mock = res.mock;
-    Ok(())
 }
 
 fn ffi_guard<F: FnOnce() -> i32>(f: F) -> i32 {
@@ -291,27 +379,37 @@ pub unsafe extern "C" fn cr_init(
     out_handle: *mut *mut CrClient,
 ) -> i32 {
     ffi_guard(|| {
-        if config.is_null() || out_handle.is_null() {
+        // SAFETY: `checked_out_ptr` validates non-NULL and alignment.
+        let out_slot = match unsafe { checked_out_ptr(out_handle) } {
+            Ok(slot) => slot,
+            Err(code) => return code,
+        };
+        *out_slot = ptr::null_mut();
+
+        // SAFETY: `checked_struct_ref` validates non-NULL, alignment, and `struct_size`.
+        let cfg = match unsafe { checked_struct_ref(config) } {
+            Ok(c) => c,
+            Err(code) => return code,
+        };
+        if !is_safe_int(cfg.max_list_length) || cfg.max_list_length < 0 {
             return SdkErrorCode::InvalidInput.numeric_code();
         }
-        // SAFETY: Caller guarantees `out_handle` is valid for writes.
-        unsafe {
-            *out_handle = ptr::null_mut();
-        }
-        // SAFETY: Caller guarantees `config` is valid for reads.
-        let cfg = unsafe { &*config };
-        if cfg.struct_size != size_of::<CrInitConfig>() {
+        let Ok(max_list_length) = usize::try_from(cfg.max_list_length) else {
             return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        let known_critical_fields =
-            match read_c_str_array(cfg.known_critical_fields, cfg.known_critical_count) {
-                Ok(v) => v,
-                Err(code) => return code,
-            };
-        let capabilities = match read_c_str_array(cfg.capabilities, cfg.capabilities_count) {
+        };
+        let known_critical_fields = match read_c_str_array(
+            cfg.known_critical_fields,
+            cfg.known_critical_count,
+            max_list_length,
+        ) {
             Ok(v) => v,
             Err(code) => return code,
         };
+        let capabilities =
+            match read_c_str_array(cfg.capabilities, cfg.capabilities_count, max_list_length) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
         let sdk_cfg = ClientConfig {
             supported_major: cfg.supported_major,
             known_critical_fields,
@@ -321,10 +419,7 @@ pub unsafe extern "C" fn cr_init(
         match init(sdk_cfg) {
             Ok(handle) => {
                 let boxed = Box::new(CrClient { inner: handle });
-                // SAFETY: `out_handle` was validated non-NULL above.
-                unsafe {
-                    *out_handle = Box::into_raw(boxed);
-                }
+                *out_slot = Box::into_raw(boxed);
                 CR_OK
             }
             Err(err) => err.code().numeric_code(),
@@ -340,7 +435,7 @@ pub unsafe extern "C" fn cr_init(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cr_handle_free(handle: *mut CrClient) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !handle.is_null() {
+        if !handle.is_null() && is_aligned_for(handle.cast_const()) {
             // SAFETY: Pointer was allocated via `Box::into_raw` in `cr_init`.
             let _ = unsafe { Box::from_raw(handle) };
         }
@@ -348,6 +443,10 @@ pub unsafe extern "C" fn cr_handle_free(handle: *mut CrClient) {
 }
 
 /// Parse and bind a UTF-8 I-JSON policy document into an opaque policy handle.
+///
+/// Rejects embedded NUL (`\0`) bytes inside policy identifiers with
+/// `CR_ERR_INVALID_ENCODING` so NUL-terminated C ABI callers can never observe
+/// truncated opaque identifiers.
 ///
 /// # Safety
 /// `handle` must be a live client handle; `policy_json` must point to `policy_json_len`
@@ -360,30 +459,36 @@ pub unsafe extern "C" fn cr_policy_load(
     out_policy: *mut *mut CrPolicy,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || out_policy.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `out_policy` is non-NULL and caller-owned.
-        unsafe {
-            *out_policy = ptr::null_mut();
-        }
-        let bytes = match read_bytes(policy_json, policy_json_len) {
+        // SAFETY: `checked_out_ptr` validates non-NULL and alignment.
+        let out_slot = match unsafe { checked_out_ptr(out_policy) } {
+            Ok(slot) => slot,
+            Err(code) => return code,
+        };
+        *out_slot = ptr::null_mut();
+
+        // SAFETY: `checked_handle_ref` validates non-NULL and alignment.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let bytes = match read_bytes(policy_json, policy_json_len, client.max_input_bytes()) {
             Ok(b) => b,
             Err(code) => return code,
         };
-        // SAFETY: `handle` is non-NULL and live for the duration of this call.
-        let client = unsafe { &(*handle).inner };
-        let doc = cipherrep_sdk::PolicyDocument {
-            encoding: cipherrep_sdk::PolicyEncoding::JsonUtf8,
-            document: bytes.to_vec(),
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return SdkErrorCode::InvalidEncoding.numeric_code();
         };
-        match load_policy_document(client, &doc) {
+        match load_policy(client, text) {
             Ok(policy) => {
-                let boxed = Box::new(CrPolicy { inner: policy });
-                // SAFETY: `out_policy` is non-NULL and writable.
-                unsafe {
-                    *out_policy = Box::into_raw(boxed);
+                if policy.policy_id().contains('\0')
+                    || policy.domain_id().contains('\0')
+                    || policy.audience_id().contains('\0')
+                    || policy.allowed_suites().iter().any(|s| s.contains('\0'))
+                {
+                    return SdkErrorCode::InvalidEncoding.numeric_code();
                 }
+                let boxed = Box::new(CrPolicy { inner: policy });
+                *out_slot = Box::into_raw(boxed);
                 CR_OK
             }
             Err(err) => err.code().numeric_code(),
@@ -409,27 +514,35 @@ pub unsafe extern "C" fn cr_policy_id(
     out_len: *mut usize,
 ) -> i32 {
     ffi_guard(|| {
-        if policy.is_null() || out_len.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
+        // SAFETY: `checked_handle_ref` and `checked_out_ptr` validate non-NULL and alignment.
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let len_slot = match unsafe { checked_out_ptr(out_len) } {
+            Ok(slot) => slot,
+            Err(code) => return code,
+        };
+        let id_bytes = pol.policy_id().as_bytes();
+        if id_bytes.contains(&0) {
+            return SdkErrorCode::InvalidEncoding.numeric_code();
         }
-        // SAFETY: `policy` is a live policy handle.
-        let id_bytes = unsafe { (*policy).inner.policy_id().as_bytes() };
         let Some(required) = id_bytes.len().checked_add(1) else {
             return SdkErrorCode::InvalidInput.numeric_code();
         };
+        if required > isize::MAX as usize {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        }
         if out_buf.is_null() || out_cap < required {
-            // SAFETY: `out_len` is non-NULL and writable.
-            unsafe {
-                *out_len = required;
-            }
+            *len_slot = required;
             return CR_ERR_BUFFER_TOO_SMALL;
         }
-        // SAFETY: `out_buf` has capacity >= `id_bytes.len() + 1` bytes.
+        // SAFETY: `out_buf` is non-NULL and has capacity >= `id_bytes.len() + 1` bytes.
         unsafe {
             ptr::copy_nonoverlapping(id_bytes.as_ptr(), out_buf.cast::<u8>(), id_bytes.len());
             *out_buf.add(id_bytes.len()) = 0;
-            *out_len = id_bytes.len();
         }
+        *len_slot = id_bytes.len();
         CR_OK
     })
 }
@@ -442,7 +555,7 @@ pub unsafe extern "C" fn cr_policy_id(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cr_policy_free(policy: *mut CrPolicy) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !policy.is_null() {
+        if !policy.is_null() && is_aligned_for(policy.cast_const()) {
             // SAFETY: Pointer was allocated via `Box::into_raw` in `cr_policy_load`.
             let _ = unsafe { Box::from_raw(policy) };
         }
@@ -464,21 +577,26 @@ pub unsafe extern "C" fn cr_negotiate_version(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        let crits = match read_c_str_array(critical_fields, critical_count) {
-            Ok(v) => v,
+        // SAFETY: `checked_handle_ref` and `checked_struct_mut` validate pointers and `struct_size`.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
             Err(code) => return code,
         };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        let crits =
+            match read_c_str_array(critical_fields, critical_count, client.max_list_length()) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
         let refs: Vec<&str> = crits.iter().map(String::as_str).collect();
-        // SAFETY: `handle` is non-NULL and live for the call.
-        let client = unsafe { &(*handle).inner };
         match negotiate_version(client, major, minor, &refs) {
-            Ok(res) => match write_verification_result(out_result, &res) {
-                Ok(()) => CR_OK,
-                Err(code) => code,
-            },
+            Ok(res) => {
+                write_verification_result(out, &res);
+                CR_OK
+            }
             Err(err) => err.code().numeric_code(),
         }
     })
@@ -498,26 +616,32 @@ pub unsafe extern "C" fn cr_evaluate_policy(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || policy.is_null() || out_result.is_null() {
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        if ratings_len > client.max_list_length() {
             return SdkErrorCode::InvalidInput.numeric_code();
         }
-        let ratings_slice: &[i64] = if ratings_len == 0 {
-            &[]
-        } else if ratings.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        } else {
-            // SAFETY: Caller guarantees `ratings` points to `ratings_len` readable `i64` values.
-            unsafe { slice::from_raw_parts(ratings, ratings_len) }
+        // SAFETY: `checked_slice` validates non-NULL, alignment, and `isize::MAX` byte-length bound.
+        let ratings_slice = match unsafe { checked_slice(ratings, ratings_len) } {
+            Ok(s) => s,
+            Err(code) => return code,
         };
-        // SAFETY: `handle` and `policy` are live handles.
-        let client = unsafe { &(*handle).inner };
-        // SAFETY: `policy` is a live handle.
-        let pol = unsafe { &(*policy).inner };
         match evaluate_policy(client, pol, ratings_slice) {
-            Ok(res) => match write_verification_result(out_result, &res) {
-                Ok(()) => CR_OK,
-                Err(code) => code,
-            },
+            Ok(res) => {
+                write_verification_result(out, &res);
+                CR_OK
+            }
             Err(err) => err.code().numeric_code(),
         }
     })
@@ -535,14 +659,23 @@ pub unsafe extern "C" fn cr_check_policy_binding(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || policy.is_null() || presented.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `presented` is non-NULL and caller-owned.
-        let p = unsafe { &*presented };
-        if p.struct_size != size_of::<CrPresentedBinding>() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let p = match unsafe { checked_struct_ref(presented) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
         let (Ok(policy_id), Ok(domain_id), Ok(suite_id), Ok(audience_id)) = (
             read_c_str(p.policy_id),
             read_c_str(p.domain_id),
@@ -556,10 +689,8 @@ pub unsafe extern "C" fn cr_check_policy_binding(
                 checks_passed: Vec::new(),
                 mock: true,
             };
-            return match write_verification_result(out_result, &res) {
-                Ok(()) => CR_OK,
-                Err(code) => code,
-            };
+            write_verification_result(out, &res);
+            return CR_OK;
         };
         let input = PresentedBindingInput {
             policy_id,
@@ -567,15 +698,11 @@ pub unsafe extern "C" fn cr_check_policy_binding(
             suite_id,
             audience_id,
         };
-        // SAFETY: `handle` and `policy` are live handles.
-        let client = unsafe { &(*handle).inner };
-        // SAFETY: `policy` is a live handle.
-        let pol = unsafe { &(*policy).inner };
         match check_policy_binding(client, pol, &input) {
-            Ok(res) => match write_verification_result(out_result, &res) {
-                Ok(()) => CR_OK,
-                Err(code) => code,
-            },
+            Ok(res) => {
+                write_verification_result(out, &res);
+                CR_OK
+            }
             Err(err) => err.code().numeric_code(),
         }
     })
@@ -597,15 +724,24 @@ pub unsafe extern "C" fn cr_check_freshness(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || policy.is_null() || presentation.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `presentation` is non-NULL and caller-owned.
-        let p = unsafe { &*presentation };
-        if p.struct_size != size_of::<CrFreshnessPresentation>() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        let seen = match read_c_str_array(seen_challenges, seen_count) {
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let p = match unsafe { checked_struct_ref(presentation) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        let seen = match read_c_str_array(seen_challenges, seen_count, client.max_list_length()) {
             Ok(v) => v,
             Err(code) => return code,
         };
@@ -617,16 +753,12 @@ pub unsafe extern "C" fn cr_check_freshness(
             snapshot_time: p.snapshot_time,
             challenge_id,
         };
-        // SAFETY: `handle` and `policy` are live handles.
-        let client = unsafe { &(*handle).inner };
-        // SAFETY: `policy` is a live handle.
-        let pol = unsafe { &(*policy).inner };
         let store = SliceReplayStore(&seen_refs);
         match check_freshness(client, pol, &pres, now, &store) {
-            Ok(res) => match write_verification_result(out_result, &res) {
-                Ok(()) => CR_OK,
-                Err(code) => code,
-            },
+            Ok(res) => {
+                write_verification_result(out, &res);
+                CR_OK
+            }
             Err(err) => err.code().numeric_code(),
         }
     })
@@ -645,18 +777,19 @@ pub unsafe extern "C" fn cr_lifecycle_apply_event(
     out_result: *mut CrLifecycleResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || event.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `event` and `out_result` are non-NULL and caller-owned.
-        let ev = unsafe { &*event };
-        // SAFETY: `out_result` is writable.
-        let out = unsafe { &mut *out_result };
-        if ev.struct_size != size_of::<CrLifecycleEvent>()
-            || out.struct_size != size_of::<CrLifecycleResult>()
-        {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let ev = match unsafe { checked_struct_ref(event) } {
+            Ok(e) => e,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
         out.next_state = empty_buffer();
         out.idempotent_replay = false;
 
@@ -675,8 +808,6 @@ pub unsafe extern "C" fn cr_lifecycle_apply_event(
             Ok(s) => s,
             Err(code) => return code,
         };
-        // SAFETY: `handle` is live for the call.
-        let client = unsafe { &(*handle).inner };
         let req = LifecycleEventInput {
             machine,
             current_state,
@@ -705,23 +836,23 @@ pub unsafe extern "C" fn cr_verify_presentation(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || policy.is_null() || input.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `input` and `out_result` are non-NULL and caller-owned.
-        let inp = unsafe { &*input };
-        // SAFETY: `out_result` is readable for `struct_size`.
-        let out_sz = unsafe { (*out_result).struct_size };
-        if inp.struct_size != size_of::<CrPresentationInput>()
-            || out_sz != size_of::<CrVerificationResult>()
-        {
-            return SdkErrorCode::InvalidInput.numeric_code();
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let inp = match unsafe { checked_struct_ref(input) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        if let Err(code) = unsafe { checked_struct_mut(out_result) } {
+            return code;
         }
         // Never parse opaque presentation bytes before D3/D4; fail closed via SDK core.
-        // SAFETY: `handle` and `policy` are live handles.
-        let client = unsafe { &(*handle).inner };
-        // SAFETY: `policy` is a live handle.
-        let pol = unsafe { &(*policy).inner };
         let dummy_req = PresentationInput {
             presentation: OpaqueBytes::from_bytes(Vec::new()),
             challenge: Vec::new(),
@@ -751,20 +882,17 @@ pub unsafe extern "C" fn cr_validate_credential(
     out_result: *mut CrVerificationResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || input.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        if let Err(code) = unsafe { checked_struct_ref(input) } {
+            return code;
         }
-        // SAFETY: `input` and `out_result` are non-NULL and caller-owned.
-        let inp = unsafe { &*input };
-        // SAFETY: `out_result` is readable for `struct_size`.
-        let out_sz = unsafe { (*out_result).struct_size };
-        if inp.struct_size != size_of::<CrCredentialInput>()
-            || out_sz != size_of::<CrVerificationResult>()
-        {
-            return SdkErrorCode::InvalidInput.numeric_code();
+        if let Err(code) = unsafe { checked_struct_mut(out_result) } {
+            return code;
         }
-        // SAFETY: `handle` is live.
-        let client = unsafe { &(*handle).inner };
         let dummy_req = CredentialInput {
             credential_bytes: OpaqueBytes::from_bytes(Vec::new()),
         };
@@ -793,14 +921,15 @@ pub unsafe extern "C" fn cr_conformance_run(
     out_result: *mut CrConformanceResult,
 ) -> i32 {
     ffi_guard(|| {
-        if handle.is_null() || out_result.is_null() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `out_result` is non-NULL and writable.
-        let out = unsafe { &mut *out_result };
-        if out.struct_size != size_of::<CrConformanceResult>() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
         out.fixture_id = empty_buffer();
         out.status = 0;
         out.reason = 0;
@@ -814,12 +943,10 @@ pub unsafe extern "C" fn cr_conformance_run(
                 Err(code) => return code,
             }
         };
-        let bytes = match read_bytes(fixture_json, fixture_json_len) {
+        let bytes = match read_bytes(fixture_json, fixture_json_len, client.max_input_bytes()) {
             Ok(b) => b,
             Err(code) => return code,
         };
-        // SAFETY: `handle` is live for the call.
-        let client = unsafe { &(*handle).inner };
         match conformance_run_bytes(client, &profile_str, bytes) {
             Ok(res) => {
                 out.fixture_id = alloc_utf8_buffer(res.fixture_id);
@@ -919,6 +1046,25 @@ pub unsafe extern "C" fn cr_free_buffer(buf: CrBuffer) {
 mod tests {
     use super::*;
 
+    fn make_client(max_input_bytes: i64, max_list_length: i64) -> *mut CrClient {
+        let cfg = CrInitConfig {
+            struct_size: size_of::<CrInitConfig>(),
+            supported_major: 1,
+            max_input_bytes,
+            max_list_length,
+            known_critical_fields: ptr::null(),
+            known_critical_count: 0,
+            capabilities: ptr::null(),
+            capabilities_count: 0,
+        };
+        let mut handle: *mut CrClient = ptr::null_mut();
+        // SAFETY: Valid local config and output slot.
+        let rc = unsafe { cr_init(&cfg, &mut handle) };
+        assert_eq!(rc, CR_OK);
+        assert!(!handle.is_null());
+        handle
+    }
+
     #[test]
     fn error_code_and_category_tables_cover_all_22_codes() {
         for &code in SdkErrorCode::ALL {
@@ -939,5 +1085,95 @@ mod tests {
     #[test]
     fn abi_version_is_v0_0_1() {
         assert_eq!(cr_abi_version(), 0x0000_0001);
+    }
+
+    #[test]
+    fn undersized_and_misaligned_structs_rejected_without_ub() {
+        // Undersized allocation: only `size_of::<usize>()` bytes on stack, holding wrong struct_size.
+        let undersized: usize = size_of::<usize>();
+        let mut handle: *mut CrClient = ptr::null_mut();
+        // SAFETY: `cr_init` reads only `struct_size` via `read_unaligned` before forming `&CrInitConfig`.
+        let rc = unsafe { cr_init((&undersized as *const usize).cast(), &mut handle) };
+        assert_eq!(rc, SdkErrorCode::InvalidInput.numeric_code());
+        assert!(handle.is_null());
+
+        // Misaligned pointer rejected before reading struct_size.
+        let buf = [0_u8; 256];
+        let misaligned = unsafe { buf.as_ptr().add(1) };
+        let rc_align = unsafe { cr_init(misaligned.cast(), &mut handle) };
+        assert_eq!(rc_align, SdkErrorCode::InvalidInput.numeric_code());
+        assert!(handle.is_null());
+
+        // checked_slice rejects misaligned pointers and byte length > isize::MAX.
+        let misaligned_i64: *const i64 = misaligned.cast();
+        assert_eq!(
+            unsafe { checked_slice(misaligned_i64, 1) },
+            Err(SdkErrorCode::InvalidInput.numeric_code())
+        );
+        let valid_i64 = 0_i64;
+        assert_eq!(
+            unsafe { checked_slice(&valid_i64, usize::MAX / 2) },
+            Err(SdkErrorCode::InvalidInput.numeric_code())
+        );
+    }
+
+    #[test]
+    fn pre_limit_bounds_and_embedded_nul_policy_ids_fail_closed() {
+        let client = make_client(64, 2);
+
+        // Oversized policy_json_len rejected BEFORE reading/allocating bytes (even with dummy non-null ptr).
+        let dummy = 0_u8;
+        let mut pol: *mut CrPolicy = ptr::null_mut();
+        let rc_big = unsafe { cr_policy_load(client, &dummy, 65, &mut pol) };
+        assert_eq!(rc_big, SdkErrorCode::InvalidInput.numeric_code());
+        assert!(pol.is_null());
+
+        // Oversized critical_count and ratings_len rejected BEFORE reading/allocating slices.
+        let mut vres = CrVerificationResult {
+            struct_size: size_of::<CrVerificationResult>(),
+            status: 0,
+            reason: 0,
+            mock: false,
+        };
+        let dummy_cstr_ptr: *const c_char = c"a".as_ptr();
+        let rc_crit = unsafe { cr_negotiate_version(client, 1, 0, &dummy_cstr_ptr, 3, &mut vres) };
+        assert_eq!(rc_crit, SdkErrorCode::InvalidInput.numeric_code());
+
+        // Load a valid policy with a larger limit client, test embedded NUL rejection and seen_count limit.
+        unsafe { cr_handle_free(client) };
+        let client2 = make_client(4096, 2);
+
+        let nul_policy = br#"{"policy_id":"market-trade-v1\u0000spoofed","domain_id":"d","audience_id":"a","allowed_suites":["s"],"threshold":50,"minimum_count":1,"max_snapshot_age":10}"#;
+        let rc_nul =
+            unsafe { cr_policy_load(client2, nul_policy.as_ptr(), nul_policy.len(), &mut pol) };
+        assert_eq!(rc_nul, SdkErrorCode::InvalidEncoding.numeric_code());
+        assert!(pol.is_null());
+
+        let good_policy = br#"{"policy_id":"p1","domain_id":"d","audience_id":"a","allowed_suites":["s"],"threshold":50,"minimum_count":1,"max_snapshot_age":10}"#;
+        let rc_ok =
+            unsafe { cr_policy_load(client2, good_policy.as_ptr(), good_policy.len(), &mut pol) };
+        assert_eq!(rc_ok, CR_OK);
+
+        // Oversized seen_count (> max_list_length = 2) rejected before allocating.
+        let pres = CrFreshnessPresentation {
+            struct_size: size_of::<CrFreshnessPresentation>(),
+            issued_at: 100,
+            expires_at: 200,
+            snapshot_time: 150,
+            challenge_id: c"c-new".as_ptr(),
+        };
+        let rc_seen =
+            unsafe { cr_check_freshness(client2, pol, &pres, 150, &dummy_cstr_ptr, 3, &mut vres) };
+        assert_eq!(rc_seen, SdkErrorCode::InvalidInput.numeric_code());
+
+        // Oversized ratings_len (> max_list_length = 2) rejected before reading slice.
+        let rating = 90_i64;
+        let rc_rat = unsafe { cr_evaluate_policy(client2, pol, &rating, 3, &mut vres) };
+        assert_eq!(rc_rat, SdkErrorCode::InvalidInput.numeric_code());
+
+        unsafe {
+            cr_policy_free(pol);
+            cr_handle_free(client2);
+        }
     }
 }

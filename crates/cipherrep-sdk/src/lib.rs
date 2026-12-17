@@ -555,12 +555,21 @@ impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
 /// Returns `Ok(VerificationResult)` with `INVALID / INVALID_ENCODING` if timestamps are
 /// outside I-JSON safe range / negative, `expires_at <= issued_at`, or `challenge_id` is empty.
 pub fn check_freshness<S: ReplayStore + ?Sized>(
-    _handle: &ClientHandle,
+    handle: &ClientHandle,
     policy: &PolicyHandle,
     presentation: &FreshnessPresentation,
     now: i64,
     store: &S,
 ) -> Result<VerificationResult, SdkError> {
+    if let Some(seen_len) = store.seen_len()
+        && seen_len > handle.max_list_length
+    {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "seen_challenges length exceeds configured max_list_length",
+        ));
+    }
+
     let invalid_enc = || VerificationResult {
         status: VerifierStatus::Invalid,
         reason: Some(SdkErrorCode::InvalidEncoding),
@@ -775,6 +784,14 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         return Err(SdkError::new(
             SdkErrorCode::InvalidInput,
             "ratings length exceeds configured max_list_length",
+        ));
+    }
+    if let Some(seen_len) = store.seen_len()
+        && seen_len > handle.max_list_length
+    {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "seen_challenges length exceeds configured max_list_length",
         ));
     }
 

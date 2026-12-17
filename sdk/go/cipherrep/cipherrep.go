@@ -25,6 +25,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -320,6 +323,64 @@ func checkSafeInt(v int64, name string) error {
 	return nil
 }
 
+func checkSafeIntEncoding(v int64, name string) error {
+	if v < MinSafeInt || v > MaxSafeInt {
+		return &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  name + " outside I-JSON safe integer range",
+		}
+	}
+	return nil
+}
+
+func checkSliceLenInt32(n int, name string) error {
+	if n < 0 || int64(n) > math.MaxInt32 {
+		return &SDKError{
+			Code:     CodeInvalidInput,
+			Category: CategoryInvalidInput,
+			Message:  name + " length exceeds int32 bound",
+		}
+	}
+	return nil
+}
+
+func validateCString(s, name string) error {
+	if strings.IndexByte(s, 0) >= 0 {
+		return &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  name + " must not contain embedded NUL bytes",
+		}
+	}
+	if !utf8.ValidString(s) {
+		return &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  name + " is not valid UTF-8",
+		}
+	}
+	if err := checkSliceLenInt32(len(s), name); err != nil {
+		return err
+	}
+	return nil
+}
+
+func cStringChecked(s, name string) (*C.char, error) {
+	if err := validateCString(s, name); err != nil {
+		return nil, err
+	}
+	cs := C.CString(s)
+	if cs == nil {
+		return nil, &SDKError{
+			Code:     CodeInvalidInput,
+			Category: CategoryInvalidInput,
+			Message:  "native allocation failed for " + name,
+		}
+	}
+	return cs, nil
+}
+
 func errorFromCode(rc C.int32_t, blockers ...string) error {
 	if rc == C.CR_OK {
 		return nil
@@ -345,27 +406,68 @@ func reasonFromC(r C.int32_t) *ErrorCode {
 	return &code
 }
 
-func consumeBuffer(buf C.cr_buffer_t) *string {
+func consumeBuffer(buf C.cr_buffer_t) (*string, error) {
 	if buf.data == nil {
-		return nil
+		return nil, nil
 	}
 	defer C.cr_free_buffer(buf)
+	if uint64(buf.len) > math.MaxInt32 {
+		return nil, &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  "native buffer length exceeds int32 bound",
+		}
+	}
 	b := C.GoBytes(unsafe.Pointer(buf.data), C.int(buf.len))
 	s := string(b)
-	return &s
+	return &s, nil
 }
 
-// allocCStrArray allocates a C array of C strings; caller MUST call the returned cleanup func.
-func allocCStrArray(items []string) (**C.char, C.size_t, func()) {
+// allocCStrArray validates and allocates a C array of C strings; caller MUST call cleanup on success.
+func allocCStrArray(items []string, name string) (**C.char, C.size_t, func(), error) {
 	n := len(items)
 	if n == 0 {
-		return nil, 0, func() {}
+		return nil, 0, func() {}, nil
+	}
+	if err := checkSliceLenInt32(n, name); err != nil {
+		return nil, 0, func() {}, err
+	}
+	for _, s := range items {
+		if err := validateCString(s, name); err != nil {
+			return nil, 0, func() {}, err
+		}
 	}
 	ptrSize := unsafe.Sizeof((*C.char)(nil))
+	if uint64(n) > math.MaxUint64/uint64(ptrSize) {
+		return nil, 0, func() {}, &SDKError{
+			Code:     CodeInvalidInput,
+			Category: CategoryInvalidInput,
+			Message:  name + " array size overflows",
+		}
+	}
 	raw := C.malloc(C.size_t(n) * C.size_t(ptrSize))
+	if raw == nil {
+		return nil, 0, func() {}, &SDKError{
+			Code:     CodeInvalidInput,
+			Category: CategoryInvalidInput,
+			Message:  "native allocation failed for " + name,
+		}
+	}
 	cArr := unsafe.Slice((**C.char)(raw), n)
 	for i, s := range items {
-		cArr[i] = C.CString(s)
+		cs := C.CString(s)
+		if cs == nil {
+			for j := 0; j < i; j++ {
+				C.free(unsafe.Pointer(cArr[j]))
+			}
+			C.free(raw)
+			return nil, 0, func() {}, &SDKError{
+				Code:     CodeInvalidInput,
+				Category: CategoryInvalidInput,
+				Message:  "native allocation failed for " + name,
+			}
+		}
+		cArr[i] = cs
 	}
 	cleanup := func() {
 		for _, p := range cArr {
@@ -373,7 +475,7 @@ func allocCStrArray(items []string) (**C.char, C.size_t, func()) {
 		}
 		C.free(raw)
 	}
-	return (**C.char)(raw), C.size_t(n), cleanup
+	return (**C.char)(raw), C.size_t(n), cleanup, nil
 }
 
 func (c *Client) requireHandle() (*C.cr_client_t, error) {
@@ -417,9 +519,15 @@ func Init(cfg ClientConfig) (*Client, error) {
 		return nil, err
 	}
 
-	knownPtr, knownCount, freeKnown := allocCStrArray(cfg.KnownCriticalFields)
+	knownPtr, knownCount, freeKnown, err := allocCStrArray(cfg.KnownCriticalFields, "known_critical_fields")
+	if err != nil {
+		return nil, err
+	}
 	defer freeKnown()
-	capsPtr, capsCount, freeCaps := allocCStrArray(cfg.Capabilities)
+	capsPtr, capsCount, freeCaps, err := allocCStrArray(cfg.Capabilities, "capabilities")
+	if err != nil {
+		return nil, err
+	}
 	defer freeCaps()
 
 	cCfg := C.cr_init_config_t{
@@ -449,13 +557,16 @@ func (c *Client) NegotiateVersion(major, minor int64, criticalFields []string) (
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	if err := checkSafeInt(major, "major"); err != nil {
+	if err := checkSafeIntEncoding(major, "major"); err != nil {
 		return VerificationResult{}, err
 	}
-	if err := checkSafeInt(minor, "minor"); err != nil {
+	if err := checkSafeIntEncoding(minor, "minor"); err != nil {
 		return VerificationResult{}, err
 	}
-	critPtr, critCount, freeCrit := allocCStrArray(criticalFields)
+	critPtr, critCount, freeCrit, err := allocCStrArray(criticalFields, "critical_fields")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer freeCrit()
 
 	out := C.cr_verification_result_t{
@@ -478,6 +589,9 @@ func (c *Client) LoadPolicy(policyJSON []byte) (*Policy, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSliceLenInt32(len(policyJSON), "policy_json"); err != nil {
+		return nil, err
+	}
 	var bytesPtr *C.uint8_t
 	if len(policyJSON) > 0 {
 		bytesPtr = (*C.uint8_t)(unsafe.Pointer(&policyJSON[0]))
@@ -491,7 +605,22 @@ func (c *Client) LoadPolicy(policyJSON []byte) (*Policy, error) {
 	idRC := C.cr_policy_id(pol, nil, 0, &needed)
 	if idRC != C.CR_ERR_BUFFER_TOO_SMALL {
 		C.cr_policy_free(pol)
+		if idRC == C.CR_OK {
+			return nil, &SDKError{
+				Code:     CodeInvalidEncoding,
+				Category: CategoryInvalidInput,
+				Message:  "unexpected CR_OK on policy ID size probe",
+			}
+		}
 		return nil, errorFromCode(idRC)
+	}
+	if needed == 0 || uint64(needed) > math.MaxInt32 {
+		C.cr_policy_free(pol)
+		return nil, &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  "invalid policy ID buffer size",
+		}
 	}
 	buf := make([]byte, int(needed))
 	var written C.size_t
@@ -499,6 +628,14 @@ func (c *Client) LoadPolicy(policyJSON []byte) (*Policy, error) {
 	if idRC2 != C.CR_OK {
 		C.cr_policy_free(pol)
 		return nil, errorFromCode(idRC2)
+	}
+	if written > needed {
+		C.cr_policy_free(pol)
+		return nil, &SDKError{
+			Code:     CodeInvalidEncoding,
+			Category: CategoryInvalidInput,
+			Message:  "invalid policy ID written length",
+		}
 	}
 	return &Policy{
 		ptr:      pol,
@@ -516,14 +653,14 @@ func (c *Client) EvaluatePolicy(policy *Policy, ratings []int64) (VerificationRe
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	if err := checkSliceLenInt32(len(ratings), "ratings"); err != nil {
+		return VerificationResult{}, err
+	}
 	var ratingsPtr *C.int64_t
 	var cRatings []C.int64_t
 	if len(ratings) > 0 {
 		cRatings = make([]C.int64_t, len(ratings))
 		for i, r := range ratings {
-			if err := checkSafeInt(r, "rating"); err != nil {
-				return VerificationResult{}, err
-			}
 			cRatings[i] = C.int64_t(r)
 		}
 		ratingsPtr = &cRatings[0]
@@ -552,13 +689,25 @@ func (c *Client) CheckPolicyBinding(policy *Policy, presented PresentedBinding) 
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	cPol := C.CString(presented.PolicyID)
+	cPol, err := cStringChecked(presented.PolicyID, "policy_id")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cPol))
-	cDom := C.CString(presented.DomainID)
+	cDom, err := cStringChecked(presented.DomainID, "domain_id")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cDom))
-	cSuite := C.CString(presented.SuiteID)
+	cSuite, err := cStringChecked(presented.SuiteID, "suite_id")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cSuite))
-	cAud := C.CString(presented.AudienceID)
+	cAud, err := cStringChecked(presented.AudienceID, "audience_id")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cAud))
 
 	cPres := C.cr_presented_binding_t{
@@ -592,22 +741,15 @@ func (c *Client) CheckFreshness(policy *Policy, pres FreshnessPresentation, now 
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	for _, pair := range []struct {
-		v int64
-		n string
-	}{
-		{now, "now"},
-		{pres.IssuedAt, "issued_at"},
-		{pres.ExpiresAt, "expires_at"},
-		{pres.SnapshotTime, "snapshot_time"},
-	} {
-		if err := checkSafeInt(pair.v, pair.n); err != nil {
-			return VerificationResult{}, err
-		}
+	cChallenge, err := cStringChecked(pres.ChallengeID, "challenge_id")
+	if err != nil {
+		return VerificationResult{}, err
 	}
-	cChallenge := C.CString(pres.ChallengeID)
 	defer C.free(unsafe.Pointer(cChallenge))
-	seenPtr, seenCount, freeSeen := allocCStrArray(seenChallenges)
+	seenPtr, seenCount, freeSeen, err := allocCStrArray(seenChallenges, "seen_challenges")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer freeSeen()
 
 	cPres := C.cr_freshness_presentation_t{
@@ -637,11 +779,20 @@ func (c *Client) LifecycleApplyEvent(ev LifecycleEvent) (LifecycleResult, error)
 	if err != nil {
 		return LifecycleResult{}, err
 	}
-	cMachine := C.CString(string(ev.Machine))
+	cMachine, err := cStringChecked(string(ev.Machine), "machine")
+	if err != nil {
+		return LifecycleResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cMachine))
-	cState := C.CString(ev.CurrentState)
+	cState, err := cStringChecked(ev.CurrentState, "current_state")
+	if err != nil {
+		return LifecycleResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cState))
-	cEvent := C.CString(ev.Event)
+	cEvent, err := cStringChecked(ev.Event, "event")
+	if err != nil {
+		return LifecycleResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cEvent))
 
 	cEv := C.cr_lifecycle_event_t{
@@ -656,9 +807,15 @@ func (c *Client) LifecycleApplyEvent(ev LifecycleEvent) (LifecycleResult, error)
 	rc := C.cr_lifecycle_apply_event(ch, &cEv, &out)
 	if rc != C.CR_OK {
 		C.cr_free_buffer(out.next_state)
+		if rc == C.CR_ERR_CAPABILITY_UNAVAILABLE {
+			return LifecycleResult{}, errorFromCode(rc, "B15")
+		}
 		return LifecycleResult{}, errorFromCode(rc)
 	}
-	next := consumeBuffer(out.next_state)
+	next, err := consumeBuffer(out.next_state)
+	if err != nil {
+		return LifecycleResult{}, err
+	}
 	nextStr := ""
 	if next != nil {
 		nextStr = *next
@@ -679,22 +836,51 @@ func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (Verif
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	if err := checkSliceLenInt32(len(in.Presentation), "presentation"); err != nil {
+		return VerificationResult{}, err
+	}
+	if err := checkSliceLenInt32(len(in.Challenge), "challenge"); err != nil {
+		return VerificationResult{}, err
+	}
 	var presPtr, chalPtr *C.uint8_t
 	if len(in.Presentation) > 0 {
 		rawPres := C.CBytes(in.Presentation)
+		if rawPres == nil {
+			return VerificationResult{}, &SDKError{
+				Code:     CodeInvalidInput,
+				Category: CategoryInvalidInput,
+				Message:  "native allocation failed for presentation",
+			}
+		}
 		defer C.free(rawPres)
 		presPtr = (*C.uint8_t)(rawPres)
 	}
 	if len(in.Challenge) > 0 {
 		rawChal := C.CBytes(in.Challenge)
+		if rawChal == nil {
+			return VerificationResult{}, &SDKError{
+				Code:     CodeInvalidInput,
+				Category: CategoryInvalidInput,
+				Message:  "native allocation failed for challenge",
+			}
+		}
 		defer C.free(rawChal)
 		chalPtr = (*C.uint8_t)(rawChal)
 	}
-	cAud := C.CString(in.Audience)
+	cAud, err := cStringChecked(in.Audience, "audience")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cAud))
-	cSnapID := C.CString(in.Snapshot.SnapshotID)
+	cSnapID, err := cStringChecked(in.Snapshot.SnapshotID, "snapshot_id")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cSnapID))
-	cSnapVer := C.CString(in.Snapshot.PolicyVersion)
+	cSnapVer, err := cStringChecked(in.Snapshot.PolicyVersion, "policy_version")
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	defer C.free(unsafe.Pointer(cSnapVer))
 
 	cIn := C.cr_presentation_input_t{
@@ -713,6 +899,14 @@ func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (Verif
 		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
 	}
 	rc := C.cr_verify_presentation(ch, ph, &cIn, &out)
+	if rc == C.CR_OK {
+		return VerificationResult{}, &SDKError{
+			Code:      CodeCapabilityUnavailable,
+			Category:  CategoryCapabilityUnavailable,
+			BlockedBy: []string{"D3", "D4"},
+			Message:   "verify_presentation is blocked pending D3 and D4",
+		}
+	}
 	return VerificationResult{}, errorFromCode(rc, "D3", "D4")
 }
 
@@ -722,9 +916,19 @@ func (c *Client) ValidateCredential(in CredentialInput) (VerificationResult, err
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	if err := checkSliceLenInt32(len(in.CredentialBytes), "credential_bytes"); err != nil {
+		return VerificationResult{}, err
+	}
 	var credPtr *C.uint8_t
 	if len(in.CredentialBytes) > 0 {
 		rawCred := C.CBytes(in.CredentialBytes)
+		if rawCred == nil {
+			return VerificationResult{}, &SDKError{
+				Code:     CodeInvalidInput,
+				Category: CategoryInvalidInput,
+				Message:  "native allocation failed for credential_bytes",
+			}
+		}
 		defer C.free(rawCred)
 		credPtr = (*C.uint8_t)(rawCred)
 	}
@@ -737,6 +941,14 @@ func (c *Client) ValidateCredential(in CredentialInput) (VerificationResult, err
 		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
 	}
 	rc := C.cr_validate_credential(ch, &cIn, &out)
+	if rc == C.CR_OK {
+		return VerificationResult{}, &SDKError{
+			Code:      CodeCapabilityUnavailable,
+			Category:  CategoryCapabilityUnavailable,
+			BlockedBy: []string{"D3", "D4"},
+			Message:   "validate_credential is blocked pending D3 and D4",
+		}
+	}
 	return VerificationResult{}, errorFromCode(rc, "D3", "D4")
 }
 
@@ -746,9 +958,16 @@ func (c *Client) ConformanceRun(profile string, fixtureJSON []byte) (Conformance
 	if err != nil {
 		return ConformanceResult{}, err
 	}
+	if err := checkSliceLenInt32(len(fixtureJSON), "fixture_json"); err != nil {
+		return ConformanceResult{}, err
+	}
 	var cProf *C.char
 	if profile != "" {
-		cProf = C.CString(profile)
+		var err error
+		cProf, err = cStringChecked(profile, "profile")
+		if err != nil {
+			return ConformanceResult{}, err
+		}
 		defer C.free(unsafe.Pointer(cProf))
 	}
 	var bytesPtr *C.uint8_t
@@ -764,8 +983,14 @@ func (c *Client) ConformanceRun(profile string, fixtureJSON []byte) (Conformance
 		C.cr_free_buffer(out.final_state)
 		return ConformanceResult{}, errorFromCode(rc)
 	}
-	fid := consumeBuffer(out.fixture_id)
-	fstate := consumeBuffer(out.final_state)
+	fid, fidErr := consumeBuffer(out.fixture_id)
+	fstate, fstateErr := consumeBuffer(out.final_state)
+	if fidErr != nil {
+		return ConformanceResult{}, fidErr
+	}
+	if fstateErr != nil {
+		return ConformanceResult{}, fstateErr
+	}
 	fidStr := ""
 	if fid != nil {
 		fidStr = *fid

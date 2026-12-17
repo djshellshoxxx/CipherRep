@@ -96,11 +96,12 @@ where
         return verifier_outcome;
     }
     for gate in lifecycle_gates {
-        if gate.status != Status::Continue {
-            return gate;
-        }
-        if gate.reason.is_some() {
-            return Outcome::invalid(Reason::InvalidEncoding);
+        match (gate.status, gate.reason) {
+            (Status::Continue, None) => {}
+            (Status::Valid, _) | (Status::Continue, Some(_)) => {
+                return Outcome::invalid(Reason::InvalidEncoding);
+            }
+            _ => return gate,
         }
     }
     let arith = arithmetic_gate();
@@ -287,5 +288,33 @@ mod tests {
             Outcome::new(Status::Valid, Some(Reason::PolicyMismatch))
         });
         assert_eq!(out, Outcome::invalid(Reason::InvalidEncoding));
+    }
+
+    #[test]
+    fn lifecycle_gate_valid_status_fails_closed_non_overclaim() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let out = check_noncrypto_pipeline(&inp, &Seen(&[]), [Outcome::valid()], Outcome::valid);
+        assert_eq!(out, Outcome::invalid(Reason::InvalidEncoding));
+        assert_ne!(out.status, Status::Valid);
+
+        let out_with_reason = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&[]),
+            [Outcome::new(Status::Valid, Some(Reason::InvalidTransition))],
+            Outcome::valid,
+        );
+        assert_eq!(out_with_reason, Outcome::invalid(Reason::InvalidEncoding));
+
+        let out_cont_reason = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&[]),
+            [Outcome::new(
+                Status::Continue,
+                Some(Reason::InvalidTransition),
+            )],
+            Outcome::valid,
+        );
+        assert_eq!(out_cont_reason, Outcome::invalid(Reason::InvalidEncoding));
     }
 }

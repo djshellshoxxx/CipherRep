@@ -232,6 +232,99 @@ static void test_all_operations(void) {
     cr_free_buffer(cres.fixture_id);
     cr_free_buffer(cres.final_state);
 
+    /* Undecided B15 lifecycle machines (snapshot, presentation) fail closed with CAPABILITY_UNAVAILABLE */
+    lev.machine = "snapshot";
+    lev.current_state = "collecting";
+    lev.event = "committed";
+    assert(cr_lifecycle_apply_event(client, &lev, &lres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(lres.next_state.data == NULL);
+
+    lev.machine = "presentation";
+    lev.current_state = "requested";
+    lev.event = "generated";
+    assert(cr_lifecycle_apply_event(client, &lev, &lres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(lres.next_state.data == NULL);
+
+    /* AUD-006: Embedded NUL in policy JSON IDs rejected at cr_policy_load with INVALID_ENCODING */
+    const char *nul_policy_json =
+        "{\"policy_id\":\"market-trade-v1\\u0000spoofed\",\"domain_id\":\"marketplace.trade\","
+        "\"audience_id\":\"verifier-1\",\"allowed_suites\":[\"suite-a\"],"
+        "\"threshold\":90,\"minimum_count\":2,\"max_snapshot_age\":100}";
+    cr_policy_t *nul_pol = NULL;
+    assert(cr_policy_load(client, (const uint8_t *)nul_policy_json, strlen(nul_policy_json), &nul_pol) ==
+           CR_ERR_INVALID_ENCODING);
+    assert(nul_pol == NULL);
+
+    /* AUD-006: Conformance policy binding with embedded NUL never returns CONTINUE,
+     * and challenge_id with embedded NUL does not collide with pre-NUL prefix. */
+    const char *fx_nul_bind =
+        "{\"fixture_id\":\"nul-bind-check\",\"profile\":\"P02-policy-binding\",\"input\":{"
+        "\"verifier\":{\"policy_id\":\"market-trade-v1\",\"domain_id\":\"marketplace.trade\","
+        "\"allowed_suites\":[\"suite-a\"],\"audience_id\":\"verifier-1\"},"
+        "\"presentation\":{\"policy_id\":\"market-trade-v1\\u0000spoofed\",\"domain_id\":\"marketplace.trade\","
+        "\"suite_id\":\"suite-a\",\"audience_id\":\"verifier-1\"}}}";
+    assert(cr_conformance_run(client, "P02-policy-binding", (const uint8_t *)fx_nul_bind, strlen(fx_nul_bind), &cres) ==
+           CR_OK);
+    assert(cres.status == CR_STATUS_INVALID);
+    assert(cres.reason == CR_ERR_POLICY_MISMATCH);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    const char *fx_nul_fresh =
+        "{\"fixture_id\":\"nul-fresh-check\",\"profile\":\"P02-freshness\",\"input\":{"
+        "\"now\":1500,\"verifier\":{\"max_snapshot_age\":100,\"seen_challenges\":[\"c-old\"]},"
+        "\"presentation\":{\"issued_at\":1000,\"expires_at\":2000,\"snapshot_time\":1450,"
+        "\"challenge_id\":\"c-old\\u0000distinct\"}}}";
+    assert(cr_conformance_run(client, "P02-freshness", (const uint8_t *)fx_nul_fresh, strlen(fx_nul_fresh), &cres) ==
+           CR_OK);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.reason == 0);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    /* AUD-007: Undersized struct_size, misaligned pointer, and pre-limit bounds */
+    size_t tiny_struct_size = sizeof(size_t);
+    cr_client_t *small_client = NULL;
+    assert(cr_init((const cr_init_config_t *)&tiny_struct_size, &small_client) == CR_ERR_INVALID_INPUT);
+    assert(small_client == NULL);
+
+    uint8_t unaligned_buf[256];
+    memset(unaligned_buf, 0, sizeof(unaligned_buf));
+    assert(cr_init((const cr_init_config_t *)(unaligned_buf + 1), &small_client) == CR_ERR_INVALID_INPUT);
+    assert(small_client == NULL);
+
+    cr_init_config_t tight_cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 256,
+        .max_list_length = 2,
+        .known_critical_fields = NULL,
+        .known_critical_count = 0,
+        .capabilities = NULL,
+        .capabilities_count = 0,
+    };
+    cr_client_t *tight = NULL;
+    assert(cr_init(&tight_cfg, &tight) == CR_OK);
+    assert(tight != NULL);
+
+    /* Exceeding max_list_length on seen_challenges fails closed before allocation */
+    const char *three_seen[] = {"c-1", "c-2", "c-3"};
+    pres.challenge_id = "c-new";
+    assert(cr_check_freshness(tight, policy, &pres, 1500, three_seen, 3, &vres) == CR_ERR_INVALID_INPUT);
+
+    /* Exceeding max_input_bytes on policy_json fails closed before allocation */
+    const uint8_t dummy_byte = '{';
+    cr_policy_t *over_pol = NULL;
+    assert(cr_policy_load(tight, &dummy_byte, 257, &over_pol) == CR_ERR_INVALID_INPUT);
+    assert(over_pol == NULL);
+
+    /* Exceeding max_list_length on ratings fails closed before slice creation */
+    const int64_t dummy_rating = 90;
+    assert(cr_evaluate_policy(tight, policy, &dummy_rating, 3, &vres) == CR_ERR_INVALID_INPUT);
+    assert(cr_evaluate_policy(tight, policy, &dummy_rating, SIZE_MAX / 2, &vres) == CR_ERR_INVALID_INPUT);
+
+    cr_handle_free(tight);
+
     /* Null frees are safe no-ops */
     cr_buffer_t empty = {.data = NULL, .len = 0};
     cr_free_buffer(empty);

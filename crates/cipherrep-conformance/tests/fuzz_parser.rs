@@ -410,23 +410,53 @@ fn fuzz_random_mutations_and_adapter_totality() {
     }
 
     // 2500 random valid JSON values fed into ALL 7 profile adapters -> never panics,
-    // and P10-pipeline / CR-COM-retention never emit Status::Valid.
+    // all outcomes have well-formed (status, reason) coupling, and non-arithmetic
+    // profiles NEVER emit Status::Valid.
+    fn assert_non_valid_gate(name: &str, o: Outcome, input: &str) {
+        assert_ne!(o.status, Status::Valid, "{name} emitted VALID on {input}");
+        assert_eq!(
+            o.status == Status::Continue,
+            o.reason.is_none(),
+            "{name} malformed (status, reason) = {o:?} on {input}"
+        );
+    }
+
     for _ in 0..2500 {
         let s = gen_random_json_string(&mut rng, 0);
         if let Ok(doc) = parse_strict(&s) {
-            let _ = r0_arithmetic(Some(&doc));
-            let _ = p06_version_gate(Some(&doc));
-            let _ = p02_policy_binding(Some(&doc));
-            let _ = p02_freshness(Some(&doc));
-            let _ = p05_lifecycle(Some(&doc));
-            if let Some(o) = p10_pipeline(Some(&doc)) {
-                assert_ne!(o.status, Status::Valid, "p10_pipeline emitted VALID on {s}");
+            if let Some(o) = r0_arithmetic(Some(&doc)) {
+                assert_eq!(
+                    o.status == Status::Valid,
+                    o.reason.is_none(),
+                    "r0_arithmetic malformed (status, reason) = {o:?} on {s}"
+                );
             }
-            if let Some((o, _)) = cr_com_retention(Some(&doc)) {
-                assert_ne!(
-                    o.status,
-                    Status::Valid,
-                    "cr_com_retention emitted VALID on {s}"
+            if let Some(o) = p06_version_gate(Some(&doc)) {
+                assert_non_valid_gate("p06_version_gate", o, &s);
+            }
+            if let Some(o) = p02_policy_binding(Some(&doc)) {
+                assert_non_valid_gate("p02_policy_binding", o, &s);
+            }
+            if let Some(o) = p02_freshness(Some(&doc)) {
+                assert_non_valid_gate("p02_freshness", o, &s);
+            }
+            if let Some((o, final_state)) = p05_lifecycle(Some(&doc)) {
+                assert_non_valid_gate("p05_lifecycle", o, &s);
+                assert_eq!(
+                    o.status == Status::Continue,
+                    final_state.is_some(),
+                    "p05_lifecycle state/status mismatch on {s}"
+                );
+            }
+            if let Some(o) = p10_pipeline(Some(&doc)) {
+                assert_non_valid_gate("p10_pipeline", o, &s);
+            }
+            if let Some((o, state)) = cr_com_retention(Some(&doc)) {
+                assert_non_valid_gate("cr_com_retention", o, &s);
+                assert_eq!(
+                    o.status == Status::Continue,
+                    state.is_some(),
+                    "cr_com_retention state/status mismatch on {s}"
                 );
             }
         }
@@ -588,14 +618,16 @@ fn stress_p10_pipeline_precedence_and_non_overclaim_across_4000_cases() {
             "verifier-1"
         };
 
-        let (now, snap) = if fresh_future {
-            (900_i64, 850_i64)
-        } else if fresh_expired {
-            (2000_i64, 1950_i64)
-        } else if fresh_stale {
-            (1500_i64, 1300_i64)
-        } else {
-            (1500_i64, 1450_i64)
+        // Construct simultaneous freshness violations independently:
+        // issued_at = 1000, expires_at = 2000, max_snapshot_age = 100.
+        let (now, snap) = match (fresh_future, fresh_expired, fresh_stale) {
+            (true, true, _) => (2000_i64, 2050_i64), // snap > now AND now >= expires
+            (true, false, true) => (900_i64, 700_i64), // now < issued AND now - snap > 100
+            (true, false, false) => (900_i64, 850_i64), // now < issued only
+            (false, true, true) => (2000_i64, 1800_i64), // now >= expires AND now - snap > 100
+            (false, true, false) => (2000_i64, 1950_i64), // now >= expires only
+            (false, false, true) => (1500_i64, 1300_i64), // now - snap > 100 only
+            (false, false, false) => (1500_i64, 1450_i64), // fresh
         };
         let cid = if fresh_replay { "c-old" } else { "c-new" };
 

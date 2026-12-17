@@ -173,10 +173,28 @@ func TestLifecycleAndErrorSentinels(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for duplicate key, got %v", err)
 	}
 
-	// Safe int overflow rejected
+	// Safe int overflow rejected with CodeInvalidEncoding (AUD-015 parity)
 	_, err = client.NegotiateVersion(cr.MaxSafeInt+1, 0, nil)
 	if !errors.Is(err, cr.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for unsafe int, got %v", err)
+	}
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for unsafe int in NegotiateVersion, got %+v", err)
+	}
+
+	// Undecided B15 lifecycle machines (snapshot, presentation) fail closed
+	for _, ev := range []cr.LifecycleEvent{
+		{Machine: cr.MachineSnapshot, CurrentState: "collecting", Event: "committed"},
+		{Machine: cr.MachinePresentation, CurrentState: "requested", Event: "generated"},
+	} {
+		_, err = client.LifecycleApplyEvent(ev)
+		if !errors.Is(err, cr.ErrCapabilityUnavailable) {
+			t.Fatalf("expected ErrCapabilityUnavailable for %s, got %v", ev.Machine, err)
+		}
+		var bErr *cr.SDKError
+		if !errors.As(err, &bErr) || bErr.Code != cr.CodeCapabilityUnavailable || len(bErr.BlockedBy) != 1 || bErr.BlockedBy[0] != "B15" {
+			t.Fatalf("expected CAPABILITY_UNAVAILABLE blocked by B15 for %s, got %+v", ev.Machine, err)
+		}
 	}
 
 	// Close & use-after-close
@@ -186,6 +204,93 @@ func TestLifecycleAndErrorSentinels(t *testing.T) {
 	_, err = client.NegotiateVersion(1, 0, nil)
 	if !errors.Is(err, cr.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput after Close, got %v", err)
+	}
+}
+
+func TestEmbeddedNulInvalidUTF8AndLimits(t *testing.T) {
+	client, err := cr.Init(defaultConfig())
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	policy, err := client.LoadPolicy([]byte(samplePolicy))
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	defer func() { _ = policy.Close() }()
+
+	// AUD-006: embedded NUL in policy binding must be rejected with INVALID_ENCODING, NEVER CONTINUE
+	_, err = client.CheckPolicyBinding(policy, cr.PresentedBinding{
+		PolicyID:   "market-trade-v1\x00spoofed",
+		DomainID:   "marketplace.trade",
+		SuiteID:    "suite-a",
+		AudienceID: "verifier-1",
+	})
+	var sdkErr *cr.SDKError
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL policy_id, got %v", err)
+	}
+
+	// AUD-006: embedded NUL in challenge_id must be rejected with INVALID_ENCODING, NEVER collide with "c-old"
+	_, err = client.CheckFreshness(policy, cr.FreshnessPresentation{
+		IssuedAt:     1000,
+		ExpiresAt:    2000,
+		SnapshotTime: 1450,
+		ChallengeID:  "c-old\x00distinct",
+	}, 1500, []string{"c-old"})
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL challenge_id, got %v", err)
+	}
+
+	// AUD-006: invalid UTF-8 string rejected before C.CString
+	_, err = client.CheckPolicyBinding(policy, cr.PresentedBinding{
+		PolicyID:   "bad-\xff-utf8",
+		DomainID:   "marketplace.trade",
+		SuiteID:    "suite-a",
+		AudienceID: "verifier-1",
+	})
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for invalid UTF-8, got %v", err)
+	}
+
+	// AUD-006: embedded NUL in policy JSON rejected at LoadPolicy
+	nulPolicy := []byte(`{"policy_id":"market-trade-v1\u0000spoofed","domain_id":"d","audience_id":"v","allowed_suites":["s"],"threshold":50,"minimum_count":1,"max_snapshot_age":0}`)
+	_, err = client.LoadPolicy(nulPolicy)
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL in policy JSON, got %v", err)
+	}
+
+	// AUD-015: unsafe integers in EvaluatePolicy & CheckFreshness return INVALID/INVALID_ENCODING
+	evUnsafe, err := client.EvaluatePolicy(policy, []int64{cr.MaxSafeInt + 1})
+	if err != nil || evUnsafe.Status != cr.StatusInvalid || evUnsafe.Reason == nil || *evUnsafe.Reason != cr.CodeInvalidEncoding {
+		t.Fatalf("EvaluatePolicy unsafe int: res=%+v err=%v", evUnsafe, err)
+	}
+	frUnsafe, err := client.CheckFreshness(policy, cr.FreshnessPresentation{
+		IssuedAt:     1000,
+		ExpiresAt:    2000,
+		SnapshotTime: 1450,
+		ChallengeID:  "c-new",
+	}, cr.MaxSafeInt+1, nil)
+	if err != nil || frUnsafe.Status != cr.StatusInvalid || frUnsafe.Reason == nil || *frUnsafe.Reason != cr.CodeInvalidEncoding {
+		t.Fatalf("CheckFreshness unsafe int: res=%+v err=%v", frUnsafe, err)
+	}
+
+	// AUD-007: seenChallenges exceeding max_list_length fails closed
+	tightCfg := defaultConfig()
+	tightCfg.Limits.MaxListLength = 2
+	tightClient, err := cr.Init(tightCfg)
+	if err != nil {
+		t.Fatalf("Init tight: %v", err)
+	}
+	defer func() { _ = tightClient.Close() }()
+	_, err = tightClient.CheckFreshness(policy, cr.FreshnessPresentation{
+		IssuedAt:     1000,
+		ExpiresAt:    2000,
+		SnapshotTime: 1450,
+		ChallengeID:  "c-new",
+	}, 1500, []string{"c-1", "c-2", "c-3"})
+	if !errors.Is(err, cr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when seenChallenges exceeds maxListLength, got %v", err)
 	}
 }
 

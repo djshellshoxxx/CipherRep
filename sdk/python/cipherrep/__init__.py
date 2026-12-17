@@ -29,8 +29,10 @@ from ._ffi import (
     CrPresentedBinding,
     CrVerificationResult,
     consume_utf8_buffer,
+    free_buffer,
     load_library,
     make_c_str_array,
+    make_u8_buffer,
 )
 
 MAX_SAFE_INT = (1 << 53) - 1
@@ -155,14 +157,84 @@ _STATUS_BY_NUM: dict[int, VerifierStatus] = {
 }
 
 
-def _check_safe_int(value: int, field_name: str) -> int:
+def _check_safe_int(
+    value: int,
+    field_name: str,
+    *,
+    code: ErrorCode = ErrorCode.INVALID_INPUT,
+) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (MIN_SAFE_INT <= value <= MAX_SAFE_INT):
         raise InvalidInputError(
-            ErrorCode.INVALID_INPUT,
+            code,
             ErrorCategory.INVALID_INPUT,
             f"{field_name} must be an integer within the I-JSON safe range",
         )
     return value
+
+
+def _coerce_i64_or_unsafe(value: int, field_name: str) -> int:
+    """Pass exact safe ints to C; map unsafe ints to MAX_SAFE_INT+1 so core returns INVALID_ENCODING."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be an integer",
+        )
+    if MIN_SAFE_INT <= value <= MAX_SAFE_INT:
+        return value
+    return MAX_SAFE_INT + 1
+
+
+def _encode_c_str(value: str, field_name: str) -> bytes:
+    """Encode a Python str for NUL-terminated C ABI, rejecting embedded NUL and lone surrogates."""
+    if not isinstance(value, str):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be a string",
+        )
+    if "\x00" in value:
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must not contain embedded NUL bytes",
+        )
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} contains invalid UTF-8 / lone surrogates",
+        ) from None
+
+
+def _encode_utf8_payload(payload: str | bytes, field_name: str) -> bytes:
+    """Encode a UTF-8 JSON/byte payload, mapping lone surrogates to INVALID_ENCODING."""
+    if isinstance(payload, str):
+        try:
+            return payload.encode("utf-8")
+        except UnicodeEncodeError:
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                f"{field_name} contains invalid UTF-8 / lone surrogates",
+            ) from None
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        return bytes(payload)
+    raise InvalidInputError(
+        ErrorCode.INVALID_INPUT,
+        ErrorCategory.INVALID_INPUT,
+        f"{field_name} must be str or bytes",
+    )
+
+
+def _make_checked_c_str_array(
+    items: Sequence[str],
+    field_name: str,
+) -> tuple[ctypes.Array | None, int, list[bytes]]:
+    encoded = [_encode_c_str(s, field_name) for s in items]
+    return make_c_str_array(encoded)
 
 
 def _decode_error_code(lib: ctypes.CDLL, code_num: int) -> ErrorCode:
@@ -378,10 +450,12 @@ def init(config: ClientConfig, *, library_path: str | Path | None = None) -> Cli
     max_bytes = _check_safe_int(config.limits.max_input_bytes, "max_input_bytes")
     max_list = _check_safe_int(config.limits.max_list_length, "max_list_length")
 
-    lib = load_library(library_path)
-    known_arr, known_len, _krefs = make_c_str_array(list(config.known_critical_fields))
-    caps_arr, caps_len, _crefs = make_c_str_array(list(config.capabilities))
+    known_arr, known_len, _krefs = _make_checked_c_str_array(
+        config.known_critical_fields, "known_critical_fields"
+    )
+    caps_arr, caps_len, _crefs = _make_checked_c_str_array(config.capabilities, "capabilities")
 
+    lib = load_library(library_path)
     c_cfg = CrInitConfig(
         struct_size=ctypes.sizeof(CrInitConfig),
         supported_major=major,
@@ -407,24 +481,41 @@ def load_policy(handle: ClientHandle, policy_json: str | bytes) -> PolicyHandle:
     """Parse and bind a UTF-8 I-JSON policy document into an immutable PolicyHandle."""
     ptr = handle._require_ptr()
     lib = handle._lib
-    raw = policy_json.encode("utf-8") if isinstance(policy_json, str) else bytes(policy_json)
+    raw = _encode_utf8_payload(policy_json, "policy_json")
+    raw_buf, raw_len = make_u8_buffer(raw)
     out_policy = ctypes.c_void_p()
-    rc = lib.cr_policy_load(ptr, raw, len(raw), ctypes.byref(out_policy))
+    rc = lib.cr_policy_load(ptr, raw_buf, raw_len, ctypes.byref(out_policy))
     _raise_for_rc(lib, rc)
 
-    needed = ctypes.c_size_t(0)
-    id_rc = lib.cr_policy_id(out_policy, None, 0, ctypes.byref(needed))
-    if id_rc != CR_ERR_BUFFER_TOO_SMALL:
-        lib.cr_policy_free(out_policy)
-        _raise_for_rc(lib, id_rc)
-    buf = ctypes.create_string_buffer(needed.value)
-    actual = ctypes.c_size_t(0)
-    id_rc2 = lib.cr_policy_id(out_policy, buf, needed.value, ctypes.byref(actual))
-    if id_rc2 != CR_OK:
-        lib.cr_policy_free(out_policy)
-        _raise_for_rc(lib, id_rc2)
-    policy_id = buf.raw[: actual.value].decode("utf-8")
-    return PolicyHandle(lib, out_policy, policy_id)
+    try:
+        needed = ctypes.c_size_t(0)
+        id_rc = lib.cr_policy_id(out_policy, None, 0, ctypes.byref(needed))
+        if id_rc != CR_ERR_BUFFER_TOO_SMALL:
+            _raise_for_rc(lib, id_rc)
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                "unexpected OK on policy ID size probe",
+            )
+        if needed.value == 0:
+            raise InvalidInputError(
+                ErrorCode.INVALID_ENCODING,
+                ErrorCategory.INVALID_INPUT,
+                "invalid policy ID buffer size",
+            )
+        buf = ctypes.create_string_buffer(needed.value)
+        actual = ctypes.c_size_t(0)
+        id_rc2 = lib.cr_policy_id(out_policy, buf, needed.value, ctypes.byref(actual))
+        if id_rc2 != CR_OK:
+            _raise_for_rc(lib, id_rc2)
+        policy_id = buf.raw[: actual.value].decode("utf-8")
+        owned_policy = out_policy
+        out_policy = ctypes.c_void_p()
+        return PolicyHandle(lib, owned_policy, policy_id)
+    except Exception:
+        if out_policy.value:
+            lib.cr_policy_free(out_policy)
+        raise
 
 
 def negotiate_version(
@@ -436,9 +527,9 @@ def negotiate_version(
     """Check an incoming protocol version and critical field list."""
     ptr = handle._require_ptr()
     lib = handle._lib
-    c_major = _check_safe_int(major, "major")
-    c_minor = _check_safe_int(minor, "minor")
-    crit_arr, crit_len, _refs = make_c_str_array(list(critical_fields))
+    c_major = _check_safe_int(major, "major", code=ErrorCode.INVALID_ENCODING)
+    c_minor = _check_safe_int(minor, "minor", code=ErrorCode.INVALID_ENCODING)
+    crit_arr, crit_len, _refs = _make_checked_c_str_array(critical_fields, "critical_fields")
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_negotiate_version(ptr, c_major, c_minor, crit_arr, crit_len, ctypes.byref(out))
     _raise_for_rc(lib, rc)
@@ -454,7 +545,7 @@ def evaluate_policy(
     c_ptr = handle._require_ptr()
     p_ptr = policy._require_ptr()
     lib = handle._lib
-    checked = [_check_safe_int(r, "rating") for r in ratings]
+    checked = [_coerce_i64_or_unsafe(r, "rating") for r in ratings]
     arr = (ctypes.c_int64 * len(checked))(*checked) if checked else None
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_evaluate_policy(c_ptr, p_ptr, arr, len(checked), ctypes.byref(out))
@@ -473,10 +564,10 @@ def check_policy_binding(
     lib = handle._lib
     c_pres = CrPresentedBinding(
         struct_size=ctypes.sizeof(CrPresentedBinding),
-        policy_id=presented.policy_id.encode("utf-8"),
-        domain_id=presented.domain_id.encode("utf-8"),
-        suite_id=presented.suite_id.encode("utf-8"),
-        audience_id=presented.audience_id.encode("utf-8"),
+        policy_id=_encode_c_str(presented.policy_id, "policy_id"),
+        domain_id=_encode_c_str(presented.domain_id, "domain_id"),
+        suite_id=_encode_c_str(presented.suite_id, "suite_id"),
+        audience_id=_encode_c_str(presented.audience_id, "audience_id"),
     )
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_check_policy_binding(c_ptr, p_ptr, ctypes.byref(c_pres), ctypes.byref(out))
@@ -495,18 +586,19 @@ def check_freshness(
     c_ptr = handle._require_ptr()
     p_ptr = policy._require_ptr()
     lib = handle._lib
-    c_now = _check_safe_int(now, "now")
-    c_iat = _check_safe_int(presentation.issued_at, "issued_at")
-    c_exp = _check_safe_int(presentation.expires_at, "expires_at")
-    c_snap = _check_safe_int(presentation.snapshot_time, "snapshot_time")
+    c_now = _coerce_i64_or_unsafe(now, "now")
+    c_iat = _coerce_i64_or_unsafe(presentation.issued_at, "issued_at")
+    c_exp = _coerce_i64_or_unsafe(presentation.expires_at, "expires_at")
+    c_snap = _coerce_i64_or_unsafe(presentation.snapshot_time, "snapshot_time")
+    c_challenge = _encode_c_str(presentation.challenge_id, "challenge_id")
+    seen_arr, seen_len, _refs = _make_checked_c_str_array(seen_challenges, "seen_challenges")
     c_pres = CrFreshnessPresentation(
         struct_size=ctypes.sizeof(CrFreshnessPresentation),
         issued_at=c_iat,
         expires_at=c_exp,
         snapshot_time=c_snap,
-        challenge_id=presentation.challenge_id.encode("utf-8"),
+        challenge_id=c_challenge,
     )
-    seen_arr, seen_len, _refs = make_c_str_array(list(seen_challenges))
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_check_freshness(
         c_ptr, p_ptr, ctypes.byref(c_pres), c_now, seen_arr, seen_len, ctypes.byref(out)
@@ -522,18 +614,18 @@ def lifecycle_apply_event(handle: ClientHandle, event: LifecycleEvent) -> Lifecy
     machine = event.machine.value if isinstance(event.machine, LifecycleMachine) else str(event.machine)
     c_ev = CrLifecycleEvent(
         struct_size=ctypes.sizeof(CrLifecycleEvent),
-        machine=machine.encode("utf-8"),
-        current_state=event.current_state.encode("utf-8"),
-        event=event.event.encode("utf-8"),
+        machine=_encode_c_str(machine, "machine"),
+        current_state=_encode_c_str(event.current_state, "current_state"),
+        event=_encode_c_str(event.event, "event"),
     )
     out = CrLifecycleResult(struct_size=ctypes.sizeof(CrLifecycleResult))
     rc = lib.cr_lifecycle_apply_event(c_ptr, ctypes.byref(c_ev), ctypes.byref(out))
     try:
-        _raise_for_rc(lib, rc)
+        _raise_for_rc(lib, rc, blocked_by=("B15",) if rc == 21 else ())
         next_state = consume_utf8_buffer(lib, out.next_state) or ""
         return LifecycleResult(next_state=next_state, idempotent_replay=bool(out.idempotent_replay))
     except Exception:
-        lib.cr_free_buffer(out.next_state)
+        free_buffer(lib, out.next_state)
         raise
 
 
@@ -546,19 +638,19 @@ def verify_presentation(
     c_ptr = handle._require_ptr()
     p_ptr = policy._require_ptr()
     lib = handle._lib
-    p_buf = (ctypes.c_uint8 * len(inp.presentation))(*inp.presentation) if inp.presentation else None
-    c_buf = (ctypes.c_uint8 * len(inp.challenge))(*inp.challenge) if inp.challenge else None
+    p_buf, p_len = make_u8_buffer(bytes(inp.presentation))
+    c_buf, c_len = make_u8_buffer(bytes(inp.challenge))
     c_in = CrPresentationInput(
         struct_size=ctypes.sizeof(CrPresentationInput),
         presentation_bytes=p_buf,
-        presentation_len=len(inp.presentation),
+        presentation_len=p_len,
         challenge_bytes=c_buf,
-        challenge_len=len(inp.challenge),
-        audience=inp.audience.encode("utf-8"),
-        snapshot_id=inp.snapshot.snapshot_id.encode("utf-8"),
-        snapshot_epoch=_check_safe_int(inp.snapshot.epoch, "epoch"),
-        snapshot_policy_version=inp.snapshot.policy_version.encode("utf-8"),
-        now_unix_seconds=_check_safe_int(inp.now_unix_seconds, "now_unix_seconds"),
+        challenge_len=c_len,
+        audience=_encode_c_str(inp.audience, "audience"),
+        snapshot_id=_encode_c_str(inp.snapshot.snapshot_id, "snapshot_id"),
+        snapshot_epoch=_coerce_i64_or_unsafe(inp.snapshot.epoch, "epoch"),
+        snapshot_policy_version=_encode_c_str(inp.snapshot.policy_version, "policy_version"),
+        now_unix_seconds=_coerce_i64_or_unsafe(inp.now_unix_seconds, "now_unix_seconds"),
     )
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_verify_presentation(c_ptr, p_ptr, ctypes.byref(c_in), ctypes.byref(out))
@@ -574,11 +666,11 @@ def validate_credential(handle: ClientHandle, inp: CredentialInput) -> Verificat
     """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
     c_ptr = handle._require_ptr()
     lib = handle._lib
-    c_buf = (ctypes.c_uint8 * len(inp.credential_bytes))(*inp.credential_bytes) if inp.credential_bytes else None
+    c_buf, c_len = make_u8_buffer(bytes(inp.credential_bytes))
     c_in = CrCredentialInput(
         struct_size=ctypes.sizeof(CrCredentialInput),
         credential_bytes=c_buf,
-        credential_len=len(inp.credential_bytes),
+        credential_len=c_len,
     )
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_validate_credential(c_ptr, ctypes.byref(c_in), ctypes.byref(out))
@@ -598,10 +690,11 @@ def conformance_run(
     """Execute one noncryptographic conformance fixture through the Rust C ABI."""
     c_ptr = handle._require_ptr()
     lib = handle._lib
-    raw = fixture_json.encode("utf-8") if isinstance(fixture_json, str) else bytes(fixture_json)
-    c_prof = profile.encode("utf-8") if profile else None
+    raw = _encode_utf8_payload(fixture_json, "fixture_json")
+    raw_buf, raw_len = make_u8_buffer(raw)
+    c_prof = _encode_c_str(profile, "profile") if profile else None
     out = CrConformanceResult(struct_size=ctypes.sizeof(CrConformanceResult))
-    rc = lib.cr_conformance_run(c_ptr, c_prof, raw, len(raw), ctypes.byref(out))
+    rc = lib.cr_conformance_run(c_ptr, c_prof, raw_buf, raw_len, ctypes.byref(out))
     try:
         _raise_for_rc(lib, rc)
         fixture_id = consume_utf8_buffer(lib, out.fixture_id) or ""
@@ -615,8 +708,8 @@ def conformance_run(
             final_state=final_state,
         )
     except Exception:
-        lib.cr_free_buffer(out.fixture_id)
-        lib.cr_free_buffer(out.final_state)
+        free_buffer(lib, out.fixture_id)
+        free_buffer(lib, out.final_state)
         raise
 
 

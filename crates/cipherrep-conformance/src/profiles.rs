@@ -96,7 +96,7 @@ pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
     let known = ident_list(local.get("known_critical"), true)?;
     let msg_major = uint(message.get("major"))?;
     let msg_minor = uint(message.get("minor"))?;
-    let critical = ident_list(message.get("critical"), true)?;
+    let critical = ident_list(message.get("critical"), false)?;
     let local = LocalVersion::new(local_major, &known);
     let message = MessageVersion::new(msg_major, msg_minor, &critical);
     Some(check_version_gate(&local, &message))

@@ -75,15 +75,16 @@ def check_negative():
 # Generated at runtime, not committed: tools/validate_docs.py requires every *.json to be UTF-8,
 # so a committed invalid-UTF-8 file would fail the docs check. Bytes are a noncryptographic fixture.
 GENERATED_NEGATIVE = {
-    "invalid-utf8 (generated)": (b'{"fixture_version": "0.1", "a": "\xff"}\n', "invalid UTF-8"),
+    "invalid-utf8": (b'{"fixture_version": "0.1", "a": "\xff"}\n', "invalid UTF-8"),
+    "negative-zero": (b'{"fixture_version": "0.1", "a": -0}\n', "negative zero"),
+    "lone-surrogate": (b'{"fixture_version": "0.1", "a": "\\uD800"}\n', "lone UTF-16 surrogate"),
 }
 
 
 def check_generated_negative():
-    import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         for label, (data, expect) in GENERATED_NEGATIVE.items():
-            path = str(Path(tmp) / "invalid-utf8.json")
+            path = str(Path(tmp) / f"{label}.json")
             Path(path).write_bytes(data)
             for tool in TOOLS:
                 if tool == "node" and NODE is None:
@@ -102,7 +103,7 @@ def check_boundary_accept():
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "boundary-accept.json"
         p.write_text(
-            '{"input": {"a": 9007199254740991, "b": -9007199254740991, "c": 1.5, "d": -0}}\n',
+            '{"input": {"a": 9007199254740991, "b": -9007199254740991, "c": 1.5, "d": 0}}\n',
             encoding="utf-8",
         )
         for tool in TOOLS:
@@ -165,11 +166,115 @@ def check_pipeline_non_overclaim():
                 fail(f"node P10-pipeline non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
 
 
+def check_cross_evaluator_parity_regressions():
+    """Verify Python and Node evaluators agree on AUD-010 edge cases."""
+    import json
+    cases = [
+        (
+            "fresh-exp-eq-iat.json",
+            {
+                "fixture_id": "fresh-exp-eq-iat",
+                "profile": "P02-freshness",
+                "input": {
+                    "now": 1000,
+                    "verifier": {"max_snapshot_age": 100, "seen_challenges": []},
+                    "presentation": {
+                        "issued_at": 1000,
+                        "expires_at": 1000,
+                        "snapshot_time": 1000,
+                        "challenge_id": "c-1",
+                    },
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "lc-initial-state-as-event.json",
+            {
+                "fixture_id": "lc-initial-state-as-event",
+                "profile": "P05-lifecycle",
+                "input": {"machine": "authorization", "events": ["created"]},
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "lc-contrib-initial-state-as-event.json",
+            {
+                "fixture_id": "lc-contrib-initial-state-as-event",
+                "profile": "P05-lifecycle",
+                "input": {"machine": "contribution", "events": ["submitted"]},
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "gate-empty-critical.json",
+            {
+                "fixture_id": "gate-empty-critical",
+                "profile": "P06-version-gate",
+                "input": {
+                    "local": {"major": 1, "known_critical": [""]},
+                    "message": {"major": 1, "minor": 0, "critical": [""]},
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "gate-missing-critical.json",
+            {
+                "fixture_id": "gate-missing-critical",
+                "profile": "P06-version-gate",
+                "input": {
+                    "local": {"major": 1, "known_critical": []},
+                    "message": {"major": 1, "minor": 0},
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "gate-bad-local-major.json",
+            {
+                "fixture_id": "gate-bad-local-major",
+                "profile": "P06-version-gate",
+                "input": {
+                    "local": {"major": "1", "known_critical": []},
+                    "message": {"major": 1, "minor": 0, "critical": []},
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        for fname, doc in cases:
+            (Path(d) / fname).write_text(json.dumps(doc), encoding="utf-8")
+        rp = run("python", ["--list", "--fixtures", d])
+        if rp.returncode != 0 or rp.stderr.count("fixture expects") > 0:
+            fail(f"python parity regression check failed: rc={rp.returncode} out={rp.stdout!r} err={rp.stderr!r}")
+            return
+        if NODE is None:
+            fail("node not found on PATH; cannot run parity regression check")
+            return
+        rn = run("node", ["--list", "--fixtures", d])
+        if rn.returncode != 0:
+            fail(f"node parity regression check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+            return
+        if rp.stdout != rn.stdout:
+            fail(f"python and node parity regression outputs diverged:\npy={rp.stdout!r}\nnd={rn.stdout!r}")
+            return
+        for _, doc in cases:
+            fid = doc["fixture_id"]
+            expected_line = f"{fid}\tINVALID\tINVALID_ENCODING\t-"
+            if expected_line not in rp.stdout.splitlines():
+                fail(f"missing expected parity line {expected_line!r} in {rp.stdout!r}")
+                return
+        print(f"PASS: python and node agree on all {len(cases)} AUD-010 parity regression cases")
+
+
 def main():
     check_negative()
     check_generated_negative()
     check_boundary_accept()
     check_pipeline_non_overclaim()
+    check_cross_evaluator_parity_regressions()
     check_full_run()
     print(f"selftest_evaluators: {len(failures)} failure(s)")
     return 1 if failures else 0

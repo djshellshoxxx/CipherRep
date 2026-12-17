@@ -360,7 +360,7 @@ fn lifecycle_operations_distinguish_double_consume_and_cover_four_machines() {
         Some(SdkErrorCode::DuplicateAuthorization)
     );
 
-    let snap = lifecycle_apply_event(
+    let snap_err = lifecycle_apply_event(
         &handle,
         &LifecycleEventInput {
             machine: LifecycleMachine::Snapshot,
@@ -368,10 +368,11 @@ fn lifecycle_operations_distinguish_double_consume_and_cover_four_machines() {
             event: "committed".to_owned(),
         },
     )
-    .unwrap();
-    assert_eq!(snap.next_state, "committed");
+    .unwrap_err();
+    assert_eq!(snap_err.code(), SdkErrorCode::CapabilityUnavailable);
+    assert_eq!(snap_err.blockers(), &["B15"]);
 
-    let pres = lifecycle_apply_event(
+    let pres_err = lifecycle_apply_event(
         &handle,
         &LifecycleEventInput {
             machine: LifecycleMachine::Presentation,
@@ -379,8 +380,69 @@ fn lifecycle_operations_distinguish_double_consume_and_cover_four_machines() {
             event: "generated".to_owned(),
         },
     )
-    .unwrap();
-    assert_eq!(pres.next_state, "generated");
+    .unwrap_err();
+    assert_eq!(pres_err.code(), SdkErrorCode::CapabilityUnavailable);
+    assert_eq!(pres_err.blockers(), &["B15"]);
+
+    let snap_replay_err =
+        lifecycle_replay(&handle, LifecycleMachine::Snapshot, &["committed"]).unwrap_err();
+    assert_eq!(snap_replay_err.code(), SdkErrorCode::CapabilityUnavailable);
+    assert_eq!(snap_replay_err.blockers(), &["B15"]);
+}
+
+#[test]
+fn debug_formatting_redacts_raw_bytes_on_policy_document_and_presentation_input() {
+    let secret_policy = b"super-secret-policy-payload-999".to_vec();
+    let doc = PolicyDocument {
+        encoding: PolicyEncoding::JsonUtf8,
+        document: secret_policy.clone(),
+    };
+    let doc_dbg = format!("{doc:?}");
+    assert!(doc_dbg.contains("[REDACTED; 31 bytes]"), "{doc_dbg}");
+    assert!(
+        !doc_dbg.contains("super-secret-policy-payload"),
+        "{doc_dbg}"
+    );
+    assert!(!doc_dbg.contains("115, 117, 112"), "{doc_dbg}");
+
+    let secret_challenge = b"secret-challenge-nonce-xyz".to_vec();
+    let p_in = PresentationInput {
+        presentation: OpaqueBytes::from_bytes(b"secret-witness-bytes".to_vec()),
+        challenge: secret_challenge,
+        audience: "verifier-1".to_owned(),
+        snapshot: SnapshotRef {
+            snapshot_id: "snap-1".to_owned(),
+            epoch: 1,
+            policy_version: "v1".to_owned(),
+        },
+        now_unix_seconds: 1_700_000_000,
+    };
+    let p_dbg = format!("{p_in:?}");
+    assert!(p_dbg.contains("[REDACTED; 26 bytes]"), "{p_dbg}");
+    assert!(!p_dbg.contains("secret-challenge-nonce"), "{p_dbg}");
+    assert!(!p_dbg.contains("secret-witness-bytes"), "{p_dbg}");
+    assert!(!p_dbg.contains("115, 101, 99"), "{p_dbg}");
+}
+
+#[test]
+fn check_freshness_enforces_seen_challenges_max_list_length() {
+    let mut cfg = default_config();
+    cfg.limits = ResourceLimits::new(1024 * 1024, 2);
+    let handle = init(cfg).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let pres = FreshnessPresentation {
+        issued_at: 1000,
+        expires_at: 2000,
+        snapshot_time: 1450,
+        challenge_id: "c-new".to_owned(),
+    };
+    let store_over = SliceReplayStore(&["c-1", "c-2", "c-3"]);
+    assert_eq!(
+        check_freshness(&handle, &policy, &pres, 1500, &store_over)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
 }
 
 #[test]
@@ -481,6 +543,52 @@ fn conformance_run_matches_all_144_checked_in_fixtures() {
             .unwrap_err()
             .code(),
         SdkErrorCode::CapabilityUnavailable
+    );
+    // Missing fixture_id rejected
+    assert_eq!(
+        conformance_run(
+            &handle,
+            "R0-arithmetic",
+            r#"{"profile":"R0-arithmetic","input":{"ratings":[90],"threshold":90,"minimum_count":1}}"#,
+        )
+        .unwrap_err()
+        .code(),
+        SdkErrorCode::InvalidInput
+    );
+    // Mismatched kind rejected
+    assert_eq!(
+        conformance_run(
+            &handle,
+            "R0-arithmetic",
+            r#"{"fixture_id":"bad-kind","profile":"R0-arithmetic","kind":"lifecycle-mock","input":{"ratings":[90],"threshold":90,"minimum_count":1}}"#,
+        )
+        .unwrap_err()
+        .code(),
+        SdkErrorCode::InvalidInput
+    );
+    // P06 missing message.critical fails closed as INVALID_ENCODING
+    let p06_no_crit = conformance_run(
+        &handle,
+        "P06-version-gate",
+        r#"{"fixture_id":"p06-no-crit","profile":"P06-version-gate","input":{"local":{"major":1},"message":{"major":1,"minor":0}}}"#,
+    )
+    .unwrap();
+    assert_eq!(p06_no_crit.status, VerifierStatus::Invalid);
+    assert_eq!(p06_no_crit.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    // max_list_length enforced on conformance fixture lists
+    let mut small_cfg = default_config();
+    small_cfg.limits = ResourceLimits::new(1024 * 1024, 2);
+    let small_handle = init(small_cfg).unwrap();
+    assert_eq!(
+        conformance_run(
+            &small_handle,
+            "R0-arithmetic",
+            r#"{"fixture_id":"over-list","profile":"R0-arithmetic","input":{"ratings":[90,90,90],"threshold":90,"minimum_count":1}}"#,
+        )
+        .unwrap_err()
+        .code(),
+        SdkErrorCode::InvalidInput
     );
 }
 

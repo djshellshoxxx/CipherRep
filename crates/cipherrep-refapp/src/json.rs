@@ -4,6 +4,7 @@
 //! outside the I-JSON safe range `[-(2^53 - 1), 2^53 - 1]` so malformed CLI inputs
 //! always fail closed.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use cipherrep_sdk::{MAX_SAFE_INT, is_safe_int};
@@ -143,8 +144,9 @@ impl<'de> Visitor<'de> for StrictVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<StrictJson, A::Error> {
         let mut entries: Vec<(String, StrictJson)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            if entries.iter().any(|(k, _)| *k == key) {
+            if !seen.insert(key.clone()) {
                 return Err(<A::Error as de::Error>::custom("duplicate object key"));
             }
             let val = map.next_value::<StrictJson>()?;

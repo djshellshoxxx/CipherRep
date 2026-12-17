@@ -125,7 +125,14 @@ def _default_lib_name() -> str:
 
 
 def resolve_library_path(library_path: str | Path | None = None) -> Path:
-    """Resolve the path to libcipherrep_ffi from an explicit path, CIPHERREP_FFI_LIB, or workspace target."""
+    """Resolve the path to libcipherrep_ffi.
+
+    Precedence:
+    1. Explicit `library_path` argument passed by caller.
+    2. Opt-in loader override `CIPHERREP_FFI_LIB` (test/installation locator only;
+       never read by core protocol configuration).
+    3. Bundled/workspace build output under `target/{debug,release}/`.
+    """
     if library_path is not None:
         return Path(library_path)
     env_path = os.environ.get("CIPHERREP_FFI_LIB")
@@ -160,7 +167,7 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
 
     lib.cr_policy_load.argtypes = [
         ctypes.c_void_p,
-        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_uint8),
         ctypes.c_size_t,
         ctypes.POINTER(ctypes.c_void_p),
     ]
@@ -240,7 +247,7 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
     lib.cr_conformance_run.argtypes = [
         ctypes.c_void_p,
         ctypes.c_char_p,
-        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_uint8),
         ctypes.c_size_t,
         ctypes.POINTER(CrConformanceResult),
     ]
@@ -261,21 +268,47 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
     return lib
 
 
-def consume_utf8_buffer(lib: ctypes.CDLL, buf: CrBuffer) -> str | None:
-    """Copy a library-allocated CrBuffer into a Python str and immediately free it."""
+def free_buffer(lib: ctypes.CDLL, buf: CrBuffer) -> None:
+    """Release a library-allocated CrBuffer at most once, clearing it in place."""
     if not buf.data:
+        buf.data = None
+        buf.len = 0
+        return
+    owned = CrBuffer(data=buf.data, len=buf.len)
+    buf.data = None
+    buf.len = 0
+    lib.cr_free_buffer(owned)
+
+
+def consume_utf8_buffer(lib: ctypes.CDLL, buf: CrBuffer) -> str | None:
+    """Copy a library-allocated CrBuffer into a Python str and immediately free it once."""
+    if not buf.data:
+        buf.data = None
+        buf.len = 0
         return None
     try:
         raw = ctypes.string_at(buf.data, buf.len)
         return raw.decode("utf-8")
     finally:
-        lib.cr_free_buffer(buf)
+        free_buffer(lib, buf)
 
 
-def make_c_str_array(items: list[str] | tuple[str, ...]) -> tuple[ctypes.Array | None, int, list[bytes]]:
-    """Build a ctypes char* array holding UTF-8 encoded NUL-terminated strings."""
+def make_u8_buffer(raw: bytes) -> tuple[ctypes.Array | None, int]:
+    """Create a ctypes uint8 array view for raw byte payloads (preserving embedded NUL bytes)."""
+    if not raw:
+        return None, 0
+    arr = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+    return arr, len(raw)
+
+
+def make_c_str_array(items: list[bytes] | tuple[bytes, ...]) -> tuple[ctypes.Array | None, int, list[bytes]]:
+    """Build a ctypes char* array holding pre-validated UTF-8 byte strings (no embedded NUL)."""
     if not items:
         return None, 0, []
-    encoded = [s.encode("utf-8") for s in items]
+    encoded: list[bytes] = []
+    for item in items:
+        if b"\x00" in item:
+            raise ValueError("embedded NUL byte is not permitted in C string array")
+        encoded.append(item)
     arr = (ctypes.c_char_p * len(encoded))(*encoded)
     return arr, len(encoded), encoded

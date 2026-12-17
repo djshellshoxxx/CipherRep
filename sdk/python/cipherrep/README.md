@@ -11,7 +11,18 @@ Implements the unblocked noncryptographic operations from
 - Does not reimplement protocol logic or cryptography in Python.
 - `verify_presentation` and `validate_credential` always fail closed with
   `CapabilityUnavailableError` citing open owner decisions `D3` and `D4`.
+- Undecided lifecycle machines (`snapshot`, `presentation`) fail closed with
+  `CapabilityUnavailableError` citing open decision `B15`.
 - Secret zeroization is blocked by `D3`; privacy/freshness/revocation claims are blocked by `D5`.
+
+## Shared Library Locator (`CIPHERREP_FFI_LIB`)
+
+Core protocol configuration (`ClientConfig` and `init()`) reads **zero** environment variables
+or module-level global state. To locate the native `libcipherrep_ffi` shared library,
+`init(config, library_path=...)` accepts an explicit `library_path` argument (recommended) and
+otherwise loads the bundled/workspace build artifact. The `CIPHERREP_FFI_LIB` environment
+variable is strictly an opt-in native shared-library locator override for tests and non-standard
+installations (analogous to `LD_LIBRARY_PATH`), never protocol configuration.
 
 ## Running Tests
 

@@ -2,6 +2,7 @@
  * Panel 1 — Guided Onboarding & Privacy/Threat Transparency
  */
 
+import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
 import { el, clearNode, badge } from "../ui-components.mjs";
 
 const STEPS = [
@@ -69,6 +70,27 @@ const STEPS = [
   },
 ];
 
+const GUIDED_DEMO_STEPS = [
+  {
+    id: "DS-001",
+    label: "1. Threshold Pass (DS-001)",
+    explain: (env) =>
+      `20 synthetic ratings of 90 met threshold 90 (S=1800 >= 1800). The SDK emitted arithmetic_gate="${env.arithmetic_gate}" and status=${String(env.status)} — never bare VALID.`,
+  },
+  {
+    id: "DS-007",
+    label: "2. Stale / Replay Rejection (DS-007)",
+    explain: (env) =>
+      `Presenting an already-seen challenge ("c-old") triggered fail-closed rejection: status="${env.status}", reason="${env.reason}".`,
+  },
+  {
+    id: "DS-023",
+    label: "3. Blocked Crypto Gate (DS-023)",
+    explain: (env) =>
+      `Signature/proof verification stopped fail-closed at ${env.gap} (${env.gate_pending}) with sdk status="${env.sdk_gate_result?.status}" / reason="${env.sdk_gate_result?.reason}" pending ${(env.blockedBy || []).join(" & ")}.`,
+  },
+];
+
 export function initOnboardingPanel(container, announce) {
   let activeIndex = 0;
 
@@ -78,6 +100,60 @@ export function initOnboardingPanel(container, announce) {
     "aria-label": "Onboarding walkthrough steps",
   });
   const stage = el("div", { class: "onboarding-stage" });
+  const guidedOutput = el("div", { class: "guided-run-output" });
+
+  function runGuidedFirstRun() {
+    clearNode(guidedOutput);
+    const items = GUIDED_DEMO_STEPS.map((entry) => {
+      const sc = DEMO_SCENARIOS.find((s) => s.id === entry.id);
+      const env = evaluateScenario(sc);
+      const tone =
+        env.arithmetic_gate === "PASS"
+          ? "success"
+          : env.gap
+            ? "gap"
+            : "danger";
+      const badgeLabel =
+        env.arithmetic_gate === "PASS"
+          ? "arithmetic_gate: PASS"
+          : env.gap
+            ? `${env.gap}: ${env.sdk_gate_result?.reason || env.reason}`
+            : `${env.status}: ${env.reason}`;
+
+      return el("div", { class: "sub-box" }, [
+        el("div", { class: "card-header" }, [
+          el("strong", { text: entry.label }),
+          badge(badgeLabel, tone),
+        ]),
+        el("p", { text: entry.explain(env) }),
+        el("details", { class: "disclosure-box" }, [
+          el("summary", { text: `Inspect ${entry.id} refapp-mock-v0 JSON envelope` }),
+          el("pre", {
+            class: "json-preview",
+            tabindex: "0",
+            text: JSON.stringify(env, null, 2),
+          }),
+        ]),
+      ]);
+    });
+
+    guidedOutput.appendChild(
+      el("div", { class: "card" }, [
+        el("div", { class: "card-header" }, [
+          el("h3", { text: "Guided First Run Summary (Live SDK Outputs)" }),
+          badge("3/3 SDK Gates Executed", "info"),
+        ]),
+        el("p", {
+          class: "muted",
+          text: "Ran DS-001, DS-007, and DS-023 directly through sdk/wasm-ts/src/index.mjs via sdk-bridge.mjs. Press Escape to close any expanded JSON disclosure.",
+        }),
+        ...items,
+      ])
+    );
+    announce(
+      "Guided First Run complete: DS-001 arithmetic_gate PASS, DS-007 rejected REPLAYED_CHALLENGE, DS-023 blocked at GAP-C pending D3 and D4."
+    );
+  }
 
   function render() {
     clearNode(stepNav);
@@ -158,6 +234,29 @@ export function initOnboardingPanel(container, announce) {
       }),
     ])
   );
+
+  container.appendChild(
+    el("div", { class: "card" }, [
+      el("div", { class: "card-header" }, [
+        el("h3", { text: "Quick Start: Guided First Run" }),
+        badge("3-Step Live SDK Demo", "info"),
+      ]),
+      el("p", {
+        class: "muted",
+        text: "Execute a curated 3-step live SDK tour: Threshold Pass (DS-001), Replay Rejection (DS-007), and Blocked Crypto Gate (DS-023).",
+      }),
+      el("div", { class: "button-row" }, [
+        el("button", {
+          id: "onboarding-guided-run-btn",
+          type: "button",
+          class: "btn btn-primary",
+          text: "Guided First Run (Run 3-Step SDK Demo)",
+          onClick: runGuidedFirstRun,
+        }),
+      ]),
+    ])
+  );
+  container.appendChild(guidedOutput);
   container.appendChild(stepNav);
   container.appendChild(stage);
   render();

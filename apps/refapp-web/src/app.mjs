@@ -1,7 +1,8 @@
 /**
  * CipherRep Reference Studio — Main Application Shell
  * Pure UI orchestration: theme management, accessible ARIA tabs/navigation,
- * and panel mounting. Zero protocol logic lives here.
+ * keyboard shortcuts (Alt+1..Alt+6, Escape), and panel mounting.
+ * Zero protocol logic lives here.
  */
 
 import { initOnboardingPanel } from "./panels/onboarding.mjs";
@@ -158,6 +159,33 @@ function bootstrap() {
         announce(`Opened ${tabs[nextIdx].textContent.trim()}`);
       }
     });
+  });
+
+  // Global keyboard shortcuts: Alt+1..Alt+6 jump to panels; Escape closes open disclosures
+  document.addEventListener("keydown", (ev) => {
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-6]$/.test(ev.key)) {
+      const idx = Number(ev.key) - 1;
+      const targetId = PANEL_IDS[idx];
+      if (targetId && tabs[idx]) {
+        ev.preventDefault();
+        activatePanel(targetId, { focusTab: true, updateHash: true });
+        announce(`Shortcut Alt+${ev.key}: Opened ${tabs[idx].textContent.trim()}`);
+      }
+      return;
+    }
+
+    if (ev.key === "Escape") {
+      const openDetails = Array.from(document.querySelectorAll("details[open]"));
+      if (openDetails.length > 0) {
+        const last = openDetails[openDetails.length - 1];
+        for (const d of openDetails) {
+          d.open = false;
+        }
+        const summary = last.querySelector("summary");
+        if (summary) summary.focus();
+        announce("Closed open disclosure details");
+      }
+    }
   });
 
   window.addEventListener("hashchange", () => {

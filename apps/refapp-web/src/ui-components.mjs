@@ -75,9 +75,9 @@ export function renderEnvelopeResult(container, envelope, { heading = "Evaluatio
   }
   if (envelope.status) {
     const tone =
-      envelope.status === "STALE"
-        ? "warning"
-        : envelope.status === "UNSUPPORTED" || envelope.status === "INDETERMINATE"
+      envelope.status === "CONTINUE"
+        ? "info"
+        : envelope.status === "STALE" || envelope.status === "UNSUPPORTED" || envelope.status === "INDETERMINATE"
           ? "warning"
           : "danger";
     badges.push(badge(`status: ${envelope.status}`, tone));
@@ -89,7 +89,10 @@ export function renderEnvelopeResult(container, envelope, { heading = "Evaluatio
     badges.push(badge(`${envelope.gap}`, "gap"));
   }
   if (envelope.gate_pending) {
-    badges.push(badge(`gate_pending: ${envelope.gate_pending}`, "gap"));
+    const pendingLabel = Array.isArray(envelope.gate_pending)
+      ? envelope.gate_pending.join(", ")
+      : envelope.gate_pending;
+    badges.push(badge(`gate_pending: ${pendingLabel}`, "gap"));
   }
 
   const headerRow = el("div", { class: "result-header" }, [

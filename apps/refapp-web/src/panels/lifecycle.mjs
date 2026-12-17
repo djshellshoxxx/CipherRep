@@ -1,17 +1,25 @@
 /**
  * Panel 3 — Pseudonymous Identity & Lifecycle Workbench
+ * Queries all transition rules dynamically from sdk/wasm-ts via sdk-bridge.mjs.
  */
 
 import {
   init,
   lifecycle_apply_event,
+  getAllowedLifecycleEvents,
   handle_release,
-  getLifecycleSpec,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
 import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
 
 const LC_PRESETS = ["DS-015", "DS-016", "DS-017", "DS-018", "DS-019"];
+
+const LIFECYCLE_UI_CATALOG = Object.freeze({
+  authorization: { start: "created", events: ["issued", "consumed", "expired", "revoked"] },
+  contribution: { start: "submitted", events: ["validated", "included", "rejected", "superseded", "revoked"] },
+  snapshot: { start: "collecting", events: ["committed", "active", "superseded", "expired"] },
+  presentation: { start: "requested", events: ["generated", "verified", "rejected", "expired"] },
+});
 
 function deterministicMockLabel(seed) {
   // Non-cryptographic visual label (FNV-1a 32-bit hex) strictly for synthetic domain-separation preview.
@@ -24,16 +32,15 @@ function deterministicMockLabel(seed) {
 }
 
 export function initLifecyclePanel(container, announce) {
-  const spec = getLifecycleSpec();
   let selectedMachine = "authorization";
-  let currentState = spec[selectedMachine].start;
+  let currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
   let history = [currentState];
   let activeFixtureId = null;
 
   const machineSelect = el(
     "select",
     { id: "lc-machine-select", class: "field-input" },
-    Object.keys(spec).map((m) => el("option", { value: m, text: m }))
+    Object.keys(LIFECYCLE_UI_CATALOG).map((m) => el("option", { value: m, text: m }))
   );
 
   const stateDisplay = el("div", { class: "card" });
@@ -60,17 +67,21 @@ export function initLifecyclePanel(container, announce) {
   });
   const domainPreviewBox = el("div", { class: "card" });
 
-  function runSdkLifecycle(inputPayload, fixtureId = null) {
+  function withClient(fn) {
     const handle = init({
       supportedMajor: 1,
       capabilities: ["mock-lifecycle"],
       limits: { maxInputBytes: 65536, maxListLength: 256 },
     });
     try {
-      return lifecycle_apply_event(handle, inputPayload, { fixture_id: fixtureId });
+      return fn(handle);
     } finally {
       handle_release(handle);
     }
+  }
+
+  function runSdkLifecycle(inputPayload, fixtureId = null) {
+    return withClient((handle) => lifecycle_apply_event(handle, inputPayload, { fixture_id: fixtureId }));
   }
 
   function applySingleEvent(ev) {
@@ -97,7 +108,7 @@ export function initLifecyclePanel(container, announce) {
     selectedMachine = sc.input.machine;
     machineSelect.value = selectedMachine;
     activeFixtureId = sc.fixture_id;
-    currentState = spec[selectedMachine].start;
+    currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
     history = [currentState];
 
     const envelope = runSdkLifecycle(sc.input, sc.fixture_id);
@@ -125,16 +136,10 @@ export function initLifecyclePanel(container, announce) {
 
   function renderStateControls() {
     clearNode(stateDisplay);
-    const machineDef = spec[selectedMachine];
-    const allStates = Array.from(
-      new Set([
-        machineDef.start,
-        ...Object.keys(machineDef.edges),
-        ...Object.values(machineDef.edges).flat(),
-      ])
+    const machineMeta = LIFECYCLE_UI_CATALOG[selectedMachine];
+    const allowedFromHere = withClient((handle) =>
+      getAllowedLifecycleEvents(handle, selectedMachine, currentState, machineMeta.events)
     );
-    const possibleEvents = allStates.filter((s) => s !== machineDef.start);
-    const allowedFromHere = machineDef.edges[currentState] ?? [];
 
     stateDisplay.appendChild(
       el("div", { class: "card-header" }, [
@@ -156,7 +161,7 @@ export function initLifecyclePanel(container, announce) {
       "div",
       { class: "button-row", role: "group", "aria-label": "Apply lifecycle event" },
       [
-        ...possibleEvents.map((ev) =>
+        ...machineMeta.events.map((ev) =>
           el("button", {
             type: "button",
             class: allowedFromHere.includes(ev) ? "btn btn-primary" : "btn btn-secondary",
@@ -169,12 +174,12 @@ export function initLifecyclePanel(container, announce) {
           class: "btn btn-secondary",
           text: "Reset Machine",
           onClick: () => {
-            currentState = spec[selectedMachine].start;
+            currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
             history = [currentState];
             activeFixtureId = null;
             renderStateControls();
             const env = runSdkLifecycle(
-              { machine: selectedMachine, events: [] },
+              { machine: selectedMachine, currentState, events: [] },
               null
             );
             renderEnvelopeResult(outputBox, env, { heading: "Lifecycle Initial State" });
@@ -223,11 +228,11 @@ export function initLifecyclePanel(container, announce) {
 
   machineSelect.addEventListener("change", () => {
     selectedMachine = machineSelect.value;
-    currentState = spec[selectedMachine].start;
+    currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
     history = [currentState];
     activeFixtureId = null;
     renderStateControls();
-    const env = runSdkLifecycle({ machine: selectedMachine, events: [] }, null);
+    const env = runSdkLifecycle({ machine: selectedMachine, currentState, events: [] }, null);
     renderEnvelopeResult(outputBox, env, { heading: "Lifecycle Initial State" });
   });
 
@@ -297,6 +302,6 @@ export function initLifecyclePanel(container, announce) {
 
   renderStateControls();
   renderDomainPreview();
-  const initialEnv = runSdkLifecycle({ machine: selectedMachine, events: [] }, activeFixtureId);
+  const initialEnv = runSdkLifecycle({ machine: selectedMachine, currentState, events: [] }, activeFixtureId);
   renderEnvelopeResult(outputBox, initialEnv, { heading: "Lifecycle Gate Output" });
 }

@@ -1,5 +1,5 @@
 /**
- * Panel 4 — Verifier Policy, Freshness & Replay Inspector
+ * Panel 4 — Verifier Policy, Freshness, Replay & Full P10 Pipeline Inspector
  */
 
 import {
@@ -8,6 +8,9 @@ import {
   load_policy,
   check_policy_binding,
   check_freshness,
+  lifecycle_apply_event,
+  evaluate_policy,
+  evaluatePipeline,
   verify_presentation,
   validate_credential,
   createChallengeStore,
@@ -59,8 +62,37 @@ export function initVerifierPanel(container, announce) {
   const maxAgeInp = el("input", { id: "vf-maxage", type: "number", class: "field-input", value: "100" });
   const cidInp = el("input", { id: "vf-cid", type: "text", class: "field-input", value: "c-fresh-1" });
 
+  // P10 Pipeline fields (Lifecycle + R0 Arithmetic)
+  const p10MachineSel = el(
+    "select",
+    { id: "vf-p10-machine", class: "field-input" },
+    ["authorization", "contribution", "snapshot", "presentation", "none"].map((m) =>
+      el("option", { value: m, text: m === "none" ? "none (skip optional lifecycle)" : m })
+    )
+  );
+  const p10EventsInp = el("input", { id: "vf-p10-events", type: "text", class: "field-input", value: "issued" });
+  const p10RatingsInp = el("input", {
+    id: "vf-p10-ratings",
+    type: "text",
+    class: "field-input",
+    value: Array(20).fill(90).join(", "),
+  });
+  const p10ThresholdInp = el("input", { id: "vf-p10-threshold", type: "number", class: "field-input", value: "90", min: "0", max: "100" });
+  const p10MinCountInp = el("input", { id: "vf-p10-mincount", type: "number", class: "field-input", value: "20", min: "1" });
+
   const storeView = el("div", { class: "store-view" });
+  const pipelineStageView = el("div", { class: "sub-box" });
   const outputBox = el("div", { class: "result-panel" });
+
+  function parseCsvList(text) {
+    return text.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  function parseIntList(text) {
+    const t = text.trim();
+    if (!t) return [];
+    return t.split(",").map((s) => (/^-?\d+$/.test(s.trim()) ? Number(s.trim()) : Number.NaN));
+  }
 
   function renderStoreView() {
     clearNode(storeView);
@@ -83,25 +115,163 @@ export function initVerifierPanel(container, announce) {
     );
   }
 
-  function runFullInspection({ recordChallenge = false } = {}) {
+  function renderPipelineStages(stages) {
+    clearNode(pipelineStageView);
+    pipelineStageView.appendChild(el("h4", { text: "P10 Stage-by-Stage Precedence" }));
+    const list = el(
+      "ol",
+      { class: "pipeline-stages" },
+      stages.map((st) =>
+        el("li", { class: "pipeline-stage-item" }, [
+          el("span", { text: st.label }),
+          badge(st.badgeText, st.tone),
+        ])
+      )
+    );
+    pipelineStageView.appendChild(list);
+  }
+
+  function runP10Pipeline() {
     const localMajor = Number(localMajorInp.value);
     const msgMajor = Number(msgMajorInp.value);
     const msgMinor = Number(msgMinorInp.value);
-    const critical = msgCriticalInp.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const allowedSuites = verSuitesInp.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const critical = parseCsvList(msgCriticalInp.value);
+    const allowedSuites = parseCsvList(verSuitesInp.value);
+    const ratings = parseIntList(p10RatingsInp.value);
+    const threshold = Number(p10ThresholdInp.value);
+    const minimum_count = Number(p10MinCountInp.value);
+    const machine = p10MachineSel.value;
+    const events = parseCsvList(p10EventsInp.value);
+    const lifecycleTraces = machine === "none" ? [] : [{ machine, events }];
 
     const handle = init({
       supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
       capabilities: ["mock-verifier"],
       limits: { maxInputBytes: 65536, maxListLength: 256 },
-      knownCritical: ["policy-id", "audience"],
+      knownCriticalFields: ["policy-id", "audience"],
+    });
+
+    let envelope;
+    const stages = [
+      { label: "1. Version Gate (P06)", badgeText: "PENDING", tone: "neutral" },
+      { label: "2. Policy Binding (P02)", badgeText: "PENDING", tone: "neutral" },
+      { label: "3. Freshness & Replay (P02)", badgeText: "PENDING", tone: "neutral" },
+      { label: "4. Lifecycle Preconditions (P05)", badgeText: machine === "none" ? "SKIPPED" : "PENDING", tone: "neutral" },
+      { label: "5. R0 Threshold Arithmetic", badgeText: "PENDING", tone: "neutral" },
+      { label: "6. Crypto Proof & Encoding (D3/D4)", badgeText: "PENDING", tone: "neutral" },
+    ];
+
+    try {
+      const { policyHandle } = load_policy(handle, {
+        encoding: "json-utf8",
+        document: JSON.stringify({
+          policy_id: verPolicyInp.value.trim(),
+          domain_id: verDomainInp.value.trim(),
+          audience_id: verAudienceInp.value.trim(),
+          allowed_suites: allowedSuites,
+          threshold: Number.isInteger(threshold) ? threshold : 90,
+          minimum_count: Number.isInteger(minimum_count) && minimum_count >= 1 ? minimum_count : 1,
+          max_snapshot_age: Number(maxAgeInp.value),
+        }),
+      });
+      try {
+        const seen = challengeStore.list();
+        envelope = evaluatePipeline(
+          handle,
+          policyHandle,
+          {
+            version: { major: msgMajor, minor: msgMinor, criticalFields: critical },
+            presentedBinding: {
+              policyId: presPolicyInp.value.trim(),
+              domainId: presDomainInp.value.trim(),
+              suiteId: presSuiteInp.value.trim(),
+              audienceId: presAudienceInp.value.trim(),
+            },
+            presentation: {
+              issuedAt: Number(iatInp.value),
+              expiresAt: Number(expInp.value),
+              snapshotTime: Number(snapInp.value),
+              challengeId: cidInp.value.trim(),
+            },
+            now: Number(nowInp.value),
+            lifecycleTraces,
+            ratings,
+          },
+          seen
+        );
+
+        // Reflect exact SDK precedence outcome across stages using SDK stage ops
+        if (envelope.status === "CONTINUE") {
+          stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
+          stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
+          stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
+          stages[3] = { ...stages[3], badgeText: machine === "none" ? "SKIPPED" : "CONTINUE", tone: machine === "none" ? "neutral" : "success" };
+          stages[4] = { ...stages[4], badgeText: "PASS -> CONTINUE", tone: "success" };
+          stages[5] = { ...stages[5], badgeText: "gate_pending: D3, D4", tone: "gap" };
+        } else {
+          const vRes = negotiate_version(handle, { major: msgMajor, minor: msgMinor, criticalFields: critical });
+          const pRes = check_policy_binding(policyHandle, {
+            policy_id: presPolicyInp.value.trim(),
+            domain_id: presDomainInp.value.trim(),
+            audience_id: presAudienceInp.value.trim(),
+            suite_id: presSuiteInp.value.trim(),
+          });
+          const fRes = check_freshness(handle, {
+            now: Number(nowInp.value),
+            verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: seen },
+            presentation: {
+              issued_at: Number(iatInp.value),
+              expires_at: Number(expInp.value),
+              snapshot_time: Number(snapInp.value),
+              challenge_id: cidInp.value.trim(),
+            },
+          });
+          const lRes = machine === "none" ? { lifecycle_gate: "CONTINUE" } : lifecycle_apply_event(handle, { machine, events });
+          const rRes = evaluate_policy(policyHandle, { ratings, threshold, minimum_count });
+          const checks = [vRes.accepted, pRes.status === null, fRes.status === null, lRes.lifecycle_gate === "CONTINUE", rRes.arithmetic_gate === "PASS"];
+          let failed = false;
+          for (let idx = 0; idx < 5; idx++) {
+            if (failed) {
+              stages[idx] = { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
+            } else if (!checks[idx]) {
+              stages[idx] = { ...stages[idx], badgeText: `${envelope.status}: ${envelope.reason}`, tone: "danger" };
+              failed = true;
+            } else {
+              stages[idx] = { ...stages[idx], badgeText: idx === 4 ? "PASS" : "CONTINUE", tone: "success" };
+            }
+          }
+          stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
+        }
+      } finally {
+        handle_release(policyHandle);
+      }
+    } finally {
+      handle_release(handle);
+    }
+
+    renderPipelineStages(stages);
+    renderEnvelopeResult(outputBox, envelope, {
+      heading: "P10 End-to-End Noncryptographic Pipeline Output",
+    });
+    announce(
+      envelope.status === "CONTINUE"
+        ? "P10 pipeline returned CONTINUE; cryptographic verification pending D3 and D4"
+        : `P10 pipeline halted: ${envelope.status} ${envelope.reason}`
+    );
+  }
+
+  function runFullInspection({ recordChallenge = false } = {}) {
+    const localMajor = Number(localMajorInp.value);
+    const msgMajor = Number(msgMajorInp.value);
+    const msgMinor = Number(msgMinorInp.value);
+    const critical = parseCsvList(msgCriticalInp.value);
+    const allowedSuites = parseCsvList(verSuitesInp.value);
+
+    const handle = init({
+      supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+      capabilities: ["mock-verifier"],
+      limits: { maxInputBytes: 65536, maxListLength: 256 },
+      knownCriticalFields: ["policy-id", "audience"],
     });
 
     let envelope;
@@ -117,7 +287,6 @@ export function initVerifierPanel(container, announce) {
         }),
       });
       try {
-        // Run noncryptographic gates explicitly in spec precedence order, then D3/D4 fail-closed gate.
         const versionEnv = negotiate_version(handle, {
           major: msgMajor,
           minor: msgMinor,
@@ -137,10 +306,7 @@ export function initVerifierPanel(container, announce) {
           } else {
             const freshEnv = check_freshness(handle, {
               now: Number(nowInp.value),
-              verifier: {
-                max_snapshot_age: Number(maxAgeInp.value),
-                seen_challenges: [],
-              },
+              verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: [] },
               presentation: {
                 issued_at: Number(iatInp.value),
                 expires_at: Number(expInp.value),
@@ -163,10 +329,7 @@ export function initVerifierPanel(container, announce) {
                 },
                 freshness: {
                   now: Number(nowInp.value),
-                  verifier: {
-                    max_snapshot_age: Number(maxAgeInp.value),
-                    seen_challenges: challengeStore.list(),
-                  },
+                  verifier: { max_snapshot_age: Number(maxAgeInp.value), seen_challenges: challengeStore.list() },
                   presentation: {
                     issued_at: Number(iatInp.value),
                     expires_at: Number(expInp.value),
@@ -192,8 +355,7 @@ export function initVerifierPanel(container, announce) {
     announce(`Verifier result: ${envelope.status || "CONTINUE"} ${envelope.reason || ""}`);
   }
 
-  function loadGatePreset(sc) {
-    // Reset defaults first
+  function resetP10Defaults() {
     localMajorInp.value = "1";
     msgMajorInp.value = "1";
     msgMinorInp.value = "0";
@@ -211,6 +373,16 @@ export function initVerifierPanel(container, announce) {
     expInp.value = "2000";
     snapInp.value = "1450";
     maxAgeInp.value = "100";
+    cidInp.value = "c-fresh-1";
+    p10MachineSel.value = "authorization";
+    p10EventsInp.value = "issued";
+    p10RatingsInp.value = Array(20).fill(90).join(", ");
+    p10ThresholdInp.value = "90";
+    p10MinCountInp.value = "20";
+  }
+
+  function loadGatePreset(sc) {
+    resetP10Defaults();
     cidInp.value = "c-new";
 
     if (sc.category === "P06-version-gate") {
@@ -266,7 +438,7 @@ export function initVerifierPanel(container, announce) {
     el("div", { class: "panel-intro" }, [
       el("h2", { text: "4. Verifier Policy, Freshness & Replay Inspector" }),
       el("p", {
-        text: "Inspect version negotiation (P06), policy & audience binding (P02), freshness bounds [issued_at, expires_at), live ChallengeStore replay protection, and fail-closed D3/D4 cryptographic gates.",
+        text: "Inspect version negotiation (P06), policy & audience binding (P02), freshness bounds [issued_at, expires_at), ChallengeStore replay protection, full P10 pipeline precedence, and fail-closed D3/D4 gates.",
       }),
     ])
   );
@@ -323,7 +495,6 @@ export function initVerifierPanel(container, announce) {
         el("div", { class: "field-group" }, [el("label", { for: "vf-msg-major", text: "Message Major Version" }), msgMajorInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-msg-minor", text: "Message Minor Version" }), msgMinorInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-msg-critical", text: "Message Critical Fields" }), msgCriticalInp]),
-
         el("div", { class: "field-group" }, [el("label", { for: "vf-ver-policy", text: "Verifier Policy ID" }), verPolicyInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-pres-policy", text: "Presentation Policy ID" }), presPolicyInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-ver-domain", text: "Verifier Domain ID" }), verDomainInp]),
@@ -332,7 +503,6 @@ export function initVerifierPanel(container, announce) {
         el("div", { class: "field-group" }, [el("label", { for: "vf-pres-audience", text: "Presentation Audience ID" }), presAudienceInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-ver-suites", text: "Allowed Suites (CSV)" }), verSuitesInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-pres-suite", text: "Presentation Suite ID" }), presSuiteInp]),
-
         el("div", { class: "field-group" }, [el("label", { for: "vf-now", text: "Verifier Clock now (s)" }), nowInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-iat", text: "issued_at (s)" }), iatInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-exp", text: "expires_at (s)" }), expInp]),
@@ -355,16 +525,71 @@ export function initVerifierPanel(container, announce) {
           onClick: () => runFullInspection({ recordChallenge: true }),
         }),
       ]),
-      el("div", { class: "callout callout-info", role: "note" }, [
-        badge("Fail-Closed", "warning"),
-        el("span", {
-          text: " Even when all noncryptographic pre-gates pass, verify_presentation stops at gate_pending (D3/D4) and never returns VALID.",
+    ])
+  );
+
+  // Full P10 Noncryptographic Pipeline Section
+  container.appendChild(
+    el("div", { class: "card", id: "p10-pipeline-section" }, [
+      el("div", { class: "card-header" }, [
+        el("h3", { text: "Full P10 Noncryptographic Pipeline (evaluatePipeline)" }),
+        badge("Precedence: Version -> Policy -> Freshness -> Lifecycle -> R0 -> D3/D4", "info"),
+      ]),
+      el("p", {
+        class: "muted",
+        text: "Runs sdk/wasm-ts evaluatePipeline() across all 5 noncryptographic stages using the configuration above plus lifecycle and R0 inputs below. Emits CONTINUE + gate_pending: [D3, D4], never VALID.",
+      }),
+      el("div", { class: "form-grid" }, [
+        el("div", { class: "field-group" }, [el("label", { for: "vf-p10-machine", text: "Lifecycle Trace Machine (P05)" }), p10MachineSel]),
+        el("div", { class: "field-group" }, [el("label", { for: "vf-p10-events", text: "Lifecycle Events (CSV)" }), p10EventsInp]),
+        el("div", { class: "field-group" }, [el("label", { for: "vf-p10-threshold", text: "R0 Threshold T [0..100]" }), p10ThresholdInp]),
+        el("div", { class: "field-group" }, [el("label", { for: "vf-p10-mincount", text: "R0 Minimum Count M (>= 1)" }), p10MinCountInp]),
+        el("div", { class: "field-group field-span" }, [el("label", { for: "vf-p10-ratings", text: "R0 Synthetic Ratings (CSV in [0, 100])" }), p10RatingsInp]),
+      ]),
+      el("div", { class: "button-row" }, [
+        el("button", {
+          id: "vf-p10-run-btn",
+          type: "button",
+          class: "btn btn-primary",
+          text: "Run Full P10 Pipeline",
+          onClick: runP10Pipeline,
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: "Preset: P10 Full Pass -> CONTINUE",
+          onClick: () => {
+            resetP10Defaults();
+            runP10Pipeline();
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: "Preset: P10 Lifecycle Conflict",
+          onClick: () => {
+            resetP10Defaults();
+            p10MachineSel.value = "authorization";
+            p10EventsInp.value = "issued, consumed, consumed";
+            runP10Pipeline();
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: "Preset: P10 R0 Threshold Fail",
+          onClick: () => {
+            resetP10Defaults();
+            p10RatingsInp.value = [...Array(19).fill(90), 89].join(", ");
+            runP10Pipeline();
+          },
         }),
       ]),
+      pipelineStageView,
     ])
   );
 
   container.appendChild(outputBox);
   renderStoreView();
-  runFullInspection({ recordChallenge: false });
+  runP10Pipeline();
 }

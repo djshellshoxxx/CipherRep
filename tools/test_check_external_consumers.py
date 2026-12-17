@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Unit and planted-failure mutation tests for tools/check_external_consumers.py.
+
+Run: python3 -I tools/test_check_external_consumers.py
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+
+import check_external_consumers as cec  # noqa: E402
+
+
+class CheckExternalConsumersTests(unittest.TestCase):
+    ffi_lib: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ffi_lib = cec.resolve_ffi_lib(ROOT, None, skip_build=False)
+
+    def _make_temp_repo(self, *, with_crates: bool = False) -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix="tcec-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo = tmp / "repo"
+        repo.mkdir()
+        shutil.copytree(
+            ROOT / "examples",
+            repo / "examples",
+            ignore=shutil.ignore_patterns("target", "Cargo.lock", "__pycache__", "node_modules"),
+        )
+        shutil.copytree(
+            ROOT / "sdk",
+            repo / "sdk",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        if with_crates:
+            (repo / "crates").symlink_to(ROOT / "crates", target_is_directory=True)
+            (repo / "Cargo.toml").symlink_to(ROOT / "Cargo.toml")
+            (repo / "Cargo.lock").symlink_to(ROOT / "Cargo.lock")
+        return repo
+
+    def _mutate(self, repo: Path, rel: str, old: str, new: str) -> None:
+        p = repo / rel
+        text = p.read_text(encoding="utf-8")
+        self.assertIn(old, text, f"mutation anchor {old!r} not found in {rel}")
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(TOOLS / "check_external_consumers.py"), *args],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_baseline_all_four_consumers_pass_in_clean_temp_dirs(self) -> None:
+        proc = self._run_cli("--skip-build", "--ffi-lib", str(self.ffi_lib))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for name in ("rust", "python", "go", "js"):
+            self.assertIn(f"PASS [{name}]", proc.stdout)
+        self.assertIn("4/4 external consumer(s)", proc.stdout)
+
+    def test_planted_missing_mock_mode_fails_cli(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            'mode: "MOCK",',
+            'mode: "LIVE",',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("mode", proc.stderr)
+
+    def test_planted_valid_overclaim_fails_cli(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            "pipeline_status: pipeRes.status,",
+            'pipeline_status: "VALID",',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("overclaim", proc.stderr)
+
+    def test_planted_authorizes_claim_true_overclaim_fails_cli(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/python-consumer/consumer.py",
+            '"authorizes_claim": False,',
+            '"authorizes_claim": True,',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "python",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("overclaim", proc.stderr)
+
+    def test_planted_d3_d4_unblocked_fails(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/python-consumer/consumer.py",
+            '"d3_d4_blocked": True,',
+            '"d3_d4_blocked": False,',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "python",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("d3_d4_blocked", proc.stderr)
+
+    def test_planted_evidence_not_preserved_fails(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/go-consumer/main.go",
+            "EvidencePreserved:             evidencePreserved,",
+            "EvidencePreserved:             false,",
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "go",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("evidence_preserved", proc.stderr)
+
+    def test_planted_rust_deep_import_fails_static_guard(self) -> None:
+        repo = self._make_temp_repo(with_crates=True)
+        self._mutate(
+            repo,
+            "examples/rust-consumer/Cargo.toml",
+            'cipherrep-sdk = { path = "../../crates/cipherrep-sdk" }',
+            'cipherrep-sdk = { path = "../../crates/cipherrep-sdk" }\ncipherrep-verifier = { path = "../../crates/cipherrep-verifier" }',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--consumers",
+            "rust",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("cipherrep-sdk", proc.stderr)
+
+    def test_rust_missing_workspace_section_rejected(self) -> None:
+        repo = self._make_temp_repo(with_crates=True)
+        self._mutate(repo, "examples/rust-consumer/Cargo.toml", "[workspace]\n", "")
+        with self.assertRaises(cec.ConsumerFailure) as ctx:
+            cec.check_rust_static(repo / "examples" / "rust-consumer")
+        self.assertIn("[workspace]", str(ctx.exception))
+
+    def test_planted_python_deep_import_fails_static_guard(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/python-consumer/consumer.py",
+            "import cipherrep as cr",
+            "import cipherrep as cr\nimport cipherrep._ffi",
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "python",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("deep import", proc.stderr)
+
+    def test_planted_js_deep_import_fails_static_guard(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            'from "../../sdk/wasm-ts/src/index.mjs";',
+            'from "../../crates/cipherrep-verifier/src/lib.rs";',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("forbidden", proc.stderr)
+
+    def test_planted_runtime_crash_and_invalid_json_fail_closed(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            "console.log(JSON.stringify(summary));",
+            'console.log("not-json");',
+        )
+        bad_json = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(bad_json.returncode, 1)
+        self.assertIn("valid JSON", bad_json.stderr)
+
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            'console.log("not-json");',
+            'throw new Error("planted crash");',
+        )
+        crash = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(crash.returncode, 1)
+
+    def test_invalid_cli_args_and_missing_ffi_lib_return_setup_error(self) -> None:
+        bad_consumer = self._run_cli("--consumers", "ruby")
+        self.assertEqual(bad_consumer.returncode, 2)
+
+        missing_lib = self._run_cli(
+            "--skip-build",
+            "--ffi-lib",
+            "/nonexistent/libcipherrep_ffi.so",
+            "--consumers",
+            "python",
+        )
+        self.assertEqual(missing_lib.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

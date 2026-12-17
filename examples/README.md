@@ -1,3 +1,71 @@
-# Reference examples (planned)
+# CipherRep External Consumers (NONCRYPTOGRAPHIC / MOCK / PROVISIONAL)
 
-A simulated marketplace will demonstrate eligibility, authenticated encrypted ratings, aggregate snapshot construction, threshold proof and independent verifier. Examples must clearly distinguish mock proofs from real cryptographic verification.
+Standalone external consumer examples exercising only the public CipherRep SDK
+interfaces across all four runnable v0 targets, plus the CR-ENG-002 MOD-05
+clean-temp-directory verification harness.
+
+## Scope & Caveats
+
+- **Status:** `PROVISIONAL` / `NONCRYPTOGRAPHIC` / `MOCK` only.
+- **License:** `UNLICENSED` (`publish = false`; owner has not selected a license).
+- **No positive authorization:** All verifier gate checks emit `CONTINUE` (never
+  `VALID`), and `evaluate_policy` runs noncryptographic MOCK R0 arithmetic
+  with `mock: true` and `authorizes_claim: false`.
+- **Fail-closed cryptographic boundary:** `verify_presentation` /
+  `VerifyPresentation` / `verifyPresentation` and `validate_credential` /
+  `ValidateCredential` / `validateCredential` always fail closed with
+  `CAPABILITY_UNAVAILABLE` citing open owner decisions `D3` and `D4`.
+- **Zero deep imports:** Consumers depend strictly on public SDK entrypoints
+  (`cipherrep-sdk`, `cipherrep`, `github.com/djshellshoxxx/CipherRep/sdk/go/cipherrep`,
+  and `@cipherrep/sdk-v0` ES module), never internal workspace crates or private
+  FFI submodules.
+
+## External Consumers
+
+| Target | Entrypoint | Public SDK Consumed | Operations Exercised |
+| :--- | :--- | :--- | :--- |
+| Rust | [`rust-consumer/src/main.rs`](rust-consumer/src/main.rs) ([`Cargo.toml`](rust-consumer/Cargo.toml)) | `cipherrep-sdk` (`crates/cipherrep-sdk`) | `init`, `negotiate_version`, `load_policy`, `evaluate_policy`, `check_policy_binding`, `check_freshness` + replay, `lifecycle_apply_event`, `evaluate_pipeline`, `evaluate_retention`, D3/D4 fail-closed checks |
+| Python | [`python-consumer/consumer.py`](python-consumer/consumer.py) | `cipherrep` (`sdk/python`) via `libcipherrep_ffi` | `init`, `negotiate_version`, `load_policy`, `evaluate_policy`, `check_policy_binding`, `check_freshness` + replay, `lifecycle_apply_event`, `conformance_run` (`P10-pipeline`, `CR-COM-retention`), D3/D4 fail-closed checks |
+| Go | [`go-consumer/main.go`](go-consumer/main.go) ([`go.mod`](go-consumer/go.mod)) | `sdk/go/cipherrep` via `cgo` + `libcipherrep_ffi` | `Init`, `NegotiateVersion`, `LoadPolicy`, `EvaluatePolicy`, `CheckPolicyBinding`, `CheckFreshness` + replay, `LifecycleApplyEvent`, `ConformanceRun` (`P10-pipeline`, `CR-COM-retention`), D3/D4 fail-closed checks |
+| JS / ESM | [`js-consumer/consumer.mjs`](js-consumer/consumer.mjs) | `sdk/wasm-ts/src/index.mjs` (zero-dep ESM) | `init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness` + replay, `lifecycleApplyEvent`, `evaluatePipeline`, `evaluateRetention`, D3/D4 fail-closed checks |
+
+## Running the MOD-05 Verification Harness
+
+The primary verification command copies each consumer into a fresh temporary
+directory outside the repository with only declared SDK dependencies/artifacts,
+builds and runs it, and checks JSON output invariants (`mode == "MOCK"`,
+`authorizes_claim == false`, `pipeline_status == "CONTINUE"`,
+`d3_d4_blocked == true`, `evidence_preserved == true`):
+
+```bash
+python3 -I tools/check_external_consumers.py
+python3 -I tools/test_check_external_consumers.py
+```
+
+## Running Individual Consumers In-Tree
+
+Build the portable C ABI shared library first for Python and Go:
+
+```bash
+cargo build -p cipherrep-ffi --locked
+```
+
+Then run any individual consumer from the repository root:
+
+```bash
+# Rust (standalone [workspace] project)
+cargo run --manifest-path examples/rust-consumer/Cargo.toml --offline
+
+# Python (stdlib-only wrapper over libcipherrep_ffi)
+PYTHONPATH=sdk/python CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" \
+  python3 examples/python-consumer/consumer.py
+
+# Go (cgo wrapper over libcipherrep_ffi)
+(cd examples/go-consumer && \
+  CGO_ENABLED=1 \
+  CGO_LDFLAGS="-L../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../target/debug" \
+  go run .)
+
+# JS (zero-dependency ES module)
+node examples/js-consumer/consumer.mjs
+```

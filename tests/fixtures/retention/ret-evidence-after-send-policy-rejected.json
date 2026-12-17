@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "ret-evidence-after-send-policy-rejected",
+  "profile": "CR-COM-retention",
+  "kind": "retention-mock",
+  "input": {
+    "record_class": "reputation_evidence",
+    "policy": {
+      "mode": "after_send",
+      "ttl": 60
+    },
+    "sent_at": 1000,
+    "read_at": null,
+    "now": 2000,
+    "requested_action": "evaluate"
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:23",
+  "notes": "CR-COM-001 evidence separation: attaching an after_send expiry policy to reputation_evidence is rejected with POLICY_MISMATCH. PROVISIONAL CR-COM-001 retention contract; noncryptographic local state mock; CONTINUE is not a verifier outcome."
+}

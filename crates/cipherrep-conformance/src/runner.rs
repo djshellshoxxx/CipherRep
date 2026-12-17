@@ -25,6 +25,10 @@ pub const P02_POLICY_PROFILE: &str = "P02-policy-binding";
 pub const P02_FRESHNESS_PROFILE: &str = "P02-freshness";
 /// Profile name for the P05 lifecycle profile.
 pub const P05_PROFILE: &str = "P05-lifecycle";
+/// Profile name for the P10 end-to-end noncryptographic verification pipeline profile.
+pub const P10_PIPELINE_PROFILE: &str = "P10-pipeline";
+/// Profile name for the CR-COM-001 message expiry and evidence retention profile.
+pub const CR_COM_RETENTION_PROFILE: &str = "CR-COM-retention";
 /// All profiles this runner can evaluate. Any other profile is an unknown or mistyped
 /// profile and is always a finding (fail closed).
 pub const KNOWN_PROFILES: &[&str] = &[
@@ -33,6 +37,8 @@ pub const KNOWN_PROFILES: &[&str] = &[
     P02_POLICY_PROFILE,
     P02_FRESHNESS_PROFILE,
     P05_PROFILE,
+    P10_PIPELINE_PROFILE,
+    CR_COM_RETENTION_PROFILE,
 ];
 
 /// Required fixture `kind` for a profile this runner evaluates.
@@ -43,6 +49,8 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         P02_POLICY_PROFILE => Some("policy-binding-mock"),
         P02_FRESHNESS_PROFILE => Some("freshness-mock"),
         P05_PROFILE => Some("lifecycle-mock"),
+        P10_PIPELINE_PROFILE => Some("pipeline-mock"),
+        CR_COM_RETENTION_PROFILE => Some("retention-mock"),
         _ => None,
     }
 }
@@ -333,6 +341,8 @@ fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
         P06_PROFILE => profiles::p06_version_gate(input).map(|o| (o, None)),
         P02_POLICY_PROFILE => profiles::p02_policy_binding(input).map(|o| (o, None)),
         P02_FRESHNESS_PROFILE => profiles::p02_freshness(input).map(|o| (o, None)),
+        P10_PIPELINE_PROFILE => profiles::p10_pipeline(input).map(|o| (o, None)),
+        CR_COM_RETENTION_PROFILE => profiles::cr_com_retention(input),
         _ => None,
     };
     let (outcome, final_state) =

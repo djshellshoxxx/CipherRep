@@ -41,12 +41,18 @@ def write_fixture(root, rel, doc):
 ARITH_INPUT = {"ratings": [100, 80], "threshold": 90, "minimum_count": 2}
 
 
+def on_disk_fixture_count():
+    count = sum(1 for p in FIXTURES.rglob("*.json") if p != SCHEMA)
+    assert count >= 107, f"expected at least 107 baseline fixtures, found {count}"
+    return count
+
+
 class ListModeTests(unittest.TestCase):
     def test_list_prints_one_line_per_fixture(self):
         r = run("--list")
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.splitlines()
-        self.assertEqual(len(lines), 107)
+        self.assertEqual(len(lines), on_disk_fixture_count())
         for line in lines:
             self.assertEqual(line.count("\t"), 3, line)
 
@@ -113,7 +119,7 @@ class ListModeTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertNotIn("\tERROR\t", r.stdout)
             self.assertNotIn("schema", r.stdout)
-            self.assertEqual(len(r.stdout.splitlines()), 107)
+            self.assertEqual(len(r.stdout.splitlines()), on_disk_fixture_count())
             self.assertEqual(r.stderr, "")
 
     def test_missing_fixtures_dir_is_nonzero_with_stderr(self):
@@ -142,7 +148,7 @@ class NormalModeTests(unittest.TestCase):
     def test_normal_mode_unchanged(self):
         r = run()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "checked 107 fixture(s); 0 finding(s)\n")
+        self.assertEqual(r.stdout, f"checked {on_disk_fixture_count()} fixture(s); 0 finding(s)\n")
         self.assertEqual(r.stderr, "")
 
 

@@ -1,0 +1,22 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "ret-conv-no-expiry-evaluate-retained",
+  "profile": "CR-COM-retention",
+  "kind": "retention-mock",
+  "input": {
+    "record_class": "conversational_message",
+    "policy": {
+      "mode": "no_expiry"
+    },
+    "sent_at": 1000,
+    "read_at": null,
+    "now": 999999,
+    "requested_action": "evaluate"
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "retained"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:25",
+  "notes": "Conversational message with no_expiry stays retained on evaluate. PROVISIONAL CR-COM-001 retention contract; noncryptographic local state mock; CONTINUE is not a verifier outcome."
+}

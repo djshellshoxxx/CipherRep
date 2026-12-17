@@ -1,0 +1,80 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "pipe-version-major-before-policy",
+  "profile": "P10-pipeline",
+  "kind": "pipeline-mock",
+  "input": {
+    "version": {
+      "local": {
+        "major": 1,
+        "known_critical": [
+          "policy-id",
+          "audience"
+        ]
+      },
+      "message": {
+        "major": 2,
+        "minor": 0,
+        "critical": [
+          "policy-id"
+        ]
+      }
+    },
+    "policy": {
+      "verifier": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "allowed_suites": [
+          "suite-a"
+        ],
+        "audience_id": "verifier-1"
+      },
+      "presentation": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "suite_id": "suite-unknown",
+        "audience_id": "verifier-1"
+      }
+    },
+    "freshness": {
+      "now": 2500,
+      "verifier": {
+        "max_snapshot_age": 100,
+        "seen_challenges": [
+          "c-old"
+        ]
+      },
+      "presentation": {
+        "issued_at": 1000,
+        "expires_at": 2000,
+        "snapshot_time": 1450,
+        "challenge_id": "c-new"
+      }
+    },
+    "lifecycle": [
+      {
+        "machine": "authorization",
+        "events": [
+          "issued",
+          "consumed",
+          "consumed"
+        ]
+      }
+    ],
+    "arithmetic": {
+      "ratings": [
+        50,
+        50,
+        50
+      ],
+      "threshold": 90,
+      "minimum_count": 3
+    }
+  },
+  "expected": {
+    "status": "UNSUPPORTED",
+    "reason": "UNSUPPORTED_VERSION"
+  },
+  "spec_ref": "spec/versioning-and-compatibility.md:41",
+  "notes": "Version major mismatch takes precedence over policy, freshness, lifecycle, and arithmetic failures. Noncryptographic mock fixture; CONTINUE is not a verifier outcome and never authorizes a cryptographic VALID claim."
+}

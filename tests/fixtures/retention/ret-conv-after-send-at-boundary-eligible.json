@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "ret-conv-after-send-at-boundary-eligible",
+  "profile": "CR-COM-retention",
+  "kind": "retention-mock",
+  "input": {
+    "record_class": "conversational_message",
+    "policy": {
+      "mode": "after_send",
+      "ttl": 60
+    },
+    "sent_at": 1000,
+    "read_at": null,
+    "now": 1060,
+    "requested_action": "evaluate"
+  },
+  "expected": {
+    "status": "CONTINUE",
+    "final_state": "expired_purge_eligible"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:25",
+  "notes": "At exact half-open after_send boundary (now == sent_at + ttl = 1060), transitions to expired_purge_eligible. PROVISIONAL CR-COM-001 retention contract; noncryptographic local state mock; CONTINUE is not a verifier outcome."
+}

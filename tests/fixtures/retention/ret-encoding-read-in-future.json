@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "ret-encoding-read-in-future",
+  "profile": "CR-COM-retention",
+  "kind": "retention-mock",
+  "input": {
+    "record_class": "conversational_message",
+    "policy": {
+      "mode": "after_read",
+      "ttl": 30
+    },
+    "sent_at": 1000,
+    "read_at": 1501,
+    "now": 1500,
+    "requested_action": "evaluate"
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:24",
+  "notes": "read_at > now violates temporal precondition -> INVALID_ENCODING. PROVISIONAL CR-COM-001 retention contract; noncryptographic local state mock; CONTINUE is not a verifier outcome."
+}

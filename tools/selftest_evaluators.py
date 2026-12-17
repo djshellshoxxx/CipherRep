@@ -137,10 +137,39 @@ def check_full_run():
         print(f"PASS: full run clean, {expected} fixture(s) in both tools")
 
 
+def check_pipeline_non_overclaim():
+    """Verify both Python and Node evaluators reject a P10-pipeline fixture claiming VALID."""
+    import json
+    src = FIXTURES / "pipeline" / "pipe-all-gates-pass-continue.json"
+    if not src.is_file():
+        fail("missing pipeline control fixture pipe-all-gates-pass-continue.json")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        doc = json.loads(src.read_text(encoding="utf-8"))
+        doc["expected"] = {"status": "VALID"}
+        p = Path(d) / "pipe-overclaim.json"
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        # Python --list outputs computed CONTINUE (not VALID) and flags expected mismatch on stderr
+        rp = run("python", ["--list", "--fixtures", d])
+        ok_py = rp.returncode == 0 and "\tCONTINUE\t-\t-" in rp.stdout and "fixture expects" in rp.stderr
+        if ok_py:
+            print("PASS: python P10-pipeline computes CONTINUE and rejects VALID overclaim")
+        else:
+            fail(f"python P10-pipeline non-overclaim check failed: rc={rp.returncode} out={rp.stdout!r} err={rp.stderr!r}")
+        if NODE is not None:
+            rn = run("node", ["--list", "--fixtures", d])
+            ok_nd = rn.returncode == 1 and "\tERROR\t" in rn.stdout and "CONTINUE" in rn.stdout
+            if ok_nd:
+                print("PASS: node P10-pipeline rejects VALID overclaim (computed CONTINUE)")
+            else:
+                fail(f"node P10-pipeline non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+
+
 def main():
     check_negative()
     check_generated_negative()
     check_boundary_accept()
+    check_pipeline_non_overclaim()
     check_full_run()
     print(f"selftest_evaluators: {len(failures)} failure(s)")
     return 1 if failures else 0

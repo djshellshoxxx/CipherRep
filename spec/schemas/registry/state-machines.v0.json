@@ -211,6 +211,51 @@
         "B15"
       ],
       "notes": "SKELETON, status undecided. Prose only; no diagram, no fixtures. Presentation terminal states do not map to verifier outcomes (no mapping; UNSUPPORTED and INDETERMINATE have no presentation state)."
+    },
+    {
+      "id": "messaging_retention",
+      "status": "provisional",
+      "stability": "provisional",
+      "provisional": true,
+      "states": [
+        "retained",
+        "expired_purge_eligible",
+        "purged"
+      ],
+      "initial": "retained",
+      "events": [
+        "expire",
+        "purge"
+      ],
+      "edges": [
+        {
+          "from": "retained",
+          "event": "expire",
+          "to": "expired_purge_eligible",
+          "source": "CR-COM-001 (provisional; tests/fixtures/retention/)"
+        },
+        {
+          "from": "expired_purge_eligible",
+          "event": "purge",
+          "to": "purged",
+          "source": "CR-COM-001 (provisional; tests/fixtures/retention/)"
+        }
+      ],
+      "terminal": [
+        "purged"
+      ],
+      "repeat_policy": "PROVISIONAL: repeated or out-of-order events have no edge -> INVALID_TRANSITION. ReputationEvidence with expiry policy or conversational-expiry purge -> POLICY_MISMATCH (CR-COM-001 evidence separation).",
+      "transition_failures": [],
+      "default_failure_reason": "INVALID_TRANSITION",
+      "source": [
+        "CR-COM-001 (docs/engineering/CR-COM-001-secure-communications.md on modular-portability-standard branch)",
+        "tests/fixtures/retention/ (read-only)"
+      ],
+      "decision_pending": [
+        "D4",
+        "D5"
+      ],
+      "notes": "PROVISIONAL CR-COM-001 message expiry and evidence retention machine. Noncryptographic local state transitions only; never promises remote deletion or forensic erasure. Evaluated under profile CR-COM-retention (separate from P05-lifecycle)."
     }
   ]
 }

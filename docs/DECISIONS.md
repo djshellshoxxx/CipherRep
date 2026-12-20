@@ -5,6 +5,7 @@
 - [ADR-0007: Native ratings only](adr/0007-native-ratings-only.md): no importing or converting external marketplace reputation.
 - [ADR-0008: Product and privacy defaults](adr/0008-product-policy-defaults.md): permissionless issuance, verifier-selected trust, bidirectional ratings, complete eligible scope, private counts, unlinkable audience-bound proofs, offline verification, optional infrastructure, versioned profiles, corrections and deferrals.
 - [Native issuance policy](../spec/native-issuance-policy.md): precise distinction between integrating a marketplace with native issuance and importing existing ratings.
+- [ADR-0009: Relationship-diversity weighting](adr/0009-relationship-diversity-weighting.md): accepted product direction; counterparty-identity mechanism, weighting formula and parameters still open.
 
 ## Still undecided
 

@@ -8,7 +8,7 @@ Standardize parsing, cryptographic, policy, trust, freshness and network errors.
 
 ## Proposed design
 
-Draft categories: INVALID_ENCODING, UNSUPPORTED_VERSION, UNSUPPORTED_SUITE, INVALID_SIGNATURE, INVALID_PROOF, POLICY_MISMATCH, STALE_SNAPSHOT, REVOKED, DUPLICATE_AUTHORIZATION, INDETERMINATE.
+Draft categories: INVALID_ENCODING, UNSUPPORTED_VERSION, UNSUPPORTED_SUITE, INVALID_SIGNATURE, INVALID_PROOF, POLICY_MISMATCH, STALE_SNAPSHOT, REVOKED_CREDENTIAL, DUPLICATE_AUTHORIZATION. Status INDETERMINATE is defined in verifier-outcomes.md, which is the authoritative reason-code and status list.
 
 ## Conceptual diagram
 

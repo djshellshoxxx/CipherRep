@@ -2,6 +2,10 @@
 
 Status: PROVISIONAL. Mock and reference code only. No cryptography is implemented
 or selected here, and nothing in this workspace is a private reputation system.
+The workspace crate layout and layer map are PROPOSED in
+[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) (status PROPOSED, not
+yet accepted by the owner); each crate requires a `cipherrep.module.json` manifest
+per [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
 
 ## Crates
 
@@ -16,7 +20,8 @@ or selected here, and nothing in this workspace is a private reputation system.
 
 ## Layer map (PROVISIONAL)
 
-Layer names follow CR-ENG-002 (`docs/engineering/CR-ENG-002-module-contract.md` on the PR #10 branch `docs/modular-portability-standard`; not yet on main).
+Layer names follow [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md)
+and [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md).
 The owner has not approved this map or these crate names.
 
 - contract: `cipherrep-types`
@@ -30,7 +35,8 @@ conformance -> reputation, conformance -> verifier, conformance -> lifecycle, co
 ## Supersession of earlier names (PROVISIONAL)
 
 The earlier proposed names `cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials`,
-`cipherrep-prover` are superseded PROVISIONALLY pending owner approval. `cipherrep-verifier` is
+`cipherrep-prover` are superseded PROVISIONALLY pending owner approval of
+[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md). `cipherrep-verifier` is
 now used PROVISIONALLY for the domain crate above. See the lane R3 audit notes (working notes, not committed to this repository),
 finding F5, which covers the crate-name list above.
 

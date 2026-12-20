@@ -12,13 +12,13 @@ CipherRep aims to let people prove claims such as **“my reputation is at least
 
 > **Status: specification draft, not a working cryptographic implementation.** No security, privacy, or interoperability guarantees are claimed yet. In other words, this is still just an idea.
 
-## el5
+## The idea in plain language
 
 Imagine collecting sealed scorecards after doing business with people. Nobody looking at your scorecards can read them. A special calculator can add up the sealed scores, and you can show another shop a mathematical certificate that says *“my average is high enough”* without showing the scorecards. The shop can check that certificate independently. CipherRep defines the rules that would make such a system possible.
 
 The hard part is also proving the scorecards were issued for real eligible transactions and were not copied, omitted, or invented. The design explicitly addresses those requirements.
 
-## Who uses it? Whos it for?
+## Who uses it?
 
 - **Rater:** issues an authenticated rating after an eligible transaction.
 - **Issuer/platform:** attests eligibility and rating policy, without necessarily learning future presentations.
@@ -68,7 +68,7 @@ Rust reference core → WebAssembly/TypeScript SDK → Python and Go adapters �
 
 ## Development
 
-This repository currently contains documentation only. See the specification for unresolved cryptographic decisions. Contributions should include threat-model impact, test vectors, and clear compatibility implications. Do not use experimental implementations to make consequential trust or financial decisions without independent security review.
+This repository contains the specification draft, Python and Node fixture checkers (tools/), and 74 noncryptographic mock fixtures (tests/fixtures/). It contains no cryptographic implementation. See the specification for unresolved cryptographic decisions. Contributions should include threat-model impact, test vectors, and clear compatibility implications. Do not use experimental implementations to make consequential trust or financial decisions without independent security review.
 
 ## License
 

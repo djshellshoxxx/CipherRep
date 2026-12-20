@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "arithmetic-zero-rating-counted",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": [
+      0,
+      100
+    ],
+    "threshold": 50,
+    "minimum_count": 2
+  },
+  "expected": {
+    "status": "VALID"
+  },
+  "spec_ref": "spec/reputation-arithmetic-v0.md:5-11",
+  "notes": "A rating of 0 is in range and counted; S=100>=T*N=100. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

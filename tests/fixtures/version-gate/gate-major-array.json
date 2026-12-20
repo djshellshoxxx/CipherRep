@@ -1,0 +1,24 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "gate-major-array",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1
+    },
+    "message": {
+      "major": [
+        1
+      ],
+      "minor": 0,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/versioning-and-compatibility.md:41",
+  "notes": "Array major is another non-integer type: INVALID_ENCODING. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

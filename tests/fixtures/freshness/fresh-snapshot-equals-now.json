@@ -1,0 +1,24 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "fresh-snapshot-equals-now",
+  "profile": "P02-freshness",
+  "kind": "freshness-mock",
+  "input": {
+    "now": 1500,
+    "verifier": {
+      "max_snapshot_age": 100,
+      "seen_challenges": []
+    },
+    "presentation": {
+      "issued_at": 1000,
+      "expires_at": 2000,
+      "snapshot_time": 1500,
+      "challenge_id": "c-new"
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/identifiers-and-policy.md:13",
+  "notes": "Snapshot age 0 <= max_snapshot_age. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

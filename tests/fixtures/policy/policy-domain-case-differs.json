@@ -1,0 +1,28 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "policy-domain-case-differs",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "Marketplace.Trade",
+      "suite_id": "suite-a",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/identifiers-and-policy.md:13",
+  "notes": "Domain compared exactly; no case folding. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

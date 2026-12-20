@@ -1,0 +1,27 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "policy-nfc-equal",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "caf\u00e9",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "caf\u00e9",
+      "domain_id": "marketplace.trade",
+      "suite_id": "suite-a",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/identifiers-and-policy.md:13",
+  "notes": "Both sides carry the same NFC bytes (precomposed e-acute). Equal bytes pass; normalization is not applied. The NFD-vs-NFC mismatch is policy-id-unicode-nfd-vs-nfc. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

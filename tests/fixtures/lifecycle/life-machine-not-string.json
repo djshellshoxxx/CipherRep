@@ -1,0 +1,15 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-machine-not-string",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": ["authorization"],
+    "events": ["issued"]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "machine must be a string naming a known machine; an array is an encoding error (P-A, unhashable lookup). Lifecycle-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

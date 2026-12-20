@@ -7,10 +7,18 @@ MUST NOT be used as a verifier result in any real deployment.
 
 Checks, failing closed:
   * every tests/fixtures/**/*.json conforms to the (subset of JSON Schema) fixture schema
+  * fixture_version 0.2 fixtures carry a spec_ref naming an existing spec line range, and
+    reasons agree with the status the spec gives them (REASON_STATUS)
   * fixture_id matches the file name and is unique
   * the mock evaluator reproduces each fixture's expected status/reason
+
+Strict parsing (PROVISIONAL, see tests/README.md): duplicate object keys, integers outside
+[-(2^53-1), 2^53-1], fraction/exponent notation for integral values, and NaN/Infinity are
+rejected as invalid JSON. Run with --parse-only FILE... to apply only the parse gate
+(used by tools/selftest_evaluators.py).
 """
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -19,6 +27,51 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 SCHEMA = FIXTURES / "schema" / "fixture-v0.1.schema.json"
 MAX_N = 2**32 - 1  # provisional bound for the mock only; real bound is pinned by a later suite
+SAFE_MAX = 2**53 - 1  # I-JSON (RFC 7493) integer range; PROVISIONAL for fixture inputs
+
+
+def _integer(s):
+    n = int(s)
+    if not -SAFE_MAX <= n <= SAFE_MAX:
+        raise ValueError(f"integer outside safe integer range [-(2^53-1), 2^53-1]: {s}")
+    return n
+
+
+def _fraction_or_exponent(s):
+    x = float(s)
+    if not math.isfinite(x):
+        raise ValueError(f"non-finite number: {s}")
+    if x.is_integer():
+        raise ValueError(f"integers must not use fraction/exponent notation (cross-language hazard): {s}")
+    return x
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
+def _no_constant(name):
+    raise ValueError(f"non-JSON constant {name}")
+
+
+def load_strict(data):
+    """Invalid UTF-8 is INVALID JSON (PROVISIONAL, see tests/README.md)."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("invalid UTF-8") from None
+    return _load_strict_text(text)
+
+
+def _load_strict_text(text):
+    """Parse fixture JSON, failing closed on the strictness rules above."""
+    return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
+                      parse_float=_fraction_or_exponent, parse_constant=_no_constant)
 
 
 def is_int(x):
@@ -53,7 +106,10 @@ def evaluate_gate(inp):
         return "INVALID", "INVALID_ENCODING"
     if major != local.get("major"):
         return "UNSUPPORTED", "UNSUPPORTED_VERSION"
-    if any(c not in local.get("known_critical", []) for c in crit):
+    known = local.get("known_critical", [])
+    if not isinstance(known, list) or not all(isinstance(k, str) for k in known):
+        return "INVALID", "INVALID_ENCODING"
+    if any(c not in known for c in crit):
         return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
     return "CONTINUE", None
 
@@ -68,7 +124,7 @@ LIFECYCLE = {
 def evaluate_lifecycle(inp):
     """P05 lifecycle replay (mock). Provisional edges from spec/lifecycle-contracts.md."""
     machine, events = inp.get("machine"), inp.get("events")
-    if machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+    if not isinstance(machine, str) or machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
         return "INVALID", "INVALID_ENCODING", None
     start, edges = LIFECYCLE[machine]
     states = set(edges) | {t for ts in edges.values() for t in ts}
@@ -129,22 +185,45 @@ def evaluate_freshness(inp):
     return "CONTINUE", None
 
 
+# Reason -> outcome mapping that the spec states (spec/verifier-outcomes.md:7,8,19-24 and
+# tests/README.md:9). Each reason here may only appear with the given status.
+REASON_STATUS = {
+    "UNSUPPORTED_VERSION": "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD": "UNSUPPORTED",
+    "UNSUPPORTED_SUITE": "UNSUPPORTED",
+    "EXPIRED_PRESENTATION": "STALE", "STALE_SNAPSHOT": "STALE",
+    "AUDIENCE_MISMATCH": "INVALID", "POLICY_MISMATCH": "INVALID", "INVALID_ENCODING": "INVALID",
+    "INVALID_TRANSITION": "INVALID", "NOT_YET_VALID": "INVALID", "REPLAYED_CHALLENGE": "INVALID",
+}
+SPEC_REF_RE = re.compile(r"^spec/([a-z0-9-]+\.md):([0-9]+)(?:-([0-9]+))?$")
+
+
+def check_provenance(doc, rel, errors):
+    """fixture_version 0.2 requires spec_ref; spec_ref must name an existing spec line range."""
+    ref = doc.get("spec_ref")
+    if doc["fixture_version"] == "0.2" and ref is None:
+        errors.append(f"{rel}: fixture_version 0.2 requires spec_ref")
+    if ref is not None:
+        m = SPEC_REF_RE.match(ref)
+        if not m:
+            errors.append(f"{rel}: malformed spec_ref {ref!r}")
+        else:
+            spec = ROOT / "spec" / m.group(1)
+            lines = len(spec.read_text(encoding="utf-8").splitlines()) if spec.is_file() else 0
+            start, end = int(m.group(2)), int(m.group(3) or m.group(2))
+            if not spec.is_file() or not 1 <= start <= end <= lines:
+                errors.append(f"{rel}: spec_ref {ref!r} does not name an existing line range")
+    status, reason = doc["expected"]["status"], doc["expected"].get("reason")
+    if status in ("VALID", "CONTINUE") and reason is not None:
+        errors.append(f"{rel}: {status} must not carry a reason ({reason})")
+    if reason in REASON_STATUS and REASON_STATUS[reason] != status:
+        errors.append(f"{rel}: reason {reason} requires status {REASON_STATUS[reason]}, not {status}")
+
+
 EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy, "P02-freshness": evaluate_freshness}
 KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
                     "P05-lifecycle": "lifecycle-mock",
                     "P02-policy-binding": "policy-binding-mock",
                     "P02-freshness": "freshness-mock"}
-
-
-def has_integral_float(x):
-    """True if any parsed number is a float with an integral value (e.g. 90.0 or 1e2)."""
-    if isinstance(x, float):
-        return x.is_integer()
-    if isinstance(x, dict):
-        return any(has_integral_float(v) for v in x.values())
-    if isinstance(x, list):
-        return any(has_integral_float(v) for v in x)
-    return False
 
 
 def check_schema(doc, schema, where, errors):
@@ -176,15 +255,90 @@ def check_schema(doc, schema, where, errors):
             errors.append(f"{where}: does not match {schema['pattern']}")
 
 
-def main():
+def parse_only(files):
+    if not files:
+        print("usage: check_fixtures.py --parse-only FILE...")
+        return 2
+    bad = 0
+    for f in files:
+        try:
+            load_strict(Path(f).read_bytes())
+        except (ValueError, OSError) as e:
+            print(f"{f}: invalid JSON: {e}")
+            bad += 1
+    return 1 if bad else 0
+
+
+def _field(x):
+    """TSV cell: None -> '-', tabs and newlines flattened to spaces."""
+    if x is None:
+        return "-"
+    return str(x).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def list_fixtures(base):
+    """--list: print each fixture's COMPUTED outcome (evaluator output, not the expected block)
+    as TSV: <fixture_id>\\t<status>\\t<reason or ->\\t<final_state or ->, sorted by path relative
+    to base. A fixture that cannot be parsed or evaluated prints <stem>\\tERROR\\t<message>\\t-
+    and makes the exit code 1. Computed-vs-expected mismatches are findings: stderr only.
+    Evaluator-only: the fixture schema is NOT checked here (normal mode does that), and the
+    expected block is read only to produce stderr findings, never to decide a TSV row.
+    The schema is excluded by its location under base (base/schema/), so a relocated copy of
+    the fixture tree is handled like the real one. A missing or non-directory base is a usage
+    error: nothing on stdout, message on stderr, exit 2."""
+    base = Path(base)
+    if not base.is_dir():
+        print(f"check_fixtures.py: --fixtures is not a directory: {base}", file=sys.stderr)
+        return 2
+    schema_rel = (Path("schema") / SCHEMA.name).as_posix()
+    paths = sorted((p for p in base.rglob("*.json") if p.relative_to(base).as_posix() != schema_rel),
+                   key=lambda p: p.relative_to(base).as_posix())
+    ok = True
+    for p in paths:
+        rel = p.relative_to(base).as_posix()
+        try:
+            doc = load_strict(p.read_bytes())
+            res = EVALUATORS[doc["profile"]](doc["input"])
+            status, reason = res[0], res[1]
+            final = res[2] if len(res) > 2 else None
+            fid = doc["fixture_id"]
+        except Exception as e:  # any parse/evaluation failure of one fixture is reported, not fatal
+            ok = False
+            print(f"{_field(p.stem)}\tERROR\t{_field(f'{type(e).__name__}: {e}')}\t-")
+            continue
+        print(f"{_field(fid)}\t{_field(status)}\t{_field(reason)}\t{_field(final)}")
+        try:
+            exp = doc["expected"]
+            want = (exp["status"], exp.get("reason"), exp.get("final_state"))
+        except Exception as e:  # comparison-only defect: a finding, not an evaluation ERROR
+            print(f"{rel}: cannot read expected block ({type(e).__name__}: {e})", file=sys.stderr)
+            continue
+        if (status, reason, final) != want:
+            print(f"{rel}: evaluator gave {(status, reason, final)}, fixture expects {want}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def main(argv):
+    if "--parse-only" in argv:
+        return parse_only([a for a in argv if a != "--parse-only"])
+    if "--list" in argv:
+        base = FIXTURES
+        if "--fixtures" in argv:
+            i = argv.index("--fixtures")
+            if i + 1 >= len(argv):
+                print("usage: check_fixtures.py --list [--fixtures DIR]", file=sys.stderr)
+                return 2
+            base = Path(argv[i + 1])
+        return list_fixtures(base)
     errors = []
-    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    schema = load_strict(SCHEMA.read_bytes())
     seen = {}
+    dedupe = {}
     paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
     for p in paths:
         rel = p.relative_to(ROOT)
         try:
-            doc = json.loads(p.read_text(encoding="utf-8"))
+            doc = load_strict(p.read_bytes())
         except ValueError as e:
             errors.append(f"{rel}: invalid JSON: {e}")
             continue
@@ -192,6 +346,7 @@ def main():
         check_schema(doc, schema, str(rel), errors)
         if len(errors) != before:
             continue
+        check_provenance(doc, rel, errors)
         if doc["fixture_id"] != p.stem:
             errors.append(f"{rel}: fixture_id does not match file name")
         if doc["fixture_id"] in seen:
@@ -202,9 +357,6 @@ def main():
             continue
         if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock", "freshness-mock"):
             errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle, policy-binding and freshness mocks")
-        if has_integral_float(doc["input"]):
-            errors.append(f"{rel}: integers must not use fraction/exponent notation (cross-language hazard)")
-            continue
         res = EVALUATORS[doc["profile"]](doc["input"])
         status, reason = res[0], res[1]
         final = res[2] if len(res) > 2 else None
@@ -212,6 +364,12 @@ def main():
         got, want = (status, reason, final), (exp["status"], exp.get("reason"), exp.get("final_state"))
         if got != want:
             errors.append(f"{rel}: evaluator gave {got}, fixture expects {want}")
+        # Regression guard (R4 C2 review F2): a fixture that repeats another's profile, input and
+        # expected adds no coverage. Notes/ids may differ; the checked tuple may not repeat.
+        dup_key = (doc["profile"], json.dumps(doc["input"], sort_keys=True), json.dumps(exp, sort_keys=True))
+        if dup_key in dedupe:
+            errors.append(f"{rel}: duplicates {dedupe[dup_key]} (same profile, input and expected)")
+        dedupe.setdefault(dup_key, rel)
     for e in errors:
         print(e)
     print(f"checked {len(paths)} fixture(s); {len(errors)} finding(s)")
@@ -219,4 +377,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

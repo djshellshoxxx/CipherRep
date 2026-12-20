@@ -1,0 +1,28 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "policy-domain-leading-space",
+  "profile": "P02-policy-binding",
+  "kind": "policy-binding-mock",
+  "input": {
+    "verifier": {
+      "policy_id": "market-trade-v1",
+      "domain_id": "marketplace.trade",
+      "allowed_suites": [
+        "suite-a"
+      ],
+      "audience_id": "verifier-1"
+    },
+    "presentation": {
+      "policy_id": "market-trade-v1",
+      "domain_id": " marketplace.trade",
+      "suite_id": "suite-a",
+      "audience_id": "verifier-1"
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/identifiers-and-policy.md:13",
+  "notes": "Leading space is significant: whitespace is not trimmed, so the domain differs exactly and fails the domain check before audience. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

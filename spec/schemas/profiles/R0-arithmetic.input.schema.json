@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/R0-arithmetic.input.schema.json",
+  "title": "R0-arithmetic mock input (fixture-level; not a cryptographic proof)",
+  "description": "Well-formed shape of tests/fixtures/arithmetic/*. Bounds: ratings integer in [0,100], threshold integer in [0,100], minimum_count integer >= 1 (reputation-arithmetic-v0.md:5). No maximum N is set (B6). JSON Schema 'integer' also accepts 90.0 (B26, D4).",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ratings",
+    "threshold",
+    "minimum_count"
+  ],
+  "properties": {
+    "ratings": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+      }
+    },
+    "threshold": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "minimum_count": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "neg-dup-key-nested",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {"ratings": [90], "threshold": 90, "threshold": 10, "minimum_count": 1},
+  "expected": {"status": "VALID"}
+}

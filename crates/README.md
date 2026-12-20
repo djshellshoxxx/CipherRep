@@ -1,7 +1,95 @@
-# Rust reference implementation (planned)
+# Rust workspace: noncryptographic arithmetic and conformance reference
 
-> **PROVISIONAL.** The crate names below are the current planning names. A replacement set is PROPOSED in [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) (status PROPOSED, not accepted). If the owner accepts ADR-0010, these names are superseded and this file must be updated to match. Until then these names remain the only referenced names.
+Status: PROVISIONAL. Mock and reference code only. No cryptography is implemented
+or selected here, and nothing in this workspace is a private reputation system.
+The workspace crate layout and layer map are PROPOSED in
+[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) (status PROPOSED, not
+yet accepted by the owner); each crate requires a `cipherrep.module.json` manifest
+per [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
 
-Proposed crates (provisional): cipherrep-core, cipherrep-crypto, cipherrep-credentials, cipherrep-prover, cipherrep-verifier. No crates or cryptographic algorithms have been implemented yet. Do not choose proof or encryption backends until the protocol's trust and completeness models are resolved.
+## Crates
 
-Crate names must be reconciled with the CR-ENG-001 module table and the ADR-0010 layer map before any crate is created. Each crate needs a `cipherrep.module.json` manifest per [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
+| crate | layer (PROVISIONAL) | purpose | external deps |
+|---|---|---|---|
+| `cipherrep-types` | contract | Status and reason vocabulary, `Outcome` (spec/verifier-outcomes.md) | none |
+| `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) | none runtime; dev: num-bigint |
+| `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02); injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
+| `cipherrep-lifecycle` | domain | Authorization and contribution state machines as data tables; total `transition`, `replay`, `parse_events` (spec/lifecycle-contracts.md, spec/protocol-state-machines.md) | none (dep: cipherrep-types) |
+| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profiles R0-arithmetic, P06-version-gate, P02-policy-binding, P02-freshness, P05-lifecycle); strict JSON and typed decoding adapters in `profiles.rs` | serde, serde_json; path: reputation, verifier, lifecycle, types |
+
+
+## Layer map (PROVISIONAL)
+
+Layer names follow [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md)
+and [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md).
+The owner has not approved this map or these crate names.
+
+- contract: `cipherrep-types`
+- domain: `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`
+- tooling: `cipherrep-conformance`
+
+Allowed edges: domain -> contract; tooling -> domain and contract; contract -> nothing.
+Forbidden: domain -> tooling, contract -> domain, any cycle. Current edges (cargo metadata):
+conformance -> reputation, conformance -> verifier, conformance -> lifecycle, conformance -> types, verifier -> types, reputation -> types, lifecycle -> types.
+
+## Supersession of earlier names (PROVISIONAL)
+
+The earlier proposed names `cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials`,
+`cipherrep-prover` are superseded PROVISIONALLY pending owner approval of
+[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md). `cipherrep-verifier` is
+now used PROVISIONALLY for the domain crate above. See the lane R3 audit notes (working notes, not committed to this repository),
+finding F5, which covers the crate-name list above.
+
+## Rules
+
+- `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` in every crate.
+- No `unwrap`, `expect`, `panic` or indexing in non-test code (clippy deny in workspace lints).
+- Checked arithmetic; no wrapping. `[profile.release] overflow-checks = true`.
+- Domain crates do no I/O, read no clock, and hold no global state.
+- No cryptographic dependencies in any crate, runtime or dev. proptest was removed (review F1)
+  because it pulled in chacha20, getrandom and rand. See THIRD-PARTY-NOTICES.md.
+- Property tests use a fixed-seed NONCRYPTOGRAPHIC SplitMix64 input generator, not a crypto RNG.
+
+## PROVISIONAL decisions (not normative, owner approval pending)
+
+- `cipherrep-reputation::evaluate`: `minimum_count = 0` maps to `INVALID/INVALID_ENCODING`.
+  The spec only states `M >= 1`. Decision recorded in R4-LANE-C.md.
+- `cipherrep-conformance` strict JSON: parse failures (duplicate keys, invalid JSON) are
+  FILE-LEVEL findings ("strict parse failed"). Integers within u64 but beyond +-(2^53-1) are
+  per-fixture `INVALID_ENCODING`. The split is a DECISION from R4-LANE-C.md.
+- Fail-closed profile rule: a fixture whose `profile` is not an evaluated profile
+  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`, `P05-lifecycle`)
+  is a finding even under `--profiles`.
+- Version gate (P06): major must match exactly (no downgrade, no upgrade); critical fields are
+  checked at every minor; the check runs after the major check. No local minor exists in the
+  fixtures, so the minor carries no gate of its own. Multi-major support is undecided.
+- Policy binding (P02): check order suite allow-list, domain, policy, audience. Identifiers are
+  exact opaque strings. Empty identifiers are `INVALID_ENCODING`. An empty verifier allow-list
+  is `UNSUPPORTED_SUITE`. Absent verifier `allowed_suites` is an encoding error.
+- Freshness (P02): presentation valid on `[issued_at, expires_at)`. Checks run not-yet-valid,
+  presentation expiry, snapshot age (inclusive `<= max_snapshot_age`), replay. Times are
+  non-negative `i64` ticks; the time unit is undecided (D4). `expires_at <= issued_at` and an
+  empty challenge are `INVALID_ENCODING`. The domain does not record challenges.
+- Message `critical` and verifier `known_critical` that are absent decode as `[]`; `null` or a
+  non-list is `INVALID_ENCODING`.
+
+- P05 lifecycle (PROVISIONAL, `cipherrep-lifecycle`): authorization edges are created -issued->
+  issued, issued -consumed->, -expired->, -revoked->; contribution edges are submitted -validated->
+  validated, validated -included->, -rejected->, included -superseded->, -revoked->. Terminal
+  states have no outgoing edge and absorb every event. Repeated states are not edges.
+- P05 DUPLICATE_AUTHORIZATION: only consumed + consumed on the authorization machine. Every other
+  refused event is INVALID_TRANSITION (including a repeated `validated`).
+- P05 decoding: machine label other than `authorization`/`contribution`, non-list `events`, a
+  non-string item, or an event label the machine does not define is INVALID_ENCODING. Labels
+  are decoded before any transition runs. The first refused event decides.
+- P05 empty `events` is accepted: CONTINUE with final_state `created` (or `submitted`).
+  CONTINUE is never an authorization.
+
+## Commands
+
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures --profiles R0-arithmetic,P06-version-gate,P02-policy-binding,P02-freshness,P05-lifecycle
+    cargo run -q -p cipherrep-conformance -- --fixtures tests/fixtures

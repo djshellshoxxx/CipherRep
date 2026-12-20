@@ -1,0 +1,27 @@
+{
+  "status": "PROVISIONAL",
+  "source": "crates/README.md 'Layer map (PROVISIONAL)'. docs/adr/0010-rust-workspace-crate-layout.md is not on this branch. Owner has not approved this map.",
+  "layers": {
+    "cipherrep-types": "contract",
+    "cipherrep-reputation": "domain",
+    "cipherrep-verifier": "domain",
+    "cipherrep-lifecycle": "domain",
+    "cipherrep-conformance": "tooling"
+  },
+  "contract_external_allowlist": [],
+  "domain_external_deny": [
+    "reqwest",
+    "hyper",
+    "ureq",
+    "tokio",
+    "rusqlite",
+    "sled",
+    "tracing-subscriber",
+    "sentry",
+    "opentelemetry",
+    "getrandom",
+    "rand",
+    "rand_core",
+    "chacha20"
+  ]
+}

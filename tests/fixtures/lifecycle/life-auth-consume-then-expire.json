@@ -1,0 +1,20 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "life-auth-consume-then-expire",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "consumed",
+      "expired"
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_TRANSITION"
+  },
+  "spec_ref": "spec/lifecycle-contracts.md:4",
+  "notes": "Consumed is an exit; expiry after consumption is not an edge. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

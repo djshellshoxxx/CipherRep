@@ -1,0 +1,22 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "gate-known-critical-non-string-entry",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": [1]
+    },
+    "message": {
+      "major": 1,
+      "minor": 0,
+      "critical": ["id"]
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "local known_critical entries must be strings; a non-string entry is INVALID_ENCODING, not an unknown critical field (PROVISIONAL). Gate-only fixture; CONTINUE is not a verifier outcome and authorizes nothing"
+}

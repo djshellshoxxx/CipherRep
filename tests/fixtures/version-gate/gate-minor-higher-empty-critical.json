@@ -1,0 +1,22 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "gate-minor-higher-empty-critical",
+  "profile": "P06-version-gate",
+  "kind": "version-gate-mock",
+  "input": {
+    "local": {
+      "major": 1,
+      "known_critical": []
+    },
+    "message": {
+      "major": 1,
+      "minor": 7,
+      "critical": []
+    }
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/versioning-and-compatibility.md:41",
+  "notes": "Higher minor is compatible when every critical field (none) is known. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

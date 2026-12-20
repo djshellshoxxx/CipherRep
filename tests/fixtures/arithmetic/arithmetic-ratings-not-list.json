@@ -1,0 +1,17 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "arithmetic-ratings-not-list",
+  "profile": "R0-arithmetic",
+  "kind": "arithmetic-mock",
+  "input": {
+    "ratings": 90,
+    "threshold": 50,
+    "minimum_count": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/reputation-arithmetic-v0.md:5",
+  "notes": "Ratings must be a list of integers in [0,100]; a bare integer is malformed. Noncryptographic mock fixture; not a cryptographic proof; CONTINUE is not a verifier outcome."
+}

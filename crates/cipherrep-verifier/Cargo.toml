@@ -1,0 +1,14 @@
+[package]
+name = "cipherrep-verifier"
+description = "Domain: verifier version gate, policy binding and freshness/replay checks. Pure, noncryptographic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cipherrep-types = { path = "../cipherrep-types" }
+
+[lints]
+workspace = true

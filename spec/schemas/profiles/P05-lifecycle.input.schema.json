@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P05-lifecycle.input.schema.json",
+  "title": "P05-lifecycle mock input (fixture-level; lifecycle only)",
+  "description": "Well-formed shape of tests/fixtures/lifecycle/*. machine enum = provisional registry machines (snapshot excluded: undecided, checker rejects it, life-unknown-machine). events enum = union of provisional registry event tokens: an unknown token is INVALID_ENCODING, a known non-edge is INVALID_TRANSITION (B14). Enums are drift-checked by tools/validate_schemas.py.",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "machine",
+    "events"
+  ],
+  "properties": {
+    "machine": {
+      "enum": [
+        "authorization",
+        "contribution"
+      ]
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "issued",
+          "consumed",
+          "expired",
+          "revoked",
+          "validated",
+          "included",
+          "rejected",
+          "superseded"
+        ]
+      }
+    }
+  }
+}

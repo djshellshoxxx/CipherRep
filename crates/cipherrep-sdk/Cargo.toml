@@ -1,0 +1,19 @@
+[package]
+name = "cipherrep-sdk"
+description = "Adapter: portable noncryptographic Rust SDK implementing sdk/contracts/contract.v0.json."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cipherrep-types = { path = "../cipherrep-types" }
+cipherrep-reputation = { path = "../cipherrep-reputation" }
+cipherrep-verifier = { path = "../cipherrep-verifier" }
+cipherrep-lifecycle = { path = "../cipherrep-lifecycle" }
+serde = "1.0.230"
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

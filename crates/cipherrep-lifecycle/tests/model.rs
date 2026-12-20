@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use cipherrep_lifecycle::{
     AuthEvent, AuthState, Authorization, ContribEvent, ContribState, Contribution, Machine,
-    parse_events, replay, transition,
+    MessagingRetention, RetentionEvent, RetentionState, parse_events, replay, transition,
 };
 
 /// Random cases per property.
@@ -88,6 +88,21 @@ impl Model {
         }
     }
 
+    fn messaging_retention() -> Self {
+        Self {
+            initial: "retained",
+            edges: [
+                ("retained", "expire", "expired_purge_eligible"),
+                ("expired_purge_eligible", "purge", "purged"),
+            ]
+            .into_iter()
+            .collect(),
+            duplicate: None,
+            states: &["retained", "expired_purge_eligible", "purged"],
+            events: &["expire", "purge"],
+        }
+    }
+
     /// Model step. `Err` carries the expected reason label.
     fn step(&self, state: &str, event: &str) -> Result<&'static str, &'static str> {
         if let Some(e) = self.edges.iter().find(|e| e.0 == state && e.1 == event) {
@@ -140,56 +155,37 @@ fn transition_table_matches_spec_edges_exactly() {
     }
     assert_eq!(labels::<Authorization>(), Model::authorization().edges);
     assert_eq!(labels::<Contribution>(), Model::contribution().edges);
+    assert_eq!(
+        labels::<MessagingRetention>(),
+        Model::messaging_retention().edges
+    );
 }
 
 #[test]
 fn state_and_event_vocabularies_match_model() {
-    let auth = Model::authorization();
-    let contrib = Model::contribution();
-    let auth_states: BTreeSet<&str> = Authorization::STATES
-        .iter()
-        .map(|s| Authorization::state_label(*s))
-        .collect();
-    let auth_events: BTreeSet<&str> = Authorization::EVENTS
-        .iter()
-        .map(|e| Authorization::event_label(*e))
-        .collect();
-    let contrib_states: BTreeSet<&str> = Contribution::STATES
-        .iter()
-        .map(|s| Contribution::state_label(*s))
-        .collect();
-    let contrib_events: BTreeSet<&str> = Contribution::EVENTS
-        .iter()
-        .map(|e| Contribution::event_label(*e))
-        .collect();
-    assert_eq!(auth_states, auth.states.iter().copied().collect());
-    assert_eq!(auth_events, auth.events.iter().copied().collect());
-    assert_eq!(contrib_states, contrib.states.iter().copied().collect());
-    assert_eq!(contrib_events, contrib.events.iter().copied().collect());
+    fn check<M: Machine>(model: &Model) {
+        let states: BTreeSet<&str> = M::STATES.iter().map(|s| M::state_label(*s)).collect();
+        let events: BTreeSet<&str> = M::EVENTS.iter().map(|e| M::event_label(*e)).collect();
+        assert_eq!(states, model.states.iter().copied().collect());
+        assert_eq!(events, model.events.iter().copied().collect());
+    }
+    check::<Authorization>(&Model::authorization());
+    check::<Contribution>(&Model::contribution());
+    check::<MessagingRetention>(&Model::messaging_retention());
 }
 
 #[test]
 fn edge_table_has_no_duplicate_source_event_pairs() {
-    let auth: BTreeSet<_> = Authorization::EDGES
-        .iter()
-        .map(|e| {
-            (
-                Authorization::state_label(e.from),
-                Authorization::event_label(e.event),
-            )
-        })
-        .collect();
-    let contrib: BTreeSet<_> = Contribution::EDGES
-        .iter()
-        .map(|e| {
-            (
-                Contribution::state_label(e.from),
-                Contribution::event_label(e.event),
-            )
-        })
-        .collect();
-    assert_eq!(auth.len(), Authorization::EDGES.len());
-    assert_eq!(contrib.len(), Contribution::EDGES.len());
+    fn check<M: Machine>() {
+        let pairs: BTreeSet<_> = M::EDGES
+            .iter()
+            .map(|e| (M::state_label(e.from), M::event_label(e.event)))
+            .collect();
+        assert_eq!(pairs.len(), M::EDGES.len());
+    }
+    check::<Authorization>();
+    check::<Contribution>();
+    check::<MessagingRetention>();
 }
 
 #[test]
@@ -201,6 +197,10 @@ fn initial_states_match_model() {
     assert_eq!(
         Contribution::state_label(Contribution::INITIAL),
         Model::contribution().initial
+    );
+    assert_eq!(
+        MessagingRetention::state_label(MessagingRetention::INITIAL),
+        Model::messaging_retention().initial
     );
 }
 
@@ -219,6 +219,7 @@ fn single_step_is_exhaustively_equal_to_model() {
     }
     check::<Authorization>(&Model::authorization());
     check::<Contribution>(&Model::contribution());
+    check::<MessagingRetention>(&Model::messaging_retention());
 }
 
 #[test]
@@ -226,6 +227,7 @@ fn random_sequences_agree_with_reference_model() {
     let mut rng = TestRng(0x5EED_0005);
     let auth = Model::authorization();
     let contrib = Model::contribution();
+    let retention = Model::messaging_retention();
     for _ in 0..CASES {
         let n = rng.below(9);
         let a: Vec<&str> = (0..n)
@@ -236,6 +238,14 @@ fn random_sequences_agree_with_reference_model() {
             .map(|_| contrib.events[rng.below(contrib.events.len())])
             .collect();
         assert_eq!(impl_run::<Contribution>(&c), contrib.run(&c), "{c:?}");
+        let r: Vec<&str> = (0..n)
+            .map(|_| retention.events[rng.below(retention.events.len())])
+            .collect();
+        assert_eq!(
+            impl_run::<MessagingRetention>(&r),
+            retention.run(&r),
+            "{r:?}"
+        );
     }
 }
 
@@ -263,35 +273,60 @@ fn terminal_states_absorb_every_event() {
     }
     check::<Authorization>(&Model::authorization(), &mut rng);
     check::<Contribution>(&Model::contribution(), &mut rng);
+    check::<MessagingRetention>(&Model::messaging_retention(), &mut rng);
 }
 
 #[test]
 fn random_token_streams_never_panic_and_decode_fails_closed() {
     let mut rng = TestRng(0x5EED_0007);
-    let junk = [
+    let auth = Model::authorization();
+    let contrib = Model::contribution();
+    let retention = Model::messaging_retention();
+    let pool = [
+        // Valid events across machines
+        "issued",
+        "consumed",
+        "expired",
+        "revoked",
+        "validated",
+        "included",
+        "rejected",
+        "superseded",
+        "expire",
+        "purge",
+        // Junk and initial-only state names that must fail decode closed
         "",
         "bogus",
         "Issued",
         "submitted",
         "created",
+        "retained",
+        "expired_purge_eligible",
+        "purged",
         " consumed",
         "\u{0}",
     ];
+
+    fn assert_decode_invariant<M: Machine>(model: &Model, tokens: &[&str]) {
+        let got = impl_run::<M>(tokens);
+        let all_known = tokens.iter().all(|t| model.events.contains(t));
+        if all_known {
+            assert_eq!(got, model.run(tokens), "tokens={tokens:?}");
+        } else {
+            assert_eq!(
+                got,
+                Err("UNKNOWN_EVENT"),
+                "unknown token did not fail closed with UNKNOWN_EVENT: tokens={tokens:?}"
+            );
+        }
+    }
+
     for _ in 0..CASES {
         let n = rng.below(10);
-        let pool_len = Authorization::EVENTS.len() + junk.len();
-        let tokens: Vec<&str> = (0..n)
-            .map(|_| {
-                let k = rng.below(pool_len);
-                if k < Authorization::EVENTS.len() {
-                    Authorization::event_label(Authorization::EVENTS[k])
-                } else {
-                    junk[k - Authorization::EVENTS.len()]
-                }
-            })
-            .collect();
-        let _ = impl_run::<Authorization>(&tokens);
-        let _ = impl_run::<Contribution>(&tokens);
+        let tokens: Vec<&str> = (0..n).map(|_| pool[rng.below(pool.len())]).collect();
+        assert_decode_invariant::<Authorization>(&auth, &tokens);
+        assert_decode_invariant::<Contribution>(&contrib, &tokens);
+        assert_decode_invariant::<MessagingRetention>(&retention, &tokens);
     }
 }
 
@@ -313,6 +348,27 @@ fn explicit_reason_mapping() {
     );
     assert_eq!(
         transition::<Contribution>(ContribState::Validated, ContribEvent::Validated)
+            .unwrap_err()
+            .reason()
+            .as_str(),
+        "INVALID_TRANSITION"
+    );
+    assert_eq!(
+        transition::<MessagingRetention>(RetentionState::Retained, RetentionEvent::Purge)
+            .unwrap_err()
+            .reason()
+            .as_str(),
+        "INVALID_TRANSITION"
+    );
+    assert_eq!(
+        transition::<MessagingRetention>(RetentionState::Purged, RetentionEvent::Expire)
+            .unwrap_err()
+            .reason()
+            .as_str(),
+        "INVALID_TRANSITION"
+    );
+    assert_eq!(
+        transition::<MessagingRetention>(RetentionState::Purged, RetentionEvent::Purge)
             .unwrap_err()
             .reason()
             .as_str(),

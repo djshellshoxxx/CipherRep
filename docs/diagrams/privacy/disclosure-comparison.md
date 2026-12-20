@@ -1,16 +1,18 @@
 # Conventional versus private reputation
 
-> **Conceptual diagram — implementation-independent.** This is intended behavior, not a claim that cryptographic construction or deployment choices have been finalized.
+> **Illustrative conceptual comparison — implementation-independent.** This diagram illustrates an intended privacy goal, not an implemented property or a claim that cryptographic construction, leakage policy (D5), or completeness (D1) have been finalized.
 
 ```mermaid
 flowchart LR
- subgraph Conventional
+ subgraph Conventional["Conventional (illustrative)"]
  A["👤 User"] --> B["📜 Public ratings and transaction history"]
  B --> C["🏪 Receiving platform"]
  end
- subgraph CipherRep
+ subgraph CipherRep["CipherRep (illustrative goal — D1/D3/D5 UNRESOLVED)"]
  D["👤 Holder"] --> E["🔒 Threshold proof"]
+ I["🏪 Issuer trust and snapshot root (D1/D2 UNRESOLVED)"] --> E
  E --> F["🛡️ Receiving verifier"]
+ L["⚠️ Caveat: public count, issuer, and completeness leakage unresolved (D1/D5)"] -. caveat .-> F
  end
 ```
 

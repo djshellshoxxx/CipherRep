@@ -1,0 +1,78 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "pipe-encoding-lifecycle-wrong-event",
+  "profile": "P10-pipeline",
+  "kind": "pipeline-mock",
+  "input": {
+    "version": {
+      "local": {
+        "major": 1,
+        "known_critical": [
+          "policy-id",
+          "audience"
+        ]
+      },
+      "message": {
+        "major": 1,
+        "minor": 0,
+        "critical": [
+          "policy-id"
+        ]
+      }
+    },
+    "policy": {
+      "verifier": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "allowed_suites": [
+          "suite-a"
+        ],
+        "audience_id": "verifier-1"
+      },
+      "presentation": {
+        "policy_id": "market-trade-v1",
+        "domain_id": "marketplace.trade",
+        "suite_id": "suite-a",
+        "audience_id": "verifier-1"
+      }
+    },
+    "freshness": {
+      "now": 1500,
+      "verifier": {
+        "max_snapshot_age": 100,
+        "seen_challenges": [
+          "c-old"
+        ]
+      },
+      "presentation": {
+        "issued_at": 1000,
+        "expires_at": 2000,
+        "snapshot_time": 1450,
+        "challenge_id": "c-new"
+      }
+    },
+    "lifecycle": [
+      {
+        "machine": "authorization",
+        "events": [
+          "validated"
+        ]
+      }
+    ],
+    "arithmetic": {
+      "ratings": [
+        95,
+        90,
+        85
+      ],
+      "threshold": 90,
+      "minimum_count": 3
+    }
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:24",
+  "notes": "Event token 'validated' is not defined by authorization machine -> INVALID_ENCODING. Noncryptographic mock fixture; CONTINUE is not a verifier outcome and never authorizes a cryptographic VALID claim."
+}

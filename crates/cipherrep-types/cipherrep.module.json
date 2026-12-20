@@ -1,0 +1,48 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-types",
+  "version": "0.1.0",
+  "layer": "contract",
+  "publicInterfaces": [
+    "src/lib.rs"
+  ],
+  "dependencies": {
+    "workspace": [],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p cipherrep-types --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-types --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

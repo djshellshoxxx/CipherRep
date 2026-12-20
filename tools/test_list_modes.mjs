@@ -9,14 +9,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "check_fixtures.mjs");
-const EXPECTED_COUNT = 107;
+const fixturesRoot = join(here, "..", "tests", "fixtures");
+function countFixtures(dir) {
+  let n = 0;
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) {
+      if (name !== "schema") n += countFixtures(p);
+    } else if (name.endsWith(".json")) {
+      n++;
+    }
+  }
+  return n;
+}
+const EXPECTED_COUNT = countFixtures(fixturesRoot);
+assert.ok(EXPECTED_COUNT >= 107, `expected at least 107 baseline fixtures, found ${EXPECTED_COUNT}`);
 
 const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
 const lines = (out) => out.split("\n").filter((l) => l !== "");
@@ -43,7 +57,7 @@ const arithBody = (ratings, threshold, minimum_count, expected) => JSON.stringif
   notes: "NONCRYPTOGRAPHIC test-only mock fixture",
 });
 
-test("--list prints exactly 107 TSV lines and exits 0", () => {
+test(`--list prints exactly ${EXPECTED_COUNT} TSV lines and exits 0`, () => {
   const r = run(["--list"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(lines(r.stdout).length, EXPECTED_COUNT);
@@ -123,7 +137,7 @@ test("--list on fixture dir with no fixtures prints nothing and exits 0", () => 
   }
 });
 
-test("normal mode unchanged: 107 checked, 0 findings, exit 0", () => {
+test(`normal mode unchanged: ${EXPECTED_COUNT} checked, 0 findings, exit 0`, () => {
   const r = run([]);
   assert.equal(r.status, 0, r.stdout);
   assert.equal(r.stdout.trim(), `node: checked ${EXPECTED_COUNT} fixture(s); 0 finding(s)`);

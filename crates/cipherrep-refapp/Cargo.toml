@@ -1,0 +1,16 @@
+[package]
+name = "cipherrep-refapp"
+description = "Composition: noncryptographic Stage R-B reference application CLI and library over cipherrep-sdk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cipherrep-sdk = { path = "../cipherrep-sdk" }
+serde = "1.0.230"
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

@@ -10,10 +10,12 @@
 
 pub mod freshness;
 pub mod ident;
+pub mod pipeline;
 pub mod policy;
 pub mod version;
 
 pub use freshness::{ChallengeStore, Presentation, check_freshness};
 pub use ident::{Identifier, Instant};
+pub use pipeline::{VerifierGateInput, check_noncrypto_pipeline, check_verifier_pipeline};
 pub use policy::{PresentedBinding, VerifierPolicy, check_policy_binding};
 pub use version::{LocalVersion, MessageVersion, check_version_gate};

@@ -1,0 +1,320 @@
+//! End-to-end noncryptographic verification pipeline (P10-pipeline, PROVISIONAL).
+//!
+//! Composes verifier-domain gates (P06 version gate, P02 policy binding, P02
+//! freshness/replay) and optional downstream domain gate outcomes (P05 lifecycle
+//! preconditions and R0 arithmetic threshold) in deterministic fail-closed order.
+//!
+//! NONCRYPTOGRAPHIC: this module never verifies signatures, zero-knowledge proofs,
+//! ciphertexts, or snapshot completeness. Even when every noncryptographic gate
+//! passes, [`check_verifier_pipeline`] and [`check_noncrypto_pipeline`] return
+//! `Status::Continue` with `reason: None` and NEVER emit `Status::Valid`.
+//! Cryptographic verification remains gated on open owner decisions D1/D3/D4.
+
+use crate::freshness::{ChallengeStore, Presentation, check_freshness};
+use crate::ident::Instant;
+use crate::policy::{PresentedBinding, VerifierPolicy, check_policy_binding};
+use crate::version::{LocalVersion, MessageVersion, check_version_gate};
+use cipherrep_types::{Outcome, Reason, Status};
+
+/// Typed inputs to the verifier-domain noncryptographic gate sequence
+/// (P06 version gate -> P02 policy binding -> P02 freshness and replay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifierGateInput<'a> {
+    /// Verifier-side major version and known critical fields (P06).
+    pub local_version: LocalVersion<'a>,
+    /// Incoming message version header (P06).
+    pub message_version: MessageVersion<'a>,
+    /// Verifier-selected policy, domain, audience and suite allowlist (P02).
+    pub verifier_policy: VerifierPolicy<'a>,
+    /// Binding fields carried by the presentation (P02).
+    pub presented_binding: PresentedBinding<'a>,
+    /// Verifier current tick (injected; no clock).
+    pub now: Instant,
+    /// Presentation timing window and challenge (P02).
+    pub presentation: Presentation<'a>,
+    /// Maximum acceptable snapshot age (inclusive).
+    pub max_snapshot_age: u64,
+}
+
+/// Evaluate the verifier-domain noncryptographic gates in deterministic
+/// fail-closed order (PROVISIONAL):
+///
+/// 1. Version gate (P06: exact major match, then unknown critical fields)
+/// 2. Policy binding (P02: suite allowlist -> domain -> policy -> audience)
+/// 3. Freshness and replay (P02: not-yet-valid -> expired -> snapshot age -> replay)
+///
+/// Returns `Status::Continue` with `reason: None` only when all three gates pass.
+/// Never returns `Status::Valid`.
+#[must_use]
+pub fn check_verifier_pipeline<S: ChallengeStore + ?Sized>(
+    input: &VerifierGateInput<'_>,
+    store: &S,
+) -> Outcome {
+    let version = check_version_gate(&input.local_version, &input.message_version);
+    if version.status != Status::Continue || version.reason.is_some() {
+        return version;
+    }
+    let policy = check_policy_binding(&input.verifier_policy, &input.presented_binding);
+    if policy.status != Status::Continue || policy.reason.is_some() {
+        return policy;
+    }
+    check_freshness(
+        input.now,
+        &input.presentation,
+        input.max_snapshot_age,
+        store,
+    )
+}
+
+/// Compose the full P10 noncryptographic verification pipeline in deterministic
+/// fail-closed order (PROVISIONAL):
+///
+/// 1. Verifier gates via [`check_verifier_pipeline`] (P06 version -> P02 policy -> P02 freshness)
+/// 2. Optional lifecycle precondition outcomes (P05: authorization and/or contribution traces);
+///    every provided outcome must be `Status::Continue` with `reason: None`, otherwise fails
+///    closed with the first non-continuing outcome.
+/// 3. R0 arithmetic threshold outcome (`N >= M`, `S >= T * N`, ratings in `0..=100`).
+///
+/// **Non-overclaim invariant:** When all noncryptographic gates pass (even when the
+/// R0 arithmetic gate itself returns `Status::Valid`), this pipeline ALWAYS returns
+/// `Outcome::new(Status::Continue, None)` and NEVER emits `Status::Valid`.
+/// Cryptographic proof, signature and completeness verification remain gated on D1/D3/D4.
+#[must_use]
+pub fn check_noncrypto_pipeline<S, L, A>(
+    verifier: &VerifierGateInput<'_>,
+    store: &S,
+    lifecycle_gates: L,
+    arithmetic_gate: A,
+) -> Outcome
+where
+    S: ChallengeStore + ?Sized,
+    L: IntoIterator<Item = Outcome>,
+    A: FnOnce() -> Outcome,
+{
+    let verifier_outcome = check_verifier_pipeline(verifier, store);
+    if verifier_outcome.status != Status::Continue || verifier_outcome.reason.is_some() {
+        return verifier_outcome;
+    }
+    for gate in lifecycle_gates {
+        match (gate.status, gate.reason) {
+            (Status::Continue, None) => {}
+            (Status::Valid, _) | (Status::Continue, Some(_)) => {
+                return Outcome::invalid(Reason::InvalidEncoding);
+            }
+            _ => return gate,
+        }
+    }
+    let arith = arithmetic_gate();
+    match (arith.status, arith.reason) {
+        (Status::Valid | Status::Continue, None) => Outcome::new(Status::Continue, None),
+        (Status::Valid | Status::Continue, Some(_)) => Outcome::invalid(Reason::InvalidEncoding),
+        _ => arith,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::ident::Identifier;
+
+    struct Seen<'a>(&'a [&'a str]);
+
+    impl ChallengeStore for Seen<'_> {
+        fn has_seen(&self, challenge: Identifier<'_>) -> bool {
+            self.0.iter().any(|s| *s == challenge.as_str())
+        }
+    }
+
+    fn id(s: &str) -> Identifier<'_> {
+        Identifier::new(s).unwrap()
+    }
+
+    fn t(v: i64) -> Instant {
+        Instant::new(v).unwrap()
+    }
+
+    struct Fixture<'a> {
+        known: Vec<Identifier<'a>>,
+        critical: Vec<Identifier<'a>>,
+        suites: Vec<Identifier<'a>>,
+    }
+
+    fn base_fixture<'a>() -> Fixture<'a> {
+        Fixture {
+            known: vec![id("policy-id")],
+            critical: vec![id("policy-id")],
+            suites: vec![id("suite-a")],
+        }
+    }
+
+    fn valid_input<'a>(f: &'a Fixture<'a>) -> VerifierGateInput<'a> {
+        VerifierGateInput {
+            local_version: LocalVersion::new(1, &f.known),
+            message_version: MessageVersion::new(1, 0, &f.critical),
+            verifier_policy: VerifierPolicy::new(
+                id("market-trade-v1"),
+                id("marketplace.trade"),
+                id("verifier-1"),
+                &f.suites,
+            ),
+            presented_binding: PresentedBinding::new(
+                id("market-trade-v1"),
+                id("marketplace.trade"),
+                id("suite-a"),
+                id("verifier-1"),
+            ),
+            now: t(1500),
+            presentation: Presentation::new(t(1000), t(2000), t(1450), id("c-new")).unwrap(),
+            max_snapshot_age: 100,
+        }
+    }
+
+    #[test]
+    fn all_gates_pass_yields_continue_never_valid() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let store = Seen(&["c-old"]);
+        let out = check_noncrypto_pipeline(
+            &inp,
+            &store,
+            [Outcome::new(Status::Continue, None)],
+            Outcome::valid,
+        );
+        assert_eq!(out, Outcome::new(Status::Continue, None));
+        assert_ne!(out.status, Status::Valid);
+    }
+
+    #[test]
+    fn version_gate_precedes_policy_freshness_lifecycle_and_arithmetic() {
+        let f = base_fixture();
+        let mut inp = valid_input(&f);
+        inp.message_version = MessageVersion::new(2, 0, &f.critical);
+        inp.presented_binding = PresentedBinding::new(
+            id("wrong-policy"),
+            id("wrong-domain"),
+            id("wrong-suite"),
+            id("wrong-aud"),
+        );
+        inp.now = t(2500);
+        let out = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&["c-new"]),
+            [Outcome::invalid(Reason::DuplicateAuthorization)],
+            || Outcome::invalid(Reason::PolicyMismatch),
+        );
+        assert_eq!(
+            out,
+            Outcome::new(Status::Unsupported, Some(Reason::UnsupportedVersion))
+        );
+    }
+
+    #[test]
+    fn policy_gate_precedes_freshness_lifecycle_and_arithmetic() {
+        let f = base_fixture();
+        let mut inp = valid_input(&f);
+        inp.presented_binding = PresentedBinding::new(
+            id("market-trade-v1"),
+            id("marketplace.trade"),
+            id("suite-a"),
+            id("verifier-2"),
+        );
+        inp.now = t(2500);
+        let out = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&["c-new"]),
+            [Outcome::invalid(Reason::InvalidTransition)],
+            || Outcome::invalid(Reason::PolicyMismatch),
+        );
+        assert_eq!(out, Outcome::invalid(Reason::AudienceMismatch));
+    }
+
+    #[test]
+    fn freshness_gate_precedes_lifecycle_and_arithmetic() {
+        let f = base_fixture();
+        let mut inp = valid_input(&f);
+        inp.now = t(2000);
+        let out = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&["c-new"]),
+            [Outcome::invalid(Reason::InvalidTransition)],
+            || Outcome::invalid(Reason::PolicyMismatch),
+        );
+        assert_eq!(
+            out,
+            Outcome::new(Status::Stale, Some(Reason::ExpiredPresentation))
+        );
+    }
+
+    #[test]
+    fn lifecycle_gate_precedes_arithmetic_and_short_circuits() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let mut arith_called = false;
+        let out = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&[]),
+            [
+                Outcome::new(Status::Continue, None),
+                Outcome::invalid(Reason::DuplicateAuthorization),
+            ],
+            || {
+                arith_called = true;
+                Outcome::invalid(Reason::PolicyMismatch)
+            },
+        );
+        assert_eq!(out, Outcome::invalid(Reason::DuplicateAuthorization));
+        assert!(
+            !arith_called,
+            "arithmetic gate must not run after lifecycle failure"
+        );
+    }
+
+    #[test]
+    fn arithmetic_failure_surfaces_when_earlier_gates_pass() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let out = check_noncrypto_pipeline(&inp, &Seen(&[]), [], || {
+            Outcome::invalid(Reason::PolicyMismatch)
+        });
+        assert_eq!(out, Outcome::invalid(Reason::PolicyMismatch));
+    }
+
+    #[test]
+    fn malformed_passing_status_with_reason_fails_closed() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let out = check_noncrypto_pipeline(&inp, &Seen(&[]), [], || {
+            Outcome::new(Status::Valid, Some(Reason::PolicyMismatch))
+        });
+        assert_eq!(out, Outcome::invalid(Reason::InvalidEncoding));
+    }
+
+    #[test]
+    fn lifecycle_gate_valid_status_fails_closed_non_overclaim() {
+        let f = base_fixture();
+        let inp = valid_input(&f);
+        let out = check_noncrypto_pipeline(&inp, &Seen(&[]), [Outcome::valid()], Outcome::valid);
+        assert_eq!(out, Outcome::invalid(Reason::InvalidEncoding));
+        assert_ne!(out.status, Status::Valid);
+
+        let out_with_reason = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&[]),
+            [Outcome::new(Status::Valid, Some(Reason::InvalidTransition))],
+            Outcome::valid,
+        );
+        assert_eq!(out_with_reason, Outcome::invalid(Reason::InvalidEncoding));
+
+        let out_cont_reason = check_noncrypto_pipeline(
+            &inp,
+            &Seen(&[]),
+            [Outcome::new(
+                Status::Continue,
+                Some(Reason::InvalidTransition),
+            )],
+            Outcome::valid,
+        );
+        assert_eq!(out_cont_reason, Outcome::invalid(Reason::InvalidEncoding));
+    }
+}

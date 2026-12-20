@@ -1,0 +1,53 @@
+# Isolated experimental secure communications & expiring messaging workspace (CR-COM-001).
+# Standalone `[workspace]` prevents inclusion in the root noncryptographic Cargo workspace (D3 gate).
+# Qualification status: experimental-unqualified (NOT for production use).
+
+[workspace]
+
+[package]
+name = "cipherrep-comms"
+description = "Isolated experimental secure communications, optional forward-secret ratchet, and authenticated expiring messaging compartment (CR-COM-001, experimental-unqualified)."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+# owner has not selected a license
+license = "UNLICENSED"
+publish = false
+
+[features]
+default = []
+# Enables OS-backed cryptographic randomness via `rand_core::OsRng`.
+os-rng = ["rand_core/getrandom"]
+# Strictly gated, unqualified one-time pad research skeleton (CR-COM-001). Disabled by default.
+experimental-otp-research = ["dep:hmac"]
+
+[dependencies]
+# Direct Cargo feature unification (AUD-004): enables `zeroize` on transitive AES-256,
+# GHASH, POLYVAL, and Poly1305 crates so expanded round keys and MAC states wipe on drop.
+aes = { version = "0.8.4", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+ghash = { version = "0.5.1", default-features = false, features = ["zeroize"] }
+hkdf = { version = "0.12.4", default-features = false }
+hmac = { version = "0.12.1", default-features = false, optional = true }
+poly1305 = { version = "0.8.0", default-features = false, features = ["zeroize"] }
+polyval = { version = "0.6.2", default-features = false, features = ["zeroize"] }
+rand_core = { version = "0.6.4", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

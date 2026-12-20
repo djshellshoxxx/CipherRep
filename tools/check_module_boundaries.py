@@ -10,7 +10,7 @@ the rest are printed as NOT AUTOMATED on every run.
 Rule codes:
   B1 cycle in workspace graph (normal, build and dev edges)
   B2 workspace crate without a known layer, unknown layer name, or stale layers.json entry
-  B3 forbidden layer edge. Allowed: domain->contract; tooling->domain,contract; contract->nothing
+  B3 forbidden layer edge. Allowed: contract->nothing; domain->contract; adapter->contract,domain; composition->contract,domain,adapter; tooling->contract,domain,adapter,composition
   B4 path dependency outside the workspace
   B5 domain crate with a normal/build dependency on a denied platform/network/random crate
   B6 contract crate with a normal/build external dependency not in contract_external_allowlist
@@ -30,13 +30,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LAYERS = ROOT / "crates" / "layers.json"
 DEFAULT_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
-LAYERS = ("contract", "domain", "tooling")
-ALLOWED = {"contract": frozenset(), "domain": frozenset({"contract"}),
-           "tooling": frozenset({"domain", "contract"})}
+LAYERS = ("contract", "domain", "adapter", "composition", "tooling")
+ALLOWED = {
+    "contract": frozenset(),
+    "domain": frozenset({"contract"}),
+    "adapter": frozenset({"contract", "domain"}),
+    "composition": frozenset({"contract", "domain", "adapter"}),
+    "tooling": frozenset({"contract", "domain", "adapter", "composition"}),
+}
 RUNTIME_KINDS = frozenset({"normal", "build"})
 NOT_AUTOMATED = [
     "R3 contract std/foundational allowlist beyond layers.json contract_external_allowlist (manifest intent)",
-    "R5/R6 adapter and composition layers (not in this tree's layer map)",
+    "R5/R6 port-level adapter scoping and entrypoint-only composition semantics (layer-level edges automated in B3)",
     "R7 deep imports and publicInterfaces (no publicInterfaces in manifests)",
     "R10 manifest-to-cargo dependency parity (cargo metadata is the single source here)",
     "R11 license decision (tools/check_licenses.py; UNLICENSED is an owner decision)",

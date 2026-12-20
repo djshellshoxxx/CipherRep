@@ -31,6 +31,8 @@ SAFE_MAX = 2**53 - 1  # I-JSON (RFC 7493) integer range; PROVISIONAL for fixture
 
 
 def _integer(s):
+    if s == "-0":
+        raise ValueError("negative zero (-0) is not permitted in strict I-JSON")
     n = int(s)
     if not -SAFE_MAX <= n <= SAFE_MAX:
         raise ValueError(f"integer outside safe integer range [-(2^53-1), 2^53-1]: {s}")
@@ -59,6 +61,21 @@ def _no_constant(name):
     raise ValueError(f"non-JSON constant {name}")
 
 
+def _reject_lone_surrogates(root):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in node):
+                raise ValueError("lone UTF-16 surrogate is not permitted in strict I-JSON")
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                stack.append(k)
+                stack.append(v)
+
+
 def load_strict(data):
     """Invalid UTF-8 is INVALID JSON (PROVISIONAL, see tests/README.md)."""
     try:
@@ -70,8 +87,13 @@ def load_strict(data):
 
 def _load_strict_text(text):
     """Parse fixture JSON, failing closed on the strictness rules above."""
-    return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
-                      parse_float=_fraction_or_exponent, parse_constant=_no_constant)
+    try:
+        parsed = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_int=_integer,
+                            parse_float=_fraction_or_exponent, parse_constant=_no_constant)
+    except RecursionError:
+        raise ValueError("JSON nesting depth exceeds maximum limit") from None
+    _reject_lone_surrogates(parsed)
+    return parsed
 
 
 def is_int(x):
@@ -99,25 +121,35 @@ def evaluate_gate(inp):
     local, msg = inp.get("local"), inp.get("message")
     if not isinstance(local, dict) or not isinstance(msg, dict):
         return "INVALID", "INVALID_ENCODING"
+    local_major = local.get("major")
+    known = local.get("known_critical") if "known_critical" in local else []
     major, minor, crit = msg.get("major"), msg.get("minor"), msg.get("critical")
-    if not (is_int(major) and major >= 0 and is_int(minor) and minor >= 0):
+    if not (is_int(local_major) and local_major >= 0
+            and is_int(major) and major >= 0 and is_int(minor) and minor >= 0):
         return "INVALID", "INVALID_ENCODING"
-    if not isinstance(crit, list) or not all(isinstance(c, str) for c in crit):
+    if not isinstance(crit, list) or not all(isinstance(c, str) and c != "" for c in crit):
         return "INVALID", "INVALID_ENCODING"
-    if major != local.get("major"):
+    if not isinstance(known, list) or not all(isinstance(k, str) and k != "" for k in known):
+        return "INVALID", "INVALID_ENCODING"
+    if major != local_major:
         return "UNSUPPORTED", "UNSUPPORTED_VERSION"
-    known = local.get("known_critical", [])
-    if not isinstance(known, list) or not all(isinstance(k, str) for k in known):
-        return "INVALID", "INVALID_ENCODING"
     if any(c not in known for c in crit):
         return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
     return "CONTINUE", None
 
 
 LIFECYCLE = {
-    "authorization": ("created", {"created": {"issued"}, "issued": {"consumed", "expired", "revoked"}}),
-    "contribution": ("submitted", {"submitted": {"validated"}, "validated": {"included", "rejected"},
-                                   "included": {"superseded", "revoked"}}),
+    "authorization": (
+        "created",
+        {"issued", "consumed", "expired", "revoked"},
+        {"created": {"issued"}, "issued": {"consumed", "expired", "revoked"}},
+    ),
+    "contribution": (
+        "submitted",
+        {"validated", "included", "rejected", "superseded", "revoked"},
+        {"submitted": {"validated"}, "validated": {"included", "rejected"},
+         "included": {"superseded", "revoked"}},
+    ),
 }
 
 
@@ -126,12 +158,11 @@ def evaluate_lifecycle(inp):
     machine, events = inp.get("machine"), inp.get("events")
     if not isinstance(machine, str) or machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
         return "INVALID", "INVALID_ENCODING", None
-    start, edges = LIFECYCLE[machine]
-    states = set(edges) | {t for ts in edges.values() for t in ts}
+    start, valid_events, edges = LIFECYCLE[machine]
+    if not all(e in valid_events for e in events):
+        return "INVALID", "INVALID_ENCODING", None
     state = start
     for e in events:
-        if e not in states:
-            return "INVALID", "INVALID_ENCODING", None
         if e not in edges.get(state, set()):
             if machine == "authorization" and state == "consumed" and e == "consumed":
                 return "INVALID", "DUPLICATE_AUTHORIZATION", None
@@ -170,9 +201,9 @@ def evaluate_freshness(inp):
         return "INVALID", "INVALID_ENCODING"
     iat, exp, snap, cid = (pres.get(k) for k in ("issued_at", "expires_at", "snapshot_time", "challenge_id"))
     maxage, seen = ver.get("max_snapshot_age"), ver.get("seen_challenges")
-    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp < iat:
+    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp <= iat:
         return "INVALID", "INVALID_ENCODING"
-    if not (isinstance(cid, str) and cid != "") or not isinstance(seen, list) or not all(isinstance(c, str) for c in seen):
+    if not (isinstance(cid, str) and cid != "") or not isinstance(seen, list) or not all(isinstance(c, str) and c != "" for c in seen):
         return "INVALID", "INVALID_ENCODING"
     if now < iat or snap > now:
         return "INVALID", "NOT_YET_VALID"
@@ -183,6 +214,187 @@ def evaluate_freshness(inp):
     if cid in seen:
         return "INVALID", "REPLAYED_CHALLENGE"
     return "CONTINUE", None
+
+
+def _only_keys(obj, allowed):
+    return isinstance(obj, dict) and set(obj).issubset(allowed)
+
+
+def _ident(x):
+    return isinstance(x, str) and x != ""
+
+
+def _ident_list(x):
+    return isinstance(x, list) and all(_ident(i) for i in x)
+
+
+def evaluate_pipeline(inp):
+    """P10 end-to-end noncryptographic verification pipeline (mock, PROVISIONAL).
+
+    Validates all sub-object encodings first, then runs version -> policy ->
+    freshness -> optional lifecycle -> R0 arithmetic in fail-closed order.
+    All-pass MUST return CONTINUE (never VALID; crypto gated on D1/D3/D4).
+    """
+    if not _only_keys(inp, {"version", "policy", "freshness", "lifecycle", "arithmetic"}):
+        return "INVALID", "INVALID_ENCODING"
+    ver_blk = inp.get("version")
+    pol_blk = inp.get("policy")
+    fr_blk = inp.get("freshness")
+    arith_blk = inp.get("arithmetic")
+    if not (_only_keys(ver_blk, {"local", "message"})
+            and _only_keys(pol_blk, {"verifier", "presentation"})
+            and _only_keys(fr_blk, {"now", "verifier", "presentation"})
+            and _only_keys(arith_blk, {"ratings", "threshold", "minimum_count"})):
+        return "INVALID", "INVALID_ENCODING"
+
+    # 1. Decode version (P06)
+    loc, msg = ver_blk.get("local"), ver_blk.get("message")
+    if not (_only_keys(loc, {"major", "known_critical"})
+            and _only_keys(msg, {"major", "minor", "critical"})):
+        return "INVALID", "INVALID_ENCODING"
+    loc_major = loc.get("major")
+    known = loc.get("known_critical") if "known_critical" in loc else []
+    msg_major, msg_minor, crit = msg.get("major"), msg.get("minor"), msg.get("critical")
+    if not (is_int(loc_major) and loc_major >= 0 and _ident_list(known)
+            and is_int(msg_major) and msg_major >= 0
+            and is_int(msg_minor) and msg_minor >= 0 and _ident_list(crit)):
+        return "INVALID", "INVALID_ENCODING"
+
+    # 2. Decode policy binding (P02)
+    pv, pp = pol_blk.get("verifier"), pol_blk.get("presentation")
+    if not (_only_keys(pv, {"policy_id", "domain_id", "allowed_suites", "audience_id"})
+            and _only_keys(pp, {"policy_id", "domain_id", "suite_id", "audience_id"})):
+        return "INVALID", "INVALID_ENCODING"
+    p_ids = [pv.get(k) for k in POLICY_KEYS] + [pp.get(k) for k in POLICY_KEYS + ("suite_id",)]
+    allowed_suites = pv.get("allowed_suites")
+    if not all(_ident(i) for i in p_ids) or not _ident_list(allowed_suites):
+        return "INVALID", "INVALID_ENCODING"
+
+    # 3. Decode freshness (P02) — half-open [issued_at, expires_at) requires expires_at > issued_at
+    now = fr_blk.get("now")
+    fv, fp = fr_blk.get("verifier"), fr_blk.get("presentation")
+    if not (_only_keys(fv, {"max_snapshot_age", "seen_challenges"})
+            and _only_keys(fp, {"issued_at", "expires_at", "snapshot_time", "challenge_id"})):
+        return "INVALID", "INVALID_ENCODING"
+    iat, exp, snap, cid = (fp.get(k) for k in ("issued_at", "expires_at", "snapshot_time", "challenge_id"))
+    maxage, seen = fv.get("max_snapshot_age"), fv.get("seen_challenges")
+    if not all(is_int(x) and x >= 0 for x in (now, iat, exp, snap, maxage)) or exp <= iat:
+        return "INVALID", "INVALID_ENCODING"
+    if not _ident(cid) or not _ident_list(seen):
+        return "INVALID", "INVALID_ENCODING"
+
+    # 4. Decode optional lifecycle preconditions (P05)
+    lc_results = []
+    if "lifecycle" in inp:
+        lc_entries = inp["lifecycle"]
+        if not isinstance(lc_entries, list):
+            return "INVALID", "INVALID_ENCODING"
+        for entry in lc_entries:
+            if not _only_keys(entry, {"machine", "events"}):
+                return "INVALID", "INVALID_ENCODING"
+            st, rs, _ = evaluate_lifecycle(entry)
+            if st == "INVALID" and rs == "INVALID_ENCODING":
+                return "INVALID", "INVALID_ENCODING"
+            lc_results.append((st, rs))
+
+    # 5. Decode arithmetic (R0) including encoding bounds before executing gates
+    ratings = arith_blk.get("ratings")
+    t, m = arith_blk.get("threshold"), arith_blk.get("minimum_count")
+    if not isinstance(ratings, list) or not is_int(t) or not is_int(m):
+        return "INVALID", "INVALID_ENCODING"
+    if not all(is_int(r) and 0 <= r <= 100 for r in ratings):
+        return "INVALID", "INVALID_ENCODING"
+    if not (0 <= t <= 100) or m < 1 or len(ratings) > MAX_N:
+        return "INVALID", "INVALID_ENCODING"
+
+    # Gate 1: version
+    if msg_major != loc_major:
+        return "UNSUPPORTED", "UNSUPPORTED_VERSION"
+    if any(c not in known for c in crit):
+        return "UNSUPPORTED", "UNSUPPORTED_CRITICAL_FIELD"
+
+    # Gate 2: policy binding
+    if pp["suite_id"] not in allowed_suites:
+        return "UNSUPPORTED", "UNSUPPORTED_SUITE"
+    if pp["domain_id"] != pv["domain_id"] or pp["policy_id"] != pv["policy_id"]:
+        return "INVALID", "POLICY_MISMATCH"
+    if pp["audience_id"] != pv["audience_id"]:
+        return "INVALID", "AUDIENCE_MISMATCH"
+
+    # Gate 3: freshness & replay
+    if now < iat or snap > now:
+        return "INVALID", "NOT_YET_VALID"
+    if now >= exp:
+        return "STALE", "EXPIRED_PRESENTATION"
+    if now - snap > maxage:
+        return "STALE", "STALE_SNAPSHOT"
+    if cid in seen:
+        return "INVALID", "REPLAYED_CHALLENGE"
+
+    # Gate 4: lifecycle preconditions
+    for st, rs in lc_results:
+        if st != "CONTINUE":
+            return st, rs
+
+    # Gate 5: R0 arithmetic (all-pass normalizes to CONTINUE, never VALID)
+    st, rs = evaluate_r0(arith_blk)
+    if st != "VALID":
+        return st, rs
+    return "CONTINUE", None
+
+
+def evaluate_retention(inp):
+    """CR-COM-001 message expiry and evidence retention evaluator (mock, PROVISIONAL)."""
+    if not _only_keys(inp, {"record_class", "policy", "sent_at", "read_at", "now", "requested_action"}):
+        return "INVALID", "INVALID_ENCODING", None
+    rc = inp.get("record_class")
+    act = inp.get("requested_action")
+    pol = inp.get("policy")
+    sent_at, now = inp.get("sent_at"), inp.get("now")
+    read_at = inp.get("read_at") if "read_at" in inp else None
+    if rc not in ("conversational_message", "reputation_evidence"):
+        return "INVALID", "INVALID_ENCODING", None
+    if act not in ("evaluate", "purge"):
+        return "INVALID", "INVALID_ENCODING", None
+    if not (is_int(sent_at) and sent_at >= 0 and is_int(now) and now >= sent_at):
+        return "INVALID", "INVALID_ENCODING", None
+    if read_at is not None and not (is_int(read_at) and sent_at <= read_at <= now):
+        return "INVALID", "INVALID_ENCODING", None
+    if not isinstance(pol, dict):
+        return "INVALID", "INVALID_ENCODING", None
+    mode = pol.get("mode")
+    if mode == "no_expiry":
+        if set(pol) != {"mode"}:
+            return "INVALID", "INVALID_ENCODING", None
+        ttl = None
+    elif mode in ("after_send", "after_read"):
+        if set(pol) != {"mode", "ttl"}:
+            return "INVALID", "INVALID_ENCODING", None
+        ttl = pol.get("ttl")
+        if not (is_int(ttl) and ttl >= 0):
+            return "INVALID", "INVALID_ENCODING", None
+    else:
+        return "INVALID", "INVALID_ENCODING", None
+
+    # CR-COM-001 evidence separation: conversational expiry or purge forbidden on reputation_evidence
+    if rc == "reputation_evidence":
+        if mode != "no_expiry" or act == "purge":
+            return "INVALID", "POLICY_MISMATCH", None
+        return "CONTINUE", None, "retained"
+
+    if mode == "no_expiry":
+        expired = False
+    elif mode == "after_send":
+        expired = now >= sent_at + ttl
+    else:
+        expired = read_at is not None and now >= read_at + ttl
+
+    state = "expired_purge_eligible" if expired else "retained"
+    if act == "evaluate":
+        return "CONTINUE", None, state
+    if state == "expired_purge_eligible":
+        return "CONTINUE", None, "purged"
+    return "INVALID", "INVALID_TRANSITION", None
 
 
 # Reason -> outcome mapping that the spec states (spec/verifier-outcomes.md:7,8,19-24 and
@@ -219,11 +431,24 @@ def check_provenance(doc, rel, errors):
         errors.append(f"{rel}: reason {reason} requires status {REASON_STATUS[reason]}, not {status}")
 
 
-EVALUATORS = {"R0-arithmetic": evaluate_r0, "P06-version-gate": evaluate_gate, "P05-lifecycle": evaluate_lifecycle, "P02-policy-binding": evaluate_policy, "P02-freshness": evaluate_freshness}
-KIND_FOR_PROFILE = {"R0-arithmetic": "arithmetic-mock", "P06-version-gate": "version-gate-mock",
-                    "P05-lifecycle": "lifecycle-mock",
-                    "P02-policy-binding": "policy-binding-mock",
-                    "P02-freshness": "freshness-mock"}
+EVALUATORS = {
+    "R0-arithmetic": evaluate_r0,
+    "P06-version-gate": evaluate_gate,
+    "P05-lifecycle": evaluate_lifecycle,
+    "P02-policy-binding": evaluate_policy,
+    "P02-freshness": evaluate_freshness,
+    "P10-pipeline": evaluate_pipeline,
+    "CR-COM-retention": evaluate_retention,
+}
+KIND_FOR_PROFILE = {
+    "R0-arithmetic": "arithmetic-mock",
+    "P06-version-gate": "version-gate-mock",
+    "P05-lifecycle": "lifecycle-mock",
+    "P02-policy-binding": "policy-binding-mock",
+    "P02-freshness": "freshness-mock",
+    "P10-pipeline": "pipeline-mock",
+    "CR-COM-retention": "retention-mock",
+}
 
 
 def check_schema(doc, schema, where, errors):
@@ -355,8 +580,13 @@ def main(argv):
         if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
             errors.append(f"{rel}: kind does not match profile")
             continue
-        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in ("version-gate-mock", "lifecycle-mock", "policy-binding-mock", "freshness-mock"):
-            errors.append(f"{rel}: CONTINUE only allowed for version-gate, lifecycle, policy-binding and freshness mocks")
+        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in (
+            "version-gate-mock", "lifecycle-mock", "policy-binding-mock",
+            "freshness-mock", "pipeline-mock", "retention-mock",
+        ):
+            errors.append(f"{rel}: CONTINUE only allowed for gate-style mock fixtures")
+        if doc["expected"]["status"] == "VALID" and doc["kind"] in ("pipeline-mock", "retention-mock"):
+            errors.append(f"{rel}: {doc['kind']} must never expect VALID (noncryptographic gate pipeline uses CONTINUE)")
         res = EVALUATORS[doc["profile"]](doc["input"])
         status, reason = res[0], res[1]
         final = res[2] if len(res) > 2 else None

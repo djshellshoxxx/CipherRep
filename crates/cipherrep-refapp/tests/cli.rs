@@ -1,0 +1,419 @@
+//! End-to-end CLI integration tests invoking the compiled `cipherrep-refapp` binary.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use cipherrep_refapp::{MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    fn new(name: &str) -> Self {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("cipherrep-refapp-test-{pid}-{seq}-{name}"));
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_cipherrep-refapp"))
+}
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+}
+
+fn run_cli(args: &[&str]) -> Output {
+    bin().args(args).output().expect("failed to execute binary")
+}
+
+#[test]
+fn help_version_and_onboarding_start_with_mock_banner() {
+    for flag in ["--help", "-h", "--version", "-V"] {
+        let out = run_cli(&[flag]);
+        assert!(out.status.success(), "{flag} failed");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.lines().next(), Some(MOCK_BANNER), "{flag}");
+    }
+
+    let onboard_h = run_cli(&["onboarding"]);
+    assert!(onboard_h.status.success());
+    let h_str = String::from_utf8(onboard_h.stdout).unwrap();
+    assert_eq!(h_str.lines().next(), Some(MOCK_BANNER));
+    assert!(h_str.contains("Holder"));
+    assert!(h_str.contains("Aggregator"));
+    assert!(h_str.contains("Sybil"));
+
+    let onboard_j = run_cli(&["onboarding", "--json"]);
+    assert!(onboard_j.status.success());
+    let j_val: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(onboard_j.stdout).unwrap()).unwrap();
+    assert_eq!(j_val["schema"], MOCK_SCHEMA);
+    assert_eq!(j_val["mode"], MOCK_MODE);
+    assert_eq!(j_val["crypto"], MOCK_CRYPTO);
+    assert!(j_val["suite_id"].is_null());
+    assert_eq!(j_val["banner"], MOCK_BANNER);
+}
+
+#[test]
+fn cli_runs_all_25_scenarios_individually_and_in_all_batch_mode() {
+    let fdir = fixtures_dir();
+    let fdir_str = fdir.to_str().unwrap();
+
+    for n in 1..=25 {
+        let id = format!("DS-{n:03}");
+        // Human mode
+        let h_out = run_cli(&["run-scenario", &id, "--fixtures-dir", fdir_str]);
+        assert!(
+            h_out.status.success(),
+            "scenario {id} human failed: {}",
+            String::from_utf8_lossy(&h_out.stderr)
+        );
+        let h_str = String::from_utf8(h_out.stdout).unwrap();
+        assert_eq!(h_str.lines().next(), Some(MOCK_BANNER), "{id}");
+        assert!(!h_str.contains("status: VALID"), "{id}");
+        assert!(!h_str.contains("status: CONTINUE"), "{id}");
+
+        // JSON mode
+        let j_out = run_cli(&["run-scenario", &id, "--fixtures-dir", fdir_str, "--json"]);
+        assert!(j_out.status.success(), "scenario {id} json failed");
+        let j_val: serde_json::Value =
+            serde_json::from_str(&String::from_utf8(j_out.stdout).unwrap()).unwrap();
+        assert_eq!(j_val["schema"], MOCK_SCHEMA, "{id}");
+        assert_eq!(j_val["mode"], MOCK_MODE, "{id}");
+        assert_eq!(j_val["crypto"], MOCK_CRYPTO, "{id}");
+        assert!(j_val["suite_id"].is_null(), "{id}");
+        assert_eq!(j_val["banner"], MOCK_BANNER, "{id}");
+        assert_eq!(j_val["scenario_id"], id);
+        assert_ne!(j_val["status"], "VALID", "{id}");
+        assert_ne!(j_val["status"], "CONTINUE", "{id}");
+    }
+
+    // Batch --all --json
+    let all_json = run_cli(&[
+        "run-scenario",
+        "--all",
+        "--fixtures-dir",
+        fdir_str,
+        "--json",
+    ]);
+    assert!(all_json.status.success());
+    let batch: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(all_json.stdout).unwrap()).unwrap();
+    assert_eq!(batch["schema"], MOCK_SCHEMA);
+    assert_eq!(batch["scenario_count"], 25);
+    assert_eq!(batch["fixture_backed_count"], 20);
+    assert_eq!(batch["gap_count"], 5);
+    assert_eq!(batch["scenarios"][0]["arithmetic_gate"], "PASS");
+    assert!(batch["scenarios"][0]["status"].is_null());
+    assert_eq!(batch["scenarios"][20]["gap"], "GAP-D");
+    assert_eq!(batch["scenarios"][21]["gap"], "GAP-R");
+    assert_eq!(batch["scenarios"][22]["gap"], "GAP-C");
+    assert_eq!(batch["scenarios"][23]["gap"], "GAP-C");
+    assert_eq!(batch["scenarios"][24]["gap"], "GAP-T");
+
+    // Batch --all human
+    let all_human = run_cli(&["run-scenario", "--all", "--fixtures-dir", fdir_str]);
+    assert!(all_human.status.success());
+    let all_h_str = String::from_utf8(all_human.stdout).unwrap();
+    assert_eq!(all_h_str.lines().next(), Some(MOCK_BANNER));
+    assert!(all_h_str.contains("DS-001"));
+    assert!(all_h_str.contains("DS-025"));
+}
+
+#[test]
+fn cli_run_fixture_by_id_and_by_path() {
+    let fdir = fixtures_dir();
+    let fdir_str = fdir.to_str().unwrap();
+
+    // By fixture ID
+    let out = run_cli(&[
+        "run-fixture",
+        "arithmetic-spec-pass-1800-of-20",
+        "--fixtures-dir",
+        fdir_str,
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert!(v["status"].is_null());
+    assert_eq!(v["arithmetic_gate"], "PASS");
+    assert_eq!(v["fixture_id"], "arithmetic-spec-pass-1800-of-20");
+
+    // By direct file path
+    let direct = fdir.join("retention/ret-evidence-no-expiry-purge-rejected.json");
+    let out_p = run_cli(&["run-fixture", direct.to_str().unwrap(), "--json"]);
+    assert!(out_p.status.success());
+    let vp: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out_p.stdout).unwrap()).unwrap();
+    assert!(vp["status"].is_null());
+    assert_eq!(vp["lifecycle_gate"], "INVALID");
+    assert_eq!(vp["reason"], "POLICY_MISMATCH");
+}
+
+#[test]
+fn cli_check_and_pipeline_and_explicit_out_file() {
+    let pol_file = TempFileGuard::new("policy.json");
+    let inp_file = TempFileGuard::new("ratings.json");
+    let out_file = TempFileGuard::new("out.json");
+
+    fs::write(
+        pol_file.path(),
+        r#"{
+            "policy_id": "market-trade-v1",
+            "domain_id": "marketplace.trade",
+            "audience_id": "verifier-1",
+            "allowed_suites": ["suite-a"],
+            "threshold": 90,
+            "minimum_count": 3,
+            "max_snapshot_age": 100,
+            "protocol_major": 1
+        }"#,
+    )
+    .unwrap();
+    fs::write(inp_file.path(), r#"{"ratings": [93, 87, 96]}"#).unwrap();
+
+    let out = run_cli(&[
+        "check",
+        "--policy",
+        pol_file.path().to_str().unwrap(),
+        "--input",
+        inp_file.path().to_str().unwrap(),
+        "--json",
+        "--out",
+        out_file.path().to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let written = fs::read_to_string(out_file.path()).unwrap();
+    assert_eq!(stdout, written);
+
+    // Privacy check: individual rating values 93, 87, 96 must NEVER appear
+    assert!(!stdout.contains("93"));
+    assert!(!stdout.contains("87"));
+    assert!(!stdout.contains("96"));
+
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(v["status"].is_null());
+    assert_eq!(v["arithmetic_gate"], "PASS");
+    assert_eq!(v["summary"]["rating_count"], 3);
+    assert_eq!(v["summary"]["threshold"], 90);
+
+    // Pipeline command on checked-in P10 fixture
+    let pipe_fixture = fixtures_dir().join("pipeline/pipe-all-gates-pass-continue.json");
+    let pipe_out = run_cli(&[
+        "pipeline",
+        "--input",
+        pipe_fixture.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(pipe_out.status.success());
+    let pipe_str = String::from_utf8(pipe_out.stdout).unwrap();
+    assert!(!pipe_str.contains("c-new"), "challenge_id must be redacted");
+    assert!(
+        !pipe_str.contains("c-old"),
+        "seen_challenges must be redacted"
+    );
+    let pv: serde_json::Value = serde_json::from_str(&pipe_str).unwrap();
+    assert!(pv["status"].is_null());
+    assert_eq!(pv["pipeline_gate"], "CONTINUE");
+    assert_eq!(
+        pv["gate_pending"],
+        serde_json::json!(["D3-cryptographic-verification", "D4-canonical-wire"])
+    );
+}
+
+#[test]
+fn cli_messaging_demo_conversational_expiry_and_evidence_purge_rejection() {
+    // Conversational message expires and purges cleanly
+    let exp_out = run_cli(&[
+        "messaging-demo",
+        "--class",
+        "conversational",
+        "--policy",
+        "after-send:60",
+        "--sent-at",
+        "1000",
+        "--now",
+        "1060",
+        "--action",
+        "expire",
+        "--json",
+    ]);
+    assert!(exp_out.status.success());
+    let ev: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(exp_out.stdout).unwrap()).unwrap();
+    assert!(ev["status"].is_null());
+    assert_eq!(ev["lifecycle_gate"], "CONTINUE");
+    assert_eq!(ev["final_state"], "expired_purge_eligible");
+
+    let purge_out = run_cli(&[
+        "messaging-demo",
+        "--class",
+        "conversational",
+        "--policy",
+        "after-read:30",
+        "--sent-at",
+        "1000",
+        "--read-at",
+        "1010",
+        "--now",
+        "1040",
+        "--action",
+        "purge",
+    ]);
+    assert!(purge_out.status.success());
+    let p_str = String::from_utf8(purge_out.stdout).unwrap();
+    assert_eq!(p_str.lines().next(), Some(MOCK_BANNER));
+    assert!(p_str.contains("lifecycle_gate: CONTINUE"));
+    assert!(p_str.contains("final_state: purged"));
+    assert!(p_str.contains("Local-only erasure"));
+
+    // ReputationEvidence purge MUST be rejected with POLICY_MISMATCH
+    let ev_reject = run_cli(&[
+        "messaging-demo",
+        "--class",
+        "evidence",
+        "--policy",
+        "no-expiry",
+        "--sent-at",
+        "1000",
+        "--now",
+        "5000",
+        "--action",
+        "purge",
+        "--json",
+    ]);
+    assert!(ev_reject.status.success());
+    let rej: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(ev_reject.stdout).unwrap()).unwrap();
+    assert!(rej["status"].is_null());
+    assert_eq!(rej["lifecycle_gate"], "INVALID");
+    assert_eq!(rej["reason"], "POLICY_MISMATCH");
+    assert_eq!(rej["summary"]["evidence_preserved"], true);
+}
+
+#[test]
+fn cli_pseudonym_preview_emits_d5_non_unlinkability_disclosure() {
+    let out = run_cli(&[
+        "pseudonym-preview",
+        "--domain",
+        "marketplace.trade",
+        "--audience",
+        "verifier-1",
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert!(v["status"].is_null());
+    assert_eq!(v["pipeline_gate"], "CONTINUE");
+    assert_eq!(v["summary"]["unlinkability_guaranteed"], false);
+    let disclosures = v["disclosures"].as_array().unwrap();
+    assert!(
+        disclosures
+            .iter()
+            .any(|d| d.as_str().unwrap().contains("D5"))
+    );
+    assert!(
+        disclosures
+            .iter()
+            .any(|d| d.as_str().unwrap().contains("NOT guarantee unlinkability"))
+    );
+}
+
+#[test]
+fn cli_exits_nonzero_on_malformed_inputs_and_bad_arguments() {
+    let bad_cases: &[&[&str]] = &[
+        &[],
+        &["nonexistent-subcommand"],
+        &["run-scenario"],
+        &["run-scenario", "DS-999"],
+        &["run-scenario", "DS-001", "--all"],
+        &["run-fixture", "does-not-exist-fixture"],
+        &[
+            "check",
+            "--policy",
+            "missing-policy.json",
+            "--input",
+            "missing-input.json",
+        ],
+        &["pipeline", "--input", "missing-pipeline.json"],
+        &[
+            "messaging-demo",
+            "--class",
+            "unknown-class",
+            "--policy",
+            "no-expiry",
+            "--sent-at",
+            "100",
+            "--now",
+            "200",
+            "--action",
+            "inspect",
+        ],
+        &[
+            "messaging-demo",
+            "--class",
+            "conversational",
+            "--policy",
+            "bad-policy-syntax",
+            "--sent-at",
+            "100",
+            "--now",
+            "200",
+            "--action",
+            "inspect",
+        ],
+        &[
+            "pseudonym-preview",
+            "--domain",
+            "",
+            "--audience",
+            "verifier-1",
+        ],
+        &["onboarding", "--unknown-flag"],
+    ];
+
+    for args in bad_cases {
+        let out = run_cli(args);
+        assert!(
+            !out.status.success(),
+            "expected nonzero exit for args {args:?}, got success"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.lines().next(),
+            Some(MOCK_BANNER),
+            "stderr missing MOCK banner for args {args:?}"
+        );
+    }
+
+    // Malformed JSON file passed to `pipeline`
+    let bad_json = TempFileGuard::new("malformed.json");
+    fs::write(bad_json.path(), r#"{"version": 1, "version": 2}"#).unwrap();
+    let out = run_cli(&["pipeline", "--input", bad_json.path().to_str().unwrap()]);
+    assert!(!out.status.success());
+}

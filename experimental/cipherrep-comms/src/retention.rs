@@ -1,0 +1,687 @@
+//! Authenticated expiring messaging retention policies and evidence-separated storage compartment.
+//!
+//! ## Evidence Separation Invariant (`CR-COM-001`)
+//!
+//! Expiring conversational messages and immutable reputation evidence records are separated at
+//! **both** the type level ([`MessageId`] / encrypted `StoredMessage` vs. [`EvidenceId`] /
+//! [`ReputationEvidenceRecord`]) and the storage-compartment level (`messages` map vs.
+//! append-only [`EvidenceLedger`]). [`VaultCompartment::purge_expired`] zeroizes and removes
+//! **only** expired conversational messages and can never modify, expire, or delete any
+//! [`ReputationEvidenceRecord`].
+//!
+//! ## Local-Only Erasure Limitations
+//!
+//! Purging an expired conversational message via [`VaultCompartment::purge_expired`] zeroizes
+//! and removes only the in-process message key and ciphertext held by this local vault instance.
+//! It **cannot** guarantee remote deletion on peer devices, erasure from OS swap/pagefiles,
+//! crash dumps, filesystem journals, SSD wear-leveling blocks, external backups, or recipient
+//! screenshots/copies.
+
+use core::fmt;
+use std::collections::BTreeMap;
+
+use hkdf::Hkdf;
+use sha2::Sha256;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::aead::{
+    PlaintextBuf, SecretKey, XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, open_padded,
+    seal_padded, validate_block_size,
+};
+use crate::error::CommsError;
+use crate::suite::{CommSuite, PROTOCOL_VERSION, hkdf_labels};
+
+/// Canonical AAD domain tag for encrypted-at-rest conversational vault entries.
+const VAULT_MESSAGE_AAD_TAG: &[u8] = b"cipherrep.exp.comms.v0.vault.message\0";
+
+/// Authenticated retention policy bound into AEAD associated data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetentionPolicy {
+    /// Conversational message does not automatically expire.
+    NoExpiry,
+    /// Conversational message expires `ttl_secs` seconds after `sent_at` (`ttl_secs >= 1`).
+    AfterSend {
+        /// Time-to-live in seconds after sending (must be non-zero).
+        ttl_secs: u64,
+    },
+    /// Conversational message expires `ttl_secs` seconds after first read (`ttl_secs >= 1`).
+    AfterRead {
+        /// Time-to-live in seconds after first read (must be non-zero).
+        ttl_secs: u64,
+    },
+}
+
+impl RetentionPolicy {
+    /// Validates policy parameters fail-closed (rejects zero TTL).
+    ///
+    /// # Alignment Note (`CR-COM-retention` / `AUD-014`)
+    ///
+    /// The noncryptographic lifecycle evaluator in `crates/cipherrep-lifecycle/src/retention.rs`
+    /// permits `ttl == 0` (immediate expiry). This experimental encrypted vault intentionally
+    /// requires `ttl_secs >= 1` so already-expired ciphertexts are never admitted into encrypted
+    /// storage.
+    pub fn validate(self) -> Result<(), CommsError> {
+        match self {
+            Self::NoExpiry => Ok(()),
+            Self::AfterSend { ttl_secs } | Self::AfterRead { ttl_secs } => {
+                if ttl_secs == 0 {
+                    Err(CommsError::InvalidRetentionPolicy)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// Serializes this retention policy into canonical bytes for AAD binding.
+    #[must_use]
+    pub fn to_canonical_bytes(self) -> Vec<u8> {
+        match self {
+            Self::NoExpiry => vec![0x00],
+            Self::AfterSend { ttl_secs } => {
+                let mut out = Vec::with_capacity(9);
+                out.push(0x01);
+                out.extend_from_slice(&ttl_secs.to_be_bytes());
+                out
+            }
+            Self::AfterRead { ttl_secs } => {
+                let mut out = Vec::with_capacity(9);
+                out.push(0x02);
+                out.extend_from_slice(&ttl_secs.to_be_bytes());
+                out
+            }
+        }
+    }
+
+    /// Parses canonical retention policy bytes fail-closed.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, CommsError> {
+        let Some(&tag) = bytes.first() else {
+            return Err(CommsError::InvalidRetentionPolicy);
+        };
+        let policy = match tag {
+            0x00 => {
+                if bytes.len() != 1 {
+                    return Err(CommsError::InvalidRetentionPolicy);
+                }
+                Self::NoExpiry
+            }
+            0x01 => {
+                let ttl_bytes = bytes.get(1..9).ok_or(CommsError::InvalidRetentionPolicy)?;
+                if bytes.len() != 9 {
+                    return Err(CommsError::InvalidRetentionPolicy);
+                }
+                let arr: [u8; 8] = ttl_bytes
+                    .try_into()
+                    .map_err(|_| CommsError::InvalidRetentionPolicy)?;
+                Self::AfterSend {
+                    ttl_secs: u64::from_be_bytes(arr),
+                }
+            }
+            0x02 => {
+                let ttl_bytes = bytes.get(1..9).ok_or(CommsError::InvalidRetentionPolicy)?;
+                if bytes.len() != 9 {
+                    return Err(CommsError::InvalidRetentionPolicy);
+                }
+                let arr: [u8; 8] = ttl_bytes
+                    .try_into()
+                    .map_err(|_| CommsError::InvalidRetentionPolicy)?;
+                Self::AfterRead {
+                    ttl_secs: u64::from_be_bytes(arr),
+                }
+            }
+            _ => return Err(CommsError::InvalidRetentionPolicy),
+        };
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    /// Returns `true` if a message with this policy has expired at timestamp `now`.
+    ///
+    /// Uses widened `u128` addition so `u64::MAX`-adjacent deadlines never wrap around or
+    /// saturate into premature expiry.
+    #[must_use]
+    pub fn is_expired(self, sent_at: u64, read_at: Option<u64>, now: u64) -> bool {
+        match self {
+            Self::NoExpiry => false,
+            Self::AfterSend { ttl_secs } => {
+                u128::from(now) >= u128::from(sent_at) + u128::from(ttl_secs)
+            }
+            Self::AfterRead { ttl_secs } => read_at.is_some_and(|first_read| {
+                u128::from(now) >= u128::from(first_read) + u128::from(ttl_secs)
+            }),
+        }
+    }
+}
+
+/// Distinct identifier type for conversational messages (cannot be confused with [`EvidenceId`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MessageId(pub [u8; 16]);
+
+/// Distinct identifier type for immutable reputation evidence records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EvidenceId(pub [u8; 16]);
+
+/// Immutable reputation evidence record stored in [`EvidenceLedger`].
+///
+/// Separate at both the type level and storage-compartment level from expiring
+/// conversational messages (`CR-COM-001`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReputationEvidenceRecord {
+    /// Unique immutable evidence identifier.
+    pub evidence_id: EvidenceId,
+    /// Recording timestamp (Unix epoch seconds).
+    pub recorded_at: u64,
+    /// Protocol domain identifier.
+    pub domain_id: String,
+    /// Cryptographic digest of the underlying evidence artifact.
+    pub payload_digest: [u8; 32],
+    /// Opaque authenticated evidence payload bytes.
+    pub opaque_payload: Vec<u8>,
+}
+
+/// Append-only evidence ledger compartment.
+///
+/// Intentionally exposes NO deletion or expiration APIs so conversational message
+/// purges can never affect reputation evidence integrity.
+#[derive(Debug, Default)]
+pub struct EvidenceLedger {
+    records: BTreeMap<EvidenceId, ReputationEvidenceRecord>,
+}
+
+impl EvidenceLedger {
+    /// Appends a new immutable evidence record, rejecting duplicate IDs fail-closed.
+    pub fn append(&mut self, record: ReputationEvidenceRecord) -> Result<(), CommsError> {
+        if self.records.contains_key(&record.evidence_id) {
+            return Err(CommsError::EvidenceImmutabilityViolation);
+        }
+        self.records.insert(record.evidence_id, record);
+        Ok(())
+    }
+
+    /// Looks up an evidence record by identifier.
+    #[must_use]
+    pub fn get(&self, id: &EvidenceId) -> Option<&ReputationEvidenceRecord> {
+        self.records.get(id)
+    }
+
+    /// Returns the number of evidence records stored.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Returns `true` if the evidence ledger is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Iterates over all stored immutable evidence records in deterministic ID order.
+    pub fn iter(&self) -> impl Iterator<Item = &ReputationEvidenceRecord> {
+        self.records.values()
+    }
+}
+
+/// Encrypted-at-rest conversational message entry inside [`VaultCompartment`].
+struct StoredMessage {
+    id: MessageId,
+    retention: RetentionPolicy,
+    sent_at: u64,
+    read_at: Option<u64>,
+    padding_block_size: Option<usize>,
+    per_message_key: SecretKey,
+    nonce: Zeroizing<[u8; XCHACHA_NONCE_LEN]>,
+    ciphertext: Zeroizing<Vec<u8>>,
+}
+
+impl StoredMessage {
+    fn is_expired(&self, now: u64) -> bool {
+        self.retention.is_expired(self.sent_at, self.read_at, now)
+    }
+}
+
+impl Zeroize for StoredMessage {
+    fn zeroize(&mut self) {
+        self.per_message_key.zeroize();
+        self.nonce.zeroize();
+        let cap = self.ciphertext.capacity();
+        if cap > self.ciphertext.len() {
+            self.ciphertext.resize(cap, 0u8);
+        }
+        self.ciphertext.zeroize();
+    }
+}
+
+impl Drop for StoredMessage {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for StoredMessage {}
+
+/// Builds canonical AAD binding the vault compartment tag, message ID, `sent_at`,
+/// retention policy, and optional padding block size.
+fn vault_message_aad(
+    id: MessageId,
+    sent_at: u64,
+    retention: RetentionPolicy,
+    padding_block_size: Option<usize>,
+) -> Result<Vec<u8>, CommsError> {
+    retention.validate()?;
+    let retention_bytes = retention.to_canonical_bytes();
+    let retention_len =
+        u32::try_from(retention_bytes.len()).map_err(|_| CommsError::InvalidRetentionPolicy)?;
+    let mut aad = Vec::with_capacity(VAULT_MESSAGE_AAD_TAG.len() + 2 + 16 + 8 + 4 + 9 + 5);
+    aad.extend_from_slice(VAULT_MESSAGE_AAD_TAG);
+    aad.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+    aad.extend_from_slice(&id.0);
+    aad.extend_from_slice(&sent_at.to_be_bytes());
+    aad.extend_from_slice(&retention_len.to_be_bytes());
+    aad.extend_from_slice(&retention_bytes);
+    match padding_block_size {
+        Some(bs) => {
+            let bs_u32 = u32::try_from(bs).map_err(|_| CommsError::InvalidBlockSize)?;
+            aad.push(1u8);
+            aad.extend_from_slice(&bs_u32.to_be_bytes());
+        }
+        None => {
+            aad.push(0u8);
+        }
+    }
+    Ok(aad)
+}
+
+/// Derives a unique per-message storage encryption key and 192-bit nonce from the vault master key.
+fn derive_storage_entry_key_and_nonce(
+    master_key: &SecretKey,
+    id: MessageId,
+    storage_counter: u64,
+) -> Result<(SecretKey, Zeroizing<[u8; XCHACHA_NONCE_LEN]>), CommsError> {
+    let mut salt = Zeroizing::new([0u8; 24]);
+    let id_slot = salt.get_mut(0..16).ok_or(CommsError::KeyDerivationFailed)?;
+    id_slot.copy_from_slice(&id.0);
+    let ctr_slot = salt
+        .get_mut(16..24)
+        .ok_or(CommsError::KeyDerivationFailed)?;
+    ctr_slot.copy_from_slice(&storage_counter.to_be_bytes());
+
+    let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), master_key.as_bytes());
+    let per_msg_key = SecretKey::try_new_with(|dst| {
+        hk.expand(hkdf_labels::STORAGE_WRAP, dst)
+            .map_err(|_| CommsError::KeyDerivationFailed)
+    })?;
+    let mut nonce_buf = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
+    hk.expand(hkdf_labels::STORAGE_NONCE, nonce_buf.as_mut())
+        .map_err(|_| CommsError::KeyDerivationFailed)?;
+
+    if per_msg_key.is_all_zero() {
+        return Err(CommsError::KeyDerivationFailed);
+    }
+    Ok((per_msg_key, nonce_buf))
+}
+
+/// Summary returned by [`VaultCompartment::purge_expired`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurgeReport {
+    /// Number of expired conversational messages zeroized and removed.
+    pub purged_messages: usize,
+    /// Number of non-expired conversational messages still stored.
+    pub remaining_messages: usize,
+    /// Number of reputation evidence records left untouched in the evidence compartment.
+    pub untouched_evidence_records: usize,
+}
+
+/// Encrypted-at-rest conversational vault paired with a strictly separated [`EvidenceLedger`].
+///
+/// Conversational messages are encrypted under unique per-message keys derived from a
+/// purpose-specific `storage_master_key` (`ZeroizeOnDrop`), with retention policies bound
+/// into AEAD AAD. Reputation evidence records live in the separate append-only
+/// [`EvidenceLedger`] and are never affected by [`VaultCompartment::purge_expired`].
+pub struct VaultCompartment {
+    storage_master_key: SecretKey,
+    storage_counter: u64,
+    /// Boxed entries pin secret keys/nonces at stable heap addresses so B-tree rebalancing,
+    /// eviction, and removal move only 8-byte pointers while `Zeroize`/`Drop` wipes in place.
+    messages: BTreeMap<MessageId, Box<StoredMessage>>,
+    evidence: EvidenceLedger,
+}
+
+impl VaultCompartment {
+    /// Constructs a new vault compartment with a purpose-specific master storage key.
+    ///
+    /// Rejects all-zero keys fail-closed.
+    pub fn new(storage_master_key: SecretKey) -> Result<Self, CommsError> {
+        if storage_master_key.is_all_zero() {
+            return Err(CommsError::WeakOrLowOrderKey);
+        }
+        Ok(Self {
+            storage_master_key,
+            storage_counter: 0,
+            messages: BTreeMap::new(),
+            evidence: EvidenceLedger::default(),
+        })
+    }
+
+    /// Encrypts and stores a conversational message with an authenticated retention policy.
+    ///
+    /// Fails closed on invalid retention policy, invalid padding block size, or duplicate
+    /// active `MessageId`.
+    pub fn store_message(
+        &mut self,
+        id: MessageId,
+        plaintext: &[u8],
+        retention: RetentionPolicy,
+        sent_at: u64,
+        padding_block_size: Option<usize>,
+    ) -> Result<(), CommsError> {
+        retention.validate()?;
+        if let Some(bs) = padding_block_size {
+            validate_block_size(bs)?;
+        }
+        if self.messages.contains_key(&id) {
+            return Err(CommsError::ReplayDetected);
+        }
+        let next_counter = self
+            .storage_counter
+            .checked_add(1)
+            .ok_or(CommsError::CounterOverflow)?;
+
+        let (per_message_key, nonce) =
+            derive_storage_entry_key_and_nonce(&self.storage_master_key, id, self.storage_counter)?;
+        let aad = vault_message_aad(id, sent_at, retention, padding_block_size)?;
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        let ct = match padding_block_size {
+            Some(bs) => seal_padded(
+                suite,
+                &per_message_key,
+                nonce.as_slice(),
+                plaintext,
+                &aad,
+                bs,
+            )?,
+            None => aead_encrypt(suite, &per_message_key, nonce.as_slice(), plaintext, &aad)?,
+        };
+
+        self.storage_counter = next_counter;
+        self.messages.insert(
+            id,
+            Box::new(StoredMessage {
+                id,
+                retention,
+                sent_at,
+                read_at: None,
+                padding_block_size,
+                per_message_key,
+                nonce,
+                ciphertext: Zeroizing::new(ct),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Marks a conversational message as read at `now`.
+    ///
+    /// Rejects non-monotonic timestamps (`now < sent_at`) fail-closed with
+    /// [`CommsError::InvalidRetentionPolicy`]. Latches only the *first* read timestamp so
+    /// repeated reads cannot extend an [`RetentionPolicy::AfterRead`] TTL. If the message is
+    /// already expired at `now`, it is immediately zeroized, removed, and
+    /// [`CommsError::MessageExpired`] is returned.
+    pub fn mark_read(&mut self, id: &MessageId, now: u64) -> Result<(), CommsError> {
+        let expired = match self.messages.get(id) {
+            Some(entry) => {
+                if now < entry.sent_at {
+                    return Err(CommsError::InvalidRetentionPolicy);
+                }
+                entry.is_expired(now)
+            }
+            None => return Err(CommsError::MessageNotFound),
+        };
+        if expired {
+            if let Some(mut removed) = self.messages.remove(id) {
+                removed.zeroize();
+            }
+            return Err(CommsError::MessageExpired);
+        }
+        if let Some(entry) = self.messages.get_mut(id)
+            && entry.read_at.is_none()
+        {
+            entry.read_at = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Authenticates and decrypts a non-expired conversational message.
+    ///
+    /// Fails closed with [`CommsError::MessageExpired`] (and immediately zeroizes & removes
+    /// the entry) if the message has expired at `now`.
+    pub fn read_message(&mut self, id: &MessageId, now: u64) -> Result<PlaintextBuf, CommsError> {
+        let expired = match self.messages.get(id) {
+            Some(entry) => entry.is_expired(now),
+            None => return Err(CommsError::MessageNotFound),
+        };
+        if expired {
+            if let Some(mut removed) = self.messages.remove(id) {
+                removed.zeroize();
+            }
+            return Err(CommsError::MessageExpired);
+        }
+
+        let entry = self.messages.get(id).ok_or(CommsError::MessageNotFound)?;
+        let aad = vault_message_aad(
+            entry.id,
+            entry.sent_at,
+            entry.retention,
+            entry.padding_block_size,
+        )?;
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        match entry.padding_block_size {
+            Some(bs) => open_padded(
+                suite,
+                &entry.per_message_key,
+                entry.nonce.as_slice(),
+                entry.ciphertext.as_slice(),
+                &aad,
+                bs,
+            ),
+            None => aead_decrypt(
+                suite,
+                &entry.per_message_key,
+                entry.nonce.as_slice(),
+                entry.ciphertext.as_slice(),
+                &aad,
+            ),
+        }
+    }
+
+    /// Zeroizes and removes ONLY expired conversational messages at timestamp `now`.
+    ///
+    /// NEVER touches, expires, or deletes records in the separated [`EvidenceLedger`].
+    pub fn purge_expired(&mut self, now: u64) -> PurgeReport {
+        let expired_ids: Vec<MessageId> = self
+            .messages
+            .iter()
+            .filter_map(|(id, entry)| {
+                if entry.is_expired(now) {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut purged_messages = 0usize;
+        for id in expired_ids {
+            if let Some(mut removed) = self.messages.remove(&id) {
+                removed.zeroize();
+                purged_messages += 1;
+            }
+        }
+
+        PurgeReport {
+            purged_messages,
+            remaining_messages: self.messages.len(),
+            untouched_evidence_records: self.evidence.len(),
+        }
+    }
+
+    /// Returns the number of currently stored conversational messages.
+    #[must_use]
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// Returns `true` if a conversational message with `id` is currently stored.
+    #[must_use]
+    pub fn contains_message(&self, id: &MessageId) -> bool {
+        self.messages.contains_key(id)
+    }
+
+    /// Appends an immutable reputation evidence record into the separated evidence ledger.
+    pub fn record_evidence(&mut self, record: ReputationEvidenceRecord) -> Result<(), CommsError> {
+        self.evidence.append(record)
+    }
+
+    /// Borrows the read-only separated reputation evidence ledger.
+    #[must_use]
+    pub fn evidence_ledger(&self) -> &EvidenceLedger {
+        &self.evidence
+    }
+}
+
+impl Zeroize for VaultCompartment {
+    fn zeroize(&mut self) {
+        self.storage_master_key.zeroize();
+        for entry in self.messages.values_mut() {
+            entry.zeroize();
+        }
+        self.messages.clear();
+    }
+}
+
+impl Drop for VaultCompartment {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for VaultCompartment {}
+
+impl fmt::Debug for VaultCompartment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultCompartment")
+            .field("message_count", &self.messages.len())
+            .field("evidence_count", &self.evidence.len())
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tampering_stored_retention_ttl_fails_vault_aead_authentication() -> Result<(), CommsError> {
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x3Au8; 32]))?;
+        let id = MessageId([0x42u8; 16]);
+        vault.store_message(
+            id,
+            b"sensitive chat text",
+            RetentionPolicy::AfterSend { ttl_secs: 60 },
+            1_000,
+            None,
+        )?;
+
+        // Simulate local metadata tampering trying to turn AfterSend(60) into NoExpiry!
+        if let Some(entry) = vault.messages.get_mut(&id) {
+            entry.retention = RetentionPolicy::NoExpiry;
+        }
+        assert_eq!(
+            vault.read_message(&id, 1_010),
+            Err(CommsError::AuthenticationFailed)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stored_message_zeroize_wipes_key_nonce_and_ciphertext_bytes() -> Result<(), CommsError> {
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x7Du8; 32]))?;
+        let id = MessageId([0x11u8; 16]);
+        vault.store_message(
+            id,
+            b"secret message to wipe",
+            RetentionPolicy::AfterSend { ttl_secs: 10 },
+            500,
+            Some(64),
+        )?;
+
+        let mut entry = vault
+            .messages
+            .remove(&id)
+            .ok_or(CommsError::MessageNotFound)?;
+        assert!(!entry.per_message_key.is_all_zero());
+        assert!(!entry.ciphertext.is_empty());
+
+        entry.zeroize();
+        assert!(entry.per_message_key.is_all_zero());
+        assert!(entry.nonce.iter().all(|&b| b == 0));
+        assert!(entry.ciphertext.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stored_message_heap_address_is_pinned_across_btree_rebalancing_and_removal()
+    -> Result<(), CommsError> {
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let target_id = MessageId([0x80u8; 16]);
+        vault.store_message(
+            target_id,
+            b"pinned-secret-payload",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        let initial_ref: &StoredMessage = vault
+            .messages
+            .get(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let initial_addr = core::ptr::from_ref(initial_ref) as usize;
+
+        // Insert 48 surrounding messages to force multiple BTreeMap node splits/rebalances.
+        for i in 0u8..48 {
+            let key_byte = if i < 24 {
+                i
+            } else {
+                0x90u8.wrapping_add(i - 24)
+            };
+            vault.store_message(
+                MessageId([key_byte; 16]),
+                b"neighbor",
+                RetentionPolicy::AfterSend { ttl_secs: 10 },
+                1_000,
+                None,
+            )?;
+        }
+        // Purge all 48 neighbors to trigger BTreeMap merges/steals.
+        let _ = vault.purge_expired(1_010);
+
+        let after_rebalance_ref: &StoredMessage = vault
+            .messages
+            .get(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_rebalance_addr = core::ptr::from_ref(after_rebalance_ref) as usize;
+        assert_eq!(after_rebalance_addr, initial_addr);
+
+        // Removing from BTreeMap must move only a pointer, keeping StoredMessage at the exact same address.
+        let mut removed = vault
+            .messages
+            .remove(&target_id)
+            .ok_or(CommsError::MessageNotFound)?;
+        let after_remove_ref: &StoredMessage = &removed;
+        let after_remove_addr = core::ptr::from_ref(after_remove_ref) as usize;
+        assert_eq!(after_remove_addr, initial_addr);
+        removed.zeroize();
+        Ok(())
+    }
+}

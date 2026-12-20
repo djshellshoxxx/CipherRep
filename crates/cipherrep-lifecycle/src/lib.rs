@@ -18,6 +18,12 @@ use std::fmt;
 
 use cipherrep_types::Reason;
 
+pub mod retention;
+pub use retention::{
+    ExpiryPolicy, MessagingRetention, RecordClass, RetentionAction, RetentionEvent,
+    RetentionOutcome, RetentionState, evaluate_retention,
+};
+
 /// One directed edge of a machine: `from --event--> to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edge<S, E> {

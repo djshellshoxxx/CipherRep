@@ -1,0 +1,21 @@
+{
+  "name": "@cipherrep/sdk-v0",
+  "version": "0.1.0",
+  "description": "Portable zero-dependency ES module implementing unblocked noncryptographic operations of CipherRep sdk/contracts/contract.v0.json (PROVISIONAL).",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "types": "./src/index.d.ts",
+  "scripts": {
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

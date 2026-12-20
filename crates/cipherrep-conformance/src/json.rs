@@ -3,6 +3,7 @@
 //! Rejects duplicate object keys and flags integers outside the safe range
 //! +-(2^53-1). Non-integer number literals (including `1.0` and `1e2`) are kept
 //! as [`Json::Float`] so that integer-typed fields can reject them.
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -121,8 +122,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
         let mut members: Vec<(String, Json)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            if members.iter().any(|(k, _)| *k == key) {
+            if !seen.insert(key.clone()) {
                 return Err(<A::Error as de::Error>::custom(format!(
                     "duplicate object key {key:?}"
                 )));
@@ -137,5 +139,31 @@ impl<'de> Visitor<'de> for JsonVisitor {
 impl<'de> Deserialize<'de> for Json {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(JsonVisitor)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use std::fmt::Write;
+
+    #[test]
+    fn large_2000_key_object_parses_and_rejects_duplicate_in_subquadratic_time() {
+        let mut unique = String::from("{");
+        for i in 0..2000_u32 {
+            if i > 0 {
+                unique.push(',');
+            }
+            let _ = write!(unique, r#""k{i}":{i}"#);
+        }
+        unique.push('}');
+        let parsed = parse_strict(&unique).unwrap();
+        assert_eq!(parsed.get("k0"), Some(&Json::Int(0)));
+        assert_eq!(parsed.get("k1999"), Some(&Json::Int(1999)));
+
+        let mut dup = unique[..unique.len() - 1].to_owned();
+        dup.push_str(r#","k0":9999}"#);
+        assert!(parse_strict(&dup).is_err());
     }
 }

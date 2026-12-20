@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-refapp",
+  "version": "0.1.0",
+  "layer": "composition",
+  "publicInterfaces": [
+    "src/lib.rs",
+    "src/main.rs",
+    "src/cli.rs",
+    "src/envelope.rs",
+    "src/format.rs",
+    "src/onboarding.rs",
+    "src/runner.rs",
+    "src/scenarios.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-sdk"
+    ],
+    "external": [
+      {
+        "name": "serde",
+        "version": "1.0.230",
+        "kind": "runtime"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.157",
+        "kind": "runtime"
+      }
+    ]
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo build -p cipherrep-refapp --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-refapp --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "README.md",
+      "src/lib.rs",
+      "src/main.rs",
+      "src/cli.rs",
+      "src/envelope.rs",
+      "src/format.rs",
+      "src/json.rs",
+      "src/onboarding.rs",
+      "src/runner.rs",
+      "src/scenarios.rs"
+    ]
+  },
+  "consumerExample": "tests/refapp.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "public-metadata",
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

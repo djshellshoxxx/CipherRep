@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-verifier",
+  "version": "0.1.0",
+  "layer": "domain",
+  "publicInterfaces": [
+    "src/lib.rs",
+    "src/freshness.rs",
+    "src/ident.rs",
+    "src/policy.rs",
+    "src/version.rs"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-types"
+    ],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo check -p cipherrep-verifier --locked",
+    "deterministic": true
+  },
+  "test": {
+    "command": "cargo test -p cipherrep-verifier --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/freshness.rs",
+      "src/ident.rs",
+      "src/policy.rs",
+      "src/version.rs"
+    ]
+  },
+  "consumerExample": "tests/property.rs",
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "policy-id",
+    "synthetic-fixture",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P10-pipeline.input.schema.json",
+  "title": "P10-pipeline mock input (fixture-level; noncryptographic gate composition)",
+  "description": "Well-formed shape of tests/fixtures/pipeline/*. Composes P06 version gate, P02 policy binding, P02 freshness/replay, optional P05 lifecycle preconditions, and R0 arithmetic threshold in deterministic fail-closed order. Never emits VALID: all-pass returns CONTINUE (cryptographic verification remains gated on D1/D3/D4). Cross-field freshness order (freshness.presentation.expires_at > freshness.presentation.issued_at) is enforced by SEMANTIC_RULES in tools/validate_schemas.py.",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "policy",
+    "freshness",
+    "arithmetic"
+  ],
+  "properties": {
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "local",
+        "message"
+      ],
+      "properties": {
+        "local": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "major"
+          ],
+          "properties": {
+            "major": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "known_critical": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "message": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "major",
+            "minor",
+            "critical"
+          ],
+          "properties": {
+            "major": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "critical": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verifier",
+        "presentation"
+      ],
+      "properties": {
+        "verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy_id",
+            "domain_id",
+            "allowed_suites",
+            "audience_id"
+          ],
+          "properties": {
+            "policy_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "domain_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "allowed_suites": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "audience_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "presentation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy_id",
+            "domain_id",
+            "suite_id",
+            "audience_id"
+          ],
+          "properties": {
+            "policy_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "domain_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "suite_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "audience_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "freshness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "now",
+        "verifier",
+        "presentation"
+      ],
+      "properties": {
+        "now": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_snapshot_age",
+            "seen_challenges"
+          ],
+          "properties": {
+            "max_snapshot_age": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "seen_challenges": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "presentation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "issued_at",
+            "expires_at",
+            "snapshot_time",
+            "challenge_id"
+          ],
+          "properties": {
+            "issued_at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expires_at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "snapshot_time": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "challenge_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "lifecycle": {
+      "description": "Optional list of P05 lifecycle preconditions evaluated in order. Absent defaults to [].",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "machine",
+              "events"
+            ],
+            "properties": {
+              "machine": {
+                "const": "authorization"
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "issued",
+                    "consumed",
+                    "expired",
+                    "revoked"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "machine",
+              "events"
+            ],
+            "properties": {
+              "machine": {
+                "const": "contribution"
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "validated",
+                    "included",
+                    "rejected",
+                    "superseded",
+                    "revoked"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "arithmetic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ratings",
+        "threshold",
+        "minimum_count"
+      ],
+      "properties": {
+        "ratings": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "minimum_count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

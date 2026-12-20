@@ -1,0 +1,913 @@
+{
+  "contractId": "cipherrep.sdk",
+  "contractVersion": "0.1.0",
+  "maturity": "CONTRACT-ONLY",
+  "normativeStatus": "PROVISIONAL: draft contract; no binding code exists; not a normative specification",
+  "sourceSpecs": [
+    "spec/verifier-outcomes.md",
+    "spec/versioning-and-compatibility.md",
+    "spec/lifecycle-contracts.md",
+    "sdk/API_SPEC.md",
+    "docs/decision-register.md"
+  ],
+  "targets": [
+    "rust",
+    "wasm-typescript",
+    "python",
+    "go",
+    "c-abi",
+    "evm"
+  ],
+  "operations": [
+    {
+      "id": "init",
+      "purpose": "Create a verifier instance from explicit configuration. No global state.",
+      "maturity": "CONTRACT-ONLY",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "config": "ref:InitConfig"
+      },
+      "outputs": {
+        "handle": "opaque-handle"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "CAPABILITY_UNAVAILABLE",
+        "UNSUPPORTED_VERSION"
+      ],
+      "notes": "Clock, entropy and storage are caller-supplied capabilities; none are read implicitly.",
+      "crEng002": {
+        "preconditions": "config complete: supportedMajor, capabilities, limits present; no environment or global reads.",
+        "cancellation": "Synchronous; no cancellation point.",
+        "concurrency": "Creates a new handle; no shared state between calls.",
+        "resourceLimits": "ResourceLimits from config; limit values are deployment-defined.",
+        "sideEffects": "Allocates a handle only. No I/O; clock, entropy and storage are caller-supplied capabilities.",
+        "atomicity": "All-or-nothing: no handle is returned on error.",
+        "retrySemantics": "Safe to retry; nothing is recorded before success.",
+        "unknownOutcomeRecovery": "Not applicable: no external effect."
+      }
+    },
+    {
+      "id": "negotiate_version",
+      "purpose": "Accept or reject an incoming protocol version and critical fields.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "handle": "opaque-handle",
+        "claim": "ref:VersionClaim"
+      },
+      "outputs": {
+        "decision": "ref:VersionDecision"
+      },
+      "errors": [
+        "INVALID_ENCODING",
+        "UNSUPPORTED_VERSION",
+        "UNSUPPORTED_CRITICAL_FIELD"
+      ],
+      "notes": "Exact major match only; version checked before critical fields (spec/versioning-and-compatibility.md). Multi-major negotiation undecided.",
+      "crEng002": {
+        "preconditions": "handle is live; claim has major, minor and criticalFields.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handle.",
+        "resourceLimits": "criticalFields bounded by ResourceLimits.maxListLength.",
+        "sideEffects": "None.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic; safe to retry.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "load_policy",
+      "purpose": "Parse and bind a local trust/policy document to a verifier instance.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "handle": "opaque-handle",
+        "document": "ref:PolicyDocument"
+      },
+      "outputs": {
+        "policyHandle": "opaque-handle",
+        "policyId": "string"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "UNSUPPORTED_VERSION"
+      ],
+      "notes": "Policy document field-level shape is not fixed by a spec; only the opaque-handle boundary is contracted.",
+      "crEng002": {
+        "preconditions": "handle is live; document.encoding is json-utf8; document within maxInputBytes.",
+        "cancellation": "UNDECIDED [owner: sdk-maintainers]: cancellation of large policy parses.",
+        "concurrency": "Loaded policy handles are shared immutable after load (ownership.threadSafety).",
+        "resourceLimits": "document size bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "Allocates a policy handle; no I/O.",
+        "atomicity": "All-or-nothing: no policy handle is returned on error.",
+        "retrySemantics": "Retrying with the same document yields an equivalent policy handle; instance state is not changed.",
+        "unknownOutcomeRecovery": "UNDECIDED [owner: sdk-maintainers]: behaviour after a crash mid-call is not specified."
+      }
+    },
+    {
+      "id": "evaluate_policy",
+      "purpose": "Evaluate policy checks over a non-cryptographic input summary.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim by itself",
+      "inputs": {
+        "policyHandle": "opaque-handle",
+        "input": "ref:PolicyInput"
+      },
+      "outputs": {
+        "result": "ref:EvaluationResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "POLICY_MISMATCH",
+        "UNSUPPORTED_CRITICAL_FIELD"
+      ],
+      "notes": "Mock noncryptographic evaluation for fixtures; does not verify proofs or signatures.",
+      "crEng002": {
+        "preconditions": "policyHandle is live; input fields present.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over an immutable policy handle.",
+        "resourceLimits": "features bounded by ResourceLimits.maxListLength.",
+        "sideEffects": "None (mock noncryptographic evaluation).",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "verify_presentation",
+      "purpose": "Verify a presentation against an audience, challenge, policy and authenticated snapshot.",
+      "maturity": "CONTRACT-ONLY",
+      "status": "blocked",
+      "blockedBy": [
+        "D3",
+        "D4"
+      ],
+      "scope": "unavailable until D3 selects a cryptographic suite and D4 pins canonical bytes",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "input": "ref:PresentationInput"
+      },
+      "outputs": {
+        "result": "ref:VerificationResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_PROOF",
+        "AUDIENCE_MISMATCH",
+        "POLICY_MISMATCH",
+        "EXPIRED_PRESENTATION",
+        "NOT_YET_VALID",
+        "REPLAYED_CHALLENGE",
+        "STALE_SNAPSHOT",
+        "INCOMPLETE_SNAPSHOT",
+        "TRUST_DATA_UNAVAILABLE",
+        "UNSUPPORTED_SUITE",
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "UNSUPPORTED_VERSION",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "Only VALID authorizes a positive claim. Privacy and freshness claims are separately blocked (blockedItems privacy-claims, D5).",
+      "crEng002": {
+        "preconditions": "BLOCKED [D3, D4]: suite-specific input rules and canonical encoding.",
+        "cancellation": "BLOCKED [D3, D4]: depends on the verifier suite.",
+        "concurrency": "BLOCKED [D3, D4]: handle sharing rules depend on the verifier suite.",
+        "resourceLimits": "BLOCKED [D3, D4]: input size limits depend on suite and encoding.",
+        "sideEffects": "Not applicable: read-only; logging and leakage policy is a separate blocked item (privacy-claims, D5).",
+        "atomicity": "Not applicable: read-only; no VerificationResult is produced on error.",
+        "retrySemantics": "BLOCKED [D3, D4]: retry rules depend on the verifier suite; freshness rules are a D5 question.",
+        "unknownOutcomeRecovery": "Not applicable: a failed call yields no result and MUST NOT be coerced to VALID."
+      }
+    },
+    {
+      "id": "validate_credential",
+      "purpose": "Validate a credential's encoding, signature and revocation status.",
+      "maturity": "CONTRACT-ONLY",
+      "status": "blocked",
+      "blockedBy": [
+        "D3",
+        "D4"
+      ],
+      "scope": "unavailable until D3 selects a suite and D4 pins canonical bytes",
+      "inputs": {
+        "handle": "opaque-handle",
+        "input": "ref:CredentialInput"
+      },
+      "outputs": {
+        "result": "ref:VerificationResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_SIGNATURE",
+        "REVOKED_CREDENTIAL",
+        "TRUST_DATA_UNAVAILABLE",
+        "UNSUPPORTED_SUITE"
+      ],
+      "notes": "Revocation semantics are not fixed; REVOKED_CREDENTIAL verifier status is undecided.",
+      "crEng002": {
+        "preconditions": "BLOCKED [D3, D4]: suite-specific credential encoding and signature rules.",
+        "cancellation": "BLOCKED [D3, D4]: depends on the credential suite.",
+        "concurrency": "BLOCKED [D3, D4]: handle sharing rules depend on the suite.",
+        "resourceLimits": "BLOCKED [D3, D4]: credential size limits depend on suite and encoding.",
+        "sideEffects": "Not applicable: read-only.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "BLOCKED [D3, D4]: depends on the credential suite.",
+        "unknownOutcomeRecovery": "Not applicable: a failed call yields no result and MUST NOT be coerced to VALID."
+      }
+    },
+    {
+      "id": "lifecycle_apply_event",
+      "purpose": "Apply one explicit lifecycle event to a state machine instance.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "handle": "opaque-handle",
+        "event": "ref:LifecycleEvent"
+      },
+      "outputs": {
+        "result": "ref:LifecycleResult"
+      },
+      "errors": [
+        "INVALID_TRANSITION",
+        "INVALID_INPUT",
+        "AUTHORIZATION_ALREADY_CONSUMED"
+      ],
+      "notes": "Transitions must be explicit (spec/lifecycle-contracts.md). An authorization MUST NOT be consumed twice within its defined scope (spec/lifecycle-contracts.md, Authorization); a second consume is rejected with AUTHORIZATION_ALREADY_CONSUMED. Snapshot governance undecided.",
+      "crEng002": {
+        "preconditions": "handle is live; event.machine is one of the four lifecycle machines; currentState belongs to that machine.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "UNDECIDED [owner: sdk-maintainers]: concurrent events on one instance are not specified.",
+        "resourceLimits": "event fields bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "Advances the referenced lifecycle state only on success.",
+        "atomicity": "All-or-nothing: on error the state is unchanged (SDK proposal; spec silent).",
+        "retrySemantics": "UNDECIDED [owner: sdk-maintainers]: whether an identical replay of an explicit event is idempotent. A second consume of an authorization is never a replay and yields AUTHORIZATION_ALREADY_CONSUMED.",
+        "unknownOutcomeRecovery": "UNDECIDED [owner: sdk-maintainers]: caller recovery after a lost response; the replay rule above is the candidate."
+      }
+    },
+    {
+      "id": "handle_release",
+      "purpose": "Release one opaque handle created by init or load_policy. Ownership rules are in ownership.cAbi.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "handle": "opaque-handle"
+      },
+      "outputs": {},
+      "errors": [
+        "INVALID_INPUT"
+      ],
+      "notes": "Matching release for every handle type; the C ABI names it cr_*_free (targets/c-abi.md). Double release and use after release are caller errors; detection is best-effort.",
+      "crEng002": {
+        "preconditions": "handle is live and not already released.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Caller must not release a handle concurrently with any use of it (ownership.threadSafety).",
+        "resourceLimits": "Not applicable.",
+        "sideEffects": "Frees only the named handle. Policy handles are released by their own handle_release call.",
+        "atomicity": "Single-handle release; no partial state.",
+        "retrySemantics": "Not retryable: a second release is a caller error and may not be detected.",
+        "unknownOutcomeRecovery": "Not applicable: no external effect."
+      }
+    },
+    {
+      "id": "conformance_run",
+      "purpose": "Execute shared fixtures through a target binding and report per-fixture status and reason.",
+      "maturity": "CONTRACT-ONLY",
+      "status": "unblocked",
+      "blockedBy": [],
+      "inputs": {
+        "handle": "opaque-handle",
+        "request": "ref:ConformanceRequest"
+      },
+      "outputs": {
+        "results": "list:ref:ConformanceResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "Each target must report the same status and reason as the Rust reference runner for every fixture.",
+      "crEng002": {
+        "preconditions": "handle is live; fixtureSet names a known fixture set; target is a target enum value.",
+        "cancellation": "UNDECIDED [owner: sdk-maintainers]: cancellation of long fixture runs.",
+        "concurrency": "Read-only over fixtures; handle sharing rules follow ownership.threadSafety.",
+        "resourceLimits": "results bounded by ResourceLimits.maxListLength.",
+        "sideEffects": "Reads the named fixture set; writes no protocol state.",
+        "atomicity": "Not applicable: results are returned; no state changed.",
+        "retrySemantics": "Deterministic for identical fixtureSet and target.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    }
+  ],
+  "types": {
+    "InitConfig": {
+      "description": "Explicit verifier configuration. No defaults are read from environment or globals.",
+      "fields": {
+        "supportedMajor": {
+          "type": "integer",
+          "required": true
+        },
+        "capabilities": {
+          "type": "list:string",
+          "required": true
+        },
+        "limits": {
+          "type": "ref:ResourceLimits",
+          "required": true
+        }
+      }
+    },
+    "ResourceLimits": {
+      "description": "Limit values are deployment-defined; the spec does not fix them.",
+      "fields": {
+        "maxInputBytes": {
+          "type": "integer",
+          "required": true
+        },
+        "maxListLength": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    },
+    "VersionClaim": {
+      "fields": {
+        "major": {
+          "type": "integer",
+          "required": true
+        },
+        "minor": {
+          "type": "integer",
+          "required": true
+        },
+        "criticalFields": {
+          "type": "list:string",
+          "required": true
+        }
+      }
+    },
+    "VersionDecision": {
+      "fields": {
+        "accepted": {
+          "type": "boolean",
+          "required": true
+        },
+        "reasonCode": {
+          "type": "string?",
+          "required": false
+        }
+      }
+    },
+    "PolicyDocument": {
+      "fields": {
+        "encoding": {
+          "type": "enum:json-utf8",
+          "required": true
+        },
+        "document": {
+          "type": "bytes",
+          "required": true
+        }
+      }
+    },
+    "PolicyInput": {
+      "fields": {
+        "policyId": {
+          "type": "string",
+          "required": true
+        },
+        "audience": {
+          "type": "string",
+          "required": true
+        },
+        "features": {
+          "type": "list:string",
+          "required": true
+        }
+      }
+    },
+    "EvaluationResult": {
+      "fields": {
+        "outcome": {
+          "type": "enum:VALID|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        }
+      }
+    },
+    "SnapshotRef": {
+      "fields": {
+        "snapshotId": {
+          "type": "string",
+          "required": true
+        },
+        "epoch": {
+          "type": "integer",
+          "required": true
+        },
+        "policyVersion": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "CredentialInput": {
+      "fields": {
+        "credentialBytes": {
+          "type": "opaque-bytes",
+          "required": true,
+          "x-blocked": [
+            "D3",
+            "D4"
+          ],
+          "description": "Opaque until D3/D4. Never parsed by SDK code before those decisions."
+        }
+      }
+    },
+    "PresentationInput": {
+      "fields": {
+        "presentation": {
+          "type": "opaque-bytes",
+          "required": true,
+          "x-blocked": [
+            "D3",
+            "D4"
+          ],
+          "description": "Opaque until D3/D4."
+        },
+        "challenge": {
+          "type": "bytes",
+          "required": true
+        },
+        "audience": {
+          "type": "string",
+          "required": true
+        },
+        "snapshot": {
+          "type": "ref:SnapshotRef",
+          "required": true
+        },
+        "nowUnixSeconds": {
+          "type": "integer",
+          "required": true,
+          "description": "Caller-supplied time. Clock-skew tolerance is undecided."
+        }
+      }
+    },
+    "VerificationResult": {
+      "fields": {
+        "status": {
+          "type": "enum:VALID|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "policyId": {
+          "type": "string?",
+          "required": false
+        },
+        "checksPassed": {
+          "type": "list:string",
+          "required": true
+        }
+      }
+    },
+    "LifecycleEvent": {
+      "fields": {
+        "machine": {
+          "type": "enum:authorization|contribution|snapshot|presentation",
+          "required": true
+        },
+        "currentState": {
+          "type": "string",
+          "required": true
+        },
+        "event": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "LifecycleResult": {
+      "fields": {
+        "nextState": {
+          "type": "string",
+          "required": true
+        },
+        "idempotentReplay": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "ConformanceRequest": {
+      "fields": {
+        "fixtureSet": {
+          "type": "string",
+          "required": true
+        },
+        "target": {
+          "type": "enum:rust|wasm-typescript|python|go|c-abi|evm",
+          "required": true
+        }
+      }
+    },
+    "ConformanceResult": {
+      "fields": {
+        "fixtureId": {
+          "type": "string",
+          "required": true
+        },
+        "status": {
+          "type": "enum:VALID|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        }
+      }
+    }
+  },
+  "errorModel": {
+    "categories": [
+      "INVALID_INPUT",
+      "UNSUPPORTED",
+      "STALE",
+      "INDETERMINATE",
+      "CONFLICT",
+      "CAPABILITY_UNAVAILABLE"
+    ],
+    "verifierStatuses": [
+      "VALID",
+      "INVALID",
+      "UNSUPPORTED",
+      "STALE",
+      "INDETERMINATE"
+    ],
+    "codes": [
+      {
+        "code": "INVALID_ENCODING",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "INVALID_SIGNATURE",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "INVALID_PROOF",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "INVALID_ELIGIBILITY",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "DUPLICATE_AUTHORIZATION",
+        "category": "CONFLICT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "AGGREGATE_MISMATCH",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes"
+      },
+      {
+        "code": "INCOMPLETE_SNAPSHOT",
+        "category": "INDETERMINATE",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": null,
+        "mappingStatus": "undecided",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes; status mapping not fixed"
+      },
+      {
+        "code": "POLICY_MISMATCH",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "AUDIENCE_MISMATCH",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "EXPIRED_PRESENTATION",
+        "category": "STALE",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "STALE",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "REVOKED_CREDENTIAL",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": null,
+        "mappingStatus": "undecided",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes; status mapping not fixed"
+      },
+      {
+        "code": "UNSUPPORTED_VERSION",
+        "category": "UNSUPPORTED",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "UNSUPPORTED",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes; UNSUPPORTED status definition"
+      },
+      {
+        "code": "UNSUPPORTED_SUITE",
+        "category": "UNSUPPORTED",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "UNSUPPORTED",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "UNSUPPORTED_CRITICAL_FIELD",
+        "category": "UNSUPPORTED",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "UNSUPPORTED",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section (fixture-exercised, unreviewed)"
+      },
+      {
+        "code": "STALE_SNAPSHOT",
+        "category": "STALE",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "STALE",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "TRUST_DATA_UNAVAILABLE",
+        "category": "INDETERMINATE",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INDETERMINATE",
+        "mappingStatus": "implied-by-status-definition",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md suggested reason codes; INDETERMINATE status definition"
+      },
+      {
+        "code": "INVALID_TRANSITION",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "NOT_YET_VALID",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "REPLAYED_CHALLENGE",
+        "category": "CONFLICT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": "INVALID",
+        "mappingStatus": "explicit-in-spec",
+        "proposed": false,
+        "source": "spec/verifier-outcomes.md provisional section"
+      },
+      {
+        "code": "INVALID_INPUT",
+        "category": "INVALID_INPUT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": null,
+        "mappingStatus": "sdk-only",
+        "proposed": true,
+        "source": "CR-ENG-002 interface contract (external draft in PR #10, not on main); not a verifier reason"
+      },
+      {
+        "code": "CAPABILITY_UNAVAILABLE",
+        "category": "CAPABILITY_UNAVAILABLE",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": null,
+        "mappingStatus": "sdk-only",
+        "proposed": true,
+        "source": "CR-ENG-002 interface contract (external draft in PR #10, not on main); not a verifier reason"
+      },
+      {
+        "code": "AUTHORIZATION_ALREADY_CONSUMED",
+        "category": "CONFLICT",
+        "categoryStatus": "PROVISIONAL",
+        "verifierStatus": null,
+        "mappingStatus": "undecided",
+        "proposed": true,
+        "source": "spec/lifecycle-contracts.md Authorization (MUST NOT consume twice); SDK proposal name; verifier status not decided"
+      }
+    ]
+  },
+  "versioning": {
+    "scheme": "semantic-style major.minor.patch for the SDK contract; protocol version is a non-negative integer",
+    "major": "Changes cryptographic meaning, removes an operation or error code, or changes a type shape. Requires a new contract major.",
+    "minor": "Compatible noncritical additions: new optional fields, new non-critical operations, new error codes flagged proposed.",
+    "critical": "A critical field unknown to the verifier is rejected with UNSUPPORTED_CRITICAL_FIELD; it is never ignored.",
+    "negotiation": "Exact major match only; no downgrade, no acceptance of a higher major. Higher minor accepted only if every critical field is known. Multi-major and minor negotiation are undecided and not blocked by a named decision.",
+    "status": "PROVISIONAL"
+  },
+  "ownership": {
+    "cAbi": {
+      "outBuffers": "Caller-allocated out buffers with capacity in and length out; or library-allocated buffers released only by the matching explicit free function. Each function documents which applies.",
+      "handles": "Opaque handles only; no struct layout is exposed. Handle use after free is undefined behavior at the ABI level and must be rejected by the Rust core where detectable.",
+      "errorStrings": "No secret material in error text. Error details are copied into caller-owned buffers."
+    },
+    "threadSafety": "Each handle is not thread-safe unless a target document says otherwise. Shared immutable policy handles may be read concurrently. No implicit locking is promised.",
+    "globalState": "None. No process-wide initialization, registries or caches; every operation depends only on its arguments and explicit handles.",
+    "zeroization": {
+      "status": "blocked",
+      "blockedItem": "zeroization-hooks"
+    }
+  },
+  "serialization": {
+    "format": "UTF-8 JSON restricted to the I-JSON subset (RFC 7493 profile): no duplicate keys, no lone surrogates, integers within the safe range.",
+    "status": "PROVISIONAL",
+    "integerRange": "absolute value at most 2^53 - 1",
+    "canonicalBytes": {
+      "status": "blocked",
+      "blockedBy": [
+        "D4"
+      ]
+    }
+  },
+  "blockedDecisions": {
+    "D3": {
+      "title": "Crypto suite: encryption, commitments, proof system, setup and key lifecycle",
+      "status": "Open",
+      "source": "PLAN.md:32; docs/decision-register.md:7"
+    },
+    "D4": {
+      "title": "Canonical wire encoding, domain separation and signature preimages",
+      "status": "Open",
+      "source": "PLAN.md:33; docs/decision-register.md:8"
+    },
+    "D5": {
+      "title": "Leakage, freshness and revocation policy",
+      "status": "Open",
+      "source": "PLAN.md:34; docs/decision-register.md:9"
+    },
+    "B1": {
+      "title": "Not defined anywhere in this repository",
+      "status": "UNDEFINED",
+      "source": "none; reserved placeholder, no item currently blocked by it"
+    },
+    "B2": {
+      "title": "Not defined anywhere in this repository",
+      "status": "UNDEFINED",
+      "source": "none; reserved placeholder, no item currently blocked by it"
+    }
+  },
+  "blockedItems": [
+    {
+      "id": "crypto-suite-operations",
+      "item": "Real proof, signature and commitment checks in verify_presentation and validate_credential",
+      "blockedBy": [
+        "D3"
+      ]
+    },
+    {
+      "id": "canonical-bytes",
+      "item": "Canonical byte encoding, signature preimages and cross-language byte vectors",
+      "blockedBy": [
+        "D4"
+      ]
+    },
+    {
+      "id": "privacy-claims",
+      "item": "Any public privacy, unlinkability, freshness or revocation claim",
+      "blockedBy": [
+        "D5"
+      ]
+    },
+    {
+      "id": "zeroization-hooks",
+      "item": "Secret zeroization hook semantics for key material",
+      "blockedBy": [
+        "D3"
+      ]
+    },
+    {
+      "id": "evm-verifier",
+      "item": "On-chain verifier interface; only if D3 selects an on-chain-verifiable suite",
+      "blockedBy": [
+        "D3"
+      ]
+    }
+  ],
+  "targetOverrides": {
+    "evm": {
+      "init": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "negotiate_version": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "load_policy": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_policy": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "lifecycle_apply_event": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "conformance_run": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "handle_release": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      }
+    }
+  }
+}

@@ -11,7 +11,7 @@ SDK dependencies:
      standalone manifest hygiene (`[workspace]`, `UNLICENSED`, `publish = false`).
   2. Clean-temp-dir isolation: copies each consumer into a fresh
      `tempfile.TemporaryDirectory()` outside the repo, stages only the declared
-     SDK package / compiled `libcipherrep_ffi` artifact, rewrites only the
+     SDK package / compiled native and WASM artifacts, rewrites only the
      declared dependency reference, and builds + runs the consumer.
   3. Output & overclaim verification: parses JSON stdout and fails closed on any
      build/runtime error, missing assertion (`mode == "MOCK"`, `d3_d4_blocked`,
@@ -63,8 +63,16 @@ FORBIDDEN_SUBSTRINGS = (
 )
 
 JS_IMPORT_RE = re.compile(
-    r"""(?:import\s+[^;]*?\s+from\s+|import\s*\(\s*)["']([^"']+)["']""",
+    r"""(?:import\s+(?:[^;]*?\s+from\s+)?|import\s*\(\s*)["']([^"']+)["']""",
     re.DOTALL,
+)
+JS_SDK_IMPORT = "../../sdk/wasm-ts/src/index.mjs"
+WASM_RUNTIME_FILES = (
+    "package.json",
+    "src/index.mjs",
+    "src/transport.mjs",
+    "pkg/cipherrep_wasm.js",
+    "pkg/cipherrep_wasm_bg.wasm",
 )
 
 
@@ -240,11 +248,11 @@ def check_js_static(example_dir: Path) -> None:
     _scan_forbidden_substrings(consumer_mjs, text)
 
     imports = JS_IMPORT_RE.findall(text)
-    if not imports:
-        raise ConsumerFailure("js-consumer consumer.mjs must import ../../sdk/wasm-ts/src/index.mjs")
     for spec in imports:
-        if spec != "../../sdk/wasm-ts/src/index.mjs":
+        if spec not in (JS_SDK_IMPORT, "node:fs/promises"):
             raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
+    if JS_SDK_IMPORT not in imports:
+        raise ConsumerFailure(f"js-consumer consumer.mjs must import {JS_SDK_IMPORT}")
 
 
 def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, object]:
@@ -291,6 +299,8 @@ def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, o
         "verify_presentation_code": "CAPABILITY_UNAVAILABLE",
         "validate_credential_code": "CAPABILITY_UNAVAILABLE",
     }
+    if consumer_name == "js":
+        expected_exact["backend"] = "rust-wasm"
     for key, want in expected_exact.items():
         if key not in data:
             raise ConsumerFailure(f"{consumer_name}: missing required summary field {key!r}")
@@ -434,30 +444,24 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
 def run_js_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "js-consumer"
     check_js_static(example_dir)
-    wasm_src = root / "sdk" / "wasm-ts" / "src" / "index.mjs"
-    wasm_pkg = root / "sdk" / "wasm-ts" / "package.json"
-    if not wasm_src.is_file() or not wasm_pkg.is_file():
-        raise SetupError("missing sdk/wasm-ts/src/index.mjs or package.json")
+    sdk_dir = root / "sdk" / "wasm-ts"
+    for rel in WASM_RUNTIME_FILES:
+        if not (sdk_dir / rel).is_file():
+            raise SetupError(f"missing sdk/wasm-ts/{rel}; see sdk/wasm-ts/README.md for the WASM build")
 
     with _make_external_tempdir(root, "js") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        consumer_dir = tmp_path / "js-consumer"
+        consumer_dir = tmp_path / "examples" / "js-consumer"
         shutil.copytree(example_dir, consumer_dir, ignore=shutil.ignore_patterns("node_modules"))
 
-        staged_wasm = tmp_path / "wasm-ts"
-        (staged_wasm / "src").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(wasm_pkg, staged_wasm / "package.json")
-        shutil.copy2(wasm_src, staged_wasm / "src" / "index.mjs")
-
-        consumer_mjs = consumer_dir / "consumer.mjs"
-        js_text = consumer_mjs.read_text(encoding="utf-8")
-        rewritten = js_text.replace("../../sdk/wasm-ts/src/index.mjs", "../wasm-ts/src/index.mjs", 1)
-        if rewritten == js_text:
-            raise ConsumerFailure("js-consumer: failed to rewrite SDK import path")
-        consumer_mjs.write_text(rewritten, encoding="utf-8")
+        staged_sdk = tmp_path / "sdk" / "wasm-ts"
+        for rel in WASM_RUNTIME_FILES:
+            artifact = staged_sdk / rel
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sdk_dir / rel, artifact)
 
         env = {"PATH": os.environ.get("PATH", "")}
-        proc = _run_cmd(["node", str(consumer_mjs)], consumer_dir, env, "js run")
+        proc = _run_cmd(["node", str(consumer_dir / "consumer.mjs")], consumer_dir, env, "js run")
         return verify_consumer_summary("js", proc.stdout)
 
 
@@ -529,8 +533,9 @@ def main(argv: list[str] | None = None) -> int:
 
     for name in selected:
         summary = results[name]
+        backend = f" backend={summary['backend']}" if name == "js" else ""
         print(
-            f"PASS [{name}] mode={summary['mode']} "
+            f"PASS [{name}] mode={summary['mode']}{backend} "
             f"pipeline={summary['pipeline_status']} "
             f"d3_d4_blocked={summary['d3_d4_blocked']} "
             f"evidence_preserved={summary['evidence_preserved']}"

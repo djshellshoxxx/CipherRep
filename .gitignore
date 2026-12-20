@@ -5,6 +5,7 @@
 node_modules/
 dist/
 coverage/
+/sdk/wasm-ts/pkg/
 # Python
 __pycache__/
 *.py[cod]

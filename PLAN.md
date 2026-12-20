@@ -59,7 +59,14 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 ## Checkpoint and handoff log
 
-Newest first. GitHub is the authoritative record; a successor must be able to resume from this section alone.
+Newest first. Entries describe the state at their recorded checkpoints. GitHub is the authoritative record for pull requests and CI.
+
+### 2026-12-20 — Rust-backed WASM and Reference Studio
+
+- **Baseline:** `main` was pinned to `02f2b33d1be875db90c980c937c2b5b5ed492c0e`. The initial inventory recorded 18 branch heads, 25 merged pull requests and zero open pull requests or issues. All existing branch tips were reachable from that baseline. PR #24 already provided the Rust SDK facade, JavaScript SDK, Reference Studio and MOD-05 examples.
+- **Binding:** This work adds generated WebAssembly over the existing Rust facade and routes the local Reference Studio through it. The [WASM target mapping](sdk/contracts/targets/wasm-typescript.md) documents initialization, ownership, packaging and runtime checks. [ADR-0011](docs/adr/0011-rust-wasm-binding.md) records the owner's narrow binding approval and its evidence requirements.
+- **Qualification:** The [Rust workflow](.github/workflows/rust-ci.yml) includes SDK, Studio and consumer paths. It runs native checks and cross-evaluator comparison, builds the WASM package, exercises Node.js and headless Chrome, and runs the isolated MOD-05 consumers. Check outcomes apply to their exact revisions. The [gate status record](docs/engineering/cr-eng-001-gate-status.md) describes coverage and outstanding qualification evidence.
+- **Open decisions:** D1–D5, ADR-0010's general architecture decisions and first-party licensing remain open. The SDK and Studio use MOCK/GAP behavior on synthetic inputs, and presentation and credential operations remain gated by D3 and D4.
 
 ### 2026-12-17 — Parallel Protocol, SDK, Application & Security Remediation Wave (PRs #23–#25, all draft, none merged)
 

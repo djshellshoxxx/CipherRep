@@ -27,7 +27,7 @@ clean-temp-directory verification harness.
 | Rust | [`rust-consumer/src/main.rs`](rust-consumer/src/main.rs) ([`Cargo.toml`](rust-consumer/Cargo.toml)) | `cipherrep-sdk` (`crates/cipherrep-sdk`) | `init`, `negotiate_version`, `load_policy`, `evaluate_policy`, `check_policy_binding`, `check_freshness` + replay, `lifecycle_apply_event`, `evaluate_pipeline`, `evaluate_retention`, D3/D4 fail-closed checks |
 | Python | [`python-consumer/consumer.py`](python-consumer/consumer.py) | `cipherrep` (`sdk/python`) via `libcipherrep_ffi` | `init`, `negotiate_version`, `load_policy`, `evaluate_policy`, `check_policy_binding`, `check_freshness` + replay, `lifecycle_apply_event`, `conformance_run` (`P10-pipeline`, `CR-COM-retention`), D3/D4 fail-closed checks |
 | Go | [`go-consumer/main.go`](go-consumer/main.go) ([`go.mod`](go-consumer/go.mod)) | `sdk/go/cipherrep` via `cgo` + `libcipherrep_ffi` | `Init`, `NegotiateVersion`, `LoadPolicy`, `EvaluatePolicy`, `CheckPolicyBinding`, `CheckFreshness` + replay, `LifecycleApplyEvent`, `ConformanceRun` (`P10-pipeline`, `CR-COM-retention`), D3/D4 fail-closed checks |
-| JS / ESM | [`js-consumer/consumer.mjs`](js-consumer/consumer.mjs) | `sdk/wasm-ts/src/index.mjs` (zero-dep ESM) | `init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness` + replay, `lifecycleApplyEvent`, `evaluatePipeline`, `evaluateRetention`, D3/D4 fail-closed checks |
+| JS / ESM | [`js-consumer/consumer.mjs`](js-consumer/consumer.mjs) | Rust/WASM via `sdk/wasm-ts/src/index.mjs` | `init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness` + replay, `lifecycleApplyEvent`, `evaluatePipeline`, `evaluateRetention`, D3/D4 fail-closed checks |
 
 ## Running the MOD-05 Verification Harness
 
@@ -38,6 +38,7 @@ builds and runs it, and checks JSON output invariants (`mode == "MOCK"`,
 `d3_d4_blocked == true`, `evidence_preserved == true`):
 
 ```bash
+python3 tools/build_wasm.py
 python3 -I tools/check_external_consumers.py
 python3 -I tools/test_check_external_consumers.py
 ```
@@ -66,6 +67,7 @@ PYTHONPATH=sdk/python CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" 
   CGO_LDFLAGS="-L../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../target/debug" \
   go run .)
 
-# JS (zero-dependency ES module)
+# JS (Rust/WASM via the public ESM loader)
+python3 tools/build_wasm.py
 node examples/js-consumer/consumer.mjs
 ```

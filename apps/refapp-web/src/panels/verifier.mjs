@@ -3,6 +3,8 @@
  */
 
 import {
+  SdkError,
+  buildMockEnvelope,
   init,
   negotiate_version,
   load_policy,
@@ -96,18 +98,27 @@ export function runP10Inspection({
   ];
 
   try {
-    const { policyHandle } = load_policy(handle, {
-      encoding: "json-utf8",
-      document: JSON.stringify({
-        policy_id: verPolicyId,
-        domain_id: verDomainId,
-        audience_id: verAudienceId,
-        allowed_suites: allowedSuites,
-        threshold: Number.isInteger(threshold) ? threshold : 90,
-        minimum_count: Number.isInteger(minimumCount) && minimumCount >= 1 ? minimumCount : 1,
-        max_snapshot_age: maxSnapshotAge,
-      }),
-    });
+    let policyHandle;
+    try {
+      ({ policyHandle } = load_policy(handle, {
+        encoding: "json-utf8",
+        document: JSON.stringify({
+          policy_id: verPolicyId,
+          domain_id: verDomainId,
+          audience_id: verAudienceId,
+          allowed_suites: allowedSuites,
+          threshold: threshold ?? null,
+          minimum_count: minimumCount ?? null,
+          max_snapshot_age: maxSnapshotAge ?? null,
+        }),
+      }));
+    } catch (err) {
+      if (!(err instanceof SdkError) || !["INVALID_INPUT", "INVALID_ENCODING"].includes(err.code)) throw err;
+      return {
+        envelope: buildMockEnvelope({ status: "INVALID", reason: "INVALID_INPUT", authorizesClaim: false, note: err.message }),
+        stages: stages.map((stage) => ({ ...stage, badgeText: "SKIPPED" })),
+      };
+    }
     try {
       envelope = evaluatePipeline(
         handle,
@@ -175,6 +186,17 @@ export function runP10Inspection({
         }
         stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
       }
+    } catch (err) {
+      if (!(err instanceof SdkError) || err.code !== "CAPABILITY_UNAVAILABLE" || !err.blockedBy.includes("B15")) throw err;
+      const blockedBy = [...err.blockedBy];
+      envelope = buildMockEnvelope({
+        status: "INDETERMINATE", reason: err.code, authorizesClaim: false,
+        blocked: true, blockedBy, gate_pending: blockedBy, note: err.message,
+      });
+      stages.forEach((stage, idx) => {
+        stages[idx] = { ...stage, badgeText: "SKIPPED", tone: "neutral" };
+      });
+      stages[3] = { ...stages[3], badgeText: `CAPABILITY_UNAVAILABLE (${blockedBy.join(", ")})`, tone: "gap" };
     } finally {
       handle_release(policyHandle);
     }
@@ -412,8 +434,8 @@ export function initVerifierPanel(container, announce) {
       machine: p10MachineSel.value,
       events: parseCsvList(p10EventsInp.value),
       ratings: parseIntList(p10RatingsInp.value),
-      threshold: Number(p10ThresholdInp.value),
-      minimumCount: Number(p10MinCountInp.value),
+      threshold: p10ThresholdInp.valueAsNumber,
+      minimumCount: p10MinCountInp.valueAsNumber,
       seenChallenges: challengeStore.list(),
     });
 

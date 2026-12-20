@@ -2,7 +2,7 @@
   "contractId": "cipherrep.sdk",
   "contractVersion": "0.1.0",
   "maturity": "CONTRACT-ONLY",
-  "normativeStatus": "PROVISIONAL: draft contract; no binding code exists; not a normative specification",
+  "normativeStatus": "PROVISIONAL: draft API contract with noncryptographic reference bindings; not a normative wire or cryptographic specification",
   "sourceSpecs": [
     "spec/verifier-outcomes.md",
     "spec/versioning-and-compatibility.md",

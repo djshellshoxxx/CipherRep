@@ -27,6 +27,13 @@ on:
     paths:
       - "crates/**"
       - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "sdk/**"
+      - "apps/**"
+      - "branding/**"
+      - "CDL-BRANDING.md"
+      - "examples/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -36,6 +43,13 @@ on:
     paths:
       - "crates/**"
       - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "sdk/**"
+      - "apps/**"
+      - "branding/**"
+      - "CDL-BRANDING.md"
+      - "examples/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -186,6 +200,18 @@ class ChecksOnTemplates(unittest.TestCase):
 
     def test_missing_required_path_rejected(self):
         self.assert_violation(RUST_WF, "      - \"tests/**\"\n", "", "tests/**")
+
+    def test_sdk_app_and_consumer_paths_required_for_each_trigger(self):
+        for path in ("sdk/**", "apps/**", "examples/**"):
+            line = f'      - "{path}"\n'
+            for trigger, offset in (("push", RUST_WF.index(line)), ("pull_request", RUST_WF.rindex(line))):
+                with self.subTest(path=path, trigger=trigger):
+                    findings = findings_for(RUST_WF[:offset] + RUST_WF[offset + len(line):])
+                    self.assertEqual(findings, [f"rust-ci.yml: {trigger} paths missing required {path!r}"])
+
+    def test_rust_path_exclusion_rejected(self):
+        self.assert_violation(RUST_WF, '      - "sdk/**"\n',
+                              '      - "sdk/**"\n      - "!sdk/wasm-ts/**"\n', "must not exclude", count=1)
 
     def test_pull_request_target_rejected(self):
         self.assert_violation(RUST_WF, "  pull_request:\n    paths:", "  pull_request_target:\n    paths:", "trigger")

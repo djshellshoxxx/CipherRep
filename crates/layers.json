@@ -1,6 +1,6 @@
 {
   "status": "PROVISIONAL",
-  "source": "crates/README.md 'Layer map (PROVISIONAL)' extended with adapter/composition per ADR-0010 Decision 3. Owner has not approved this map.",
+  "source": "crates/README.md 'Layer map (PROVISIONAL)' extended with adapter/composition per ADR-0010 Decision 3. Owner has not approved this map. ADR-0011 owner approval covers cipherrep-wasm composition binding only.",
   "layers": {
     "cipherrep-types": "contract",
     "cipherrep-reputation": "domain",
@@ -9,7 +9,8 @@
     "cipherrep-sdk": "adapter",
     "cipherrep-ffi": "composition",
     "cipherrep-refapp": "composition",
-    "cipherrep-conformance": "tooling"
+    "cipherrep-conformance": "tooling",
+    "cipherrep-wasm": "composition"
   },
   "contract_external_allowlist": [],
   "domain_external_deny": [

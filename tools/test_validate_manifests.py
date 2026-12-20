@@ -38,7 +38,7 @@ class ValidateManifestsTests(unittest.TestCase):
     def test_repo_clean(self):
         findings, crates_checked, pos, neg = vm.validate_root(self.root)
         self.assertEqual(findings, [])
-        self.assertEqual(crates_checked, 8)
+        self.assertEqual(crates_checked, 9)
         self.assertGreaterEqual(pos, 1)
         self.assertGreaterEqual(neg, 7)
 

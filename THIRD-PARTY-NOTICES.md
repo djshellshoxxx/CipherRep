@@ -10,9 +10,11 @@ files). Source URLs are the `repository` field from the same metadata. Audit sta
 every dependency; nothing has been independently audited.
 
 Classes:
-- `runtime`: in the normal/build dependency graph of `cipherrep-conformance`
-  (checked with `cargo tree -p cipherrep-conformance -e normal,build`).
-- `dev-only`: appears only through dev-dependencies of `cipherrep-reputation` (`num-bigint`).
+- `runtime`: in the normal/build dependency closure of workspace products and
+  the conformance runner (the boundary checker uses this graph classification).
+  This includes proc-macro/compiler tooling used at build time; it does not mean
+  each package executes in the browser. Binding macro purposes are named below.
+- `dev-only`: appears only through dev-dependencies of `cipherrep-reputation` (`num-bigint`) or optional metadata retained in the lock.
   Not in any shipped build.
 
 `cipherrep-lifecycle` adds no external dependency (only the workspace path dependency `cipherrep-types`), so this table is unchanged by it.
@@ -35,14 +37,14 @@ Direct dependencies:
 | num-bigint | 0.5.1 | dev-only | MIT OR Apache-2.0 | independent BigInt reference in property tests | https://github.com/rust-num/num-bigint | UNKNOWN |
 | num-integer | 0.1.47 | dev-only | MIT OR Apache-2.0 | transitive of num-bigint | https://github.com/rust-num/num-integer | UNKNOWN |
 | num-traits | 0.2.19 | dev-only | MIT OR Apache-2.0 | transitive of num-bigint | https://github.com/rust-num/num-traits | UNKNOWN |
-| proc-macro2 | 1.0.107 | dev-only | MIT OR Apache-2.0 | proc-macro support, transitive of serde_derive (dev-only) | https://github.com/dtolnay/proc-macro2 | UNKNOWN |
-| quote | 1.0.47 | dev-only | MIT OR Apache-2.0 | proc-macro support, transitive of serde_derive (dev-only) | https://github.com/dtolnay/quote | UNKNOWN |
+| proc-macro2 | 1.0.107 | runtime | MIT OR Apache-2.0 | proc-macro support, used by wasm-bindgen macros and serde_derive | https://github.com/dtolnay/proc-macro2 | UNKNOWN |
+| quote | 1.0.47 | runtime | MIT OR Apache-2.0 | proc-macro support, used by wasm-bindgen macros and serde_derive | https://github.com/dtolnay/quote | UNKNOWN |
 | serde | 1.0.230 | runtime | MIT OR Apache-2.0 | Deserialize trait for the strict JSON model | https://github.com/serde-rs/serde | UNKNOWN |
 | serde_core | 1.0.230 | runtime | MIT OR Apache-2.0 | core serde traits, transitive of serde | https://github.com/serde-rs/serde | UNKNOWN |
 | serde_derive | 1.0.230 | dev-only | MIT OR Apache-2.0 | derive macros, transitive of serde (dev-only) | https://github.com/serde-rs/serde | UNKNOWN |
 | serde_json | 1.0.157 | runtime | MIT OR Apache-2.0 | parse fixture JSON files (conformance) | https://github.com/serde-rs/json | UNKNOWN |
-| syn | 3.0.10 | dev-only | MIT OR Apache-2.0 | Rust parser for proc macros, transitive of serde_derive (dev-only) | https://github.com/dtolnay/syn | UNKNOWN |
-| unicode-ident | 1.0.27 | dev-only | (MIT OR Apache-2.0) AND Unicode-3.0 | identifier tables, transitive of proc-macro2 (dev-only) | https://github.com/dtolnay/unicode-ident | UNKNOWN |
+| syn | 3.0.10 | runtime | MIT OR Apache-2.0 | Rust parser for wasm-bindgen and serde proc macros | https://github.com/dtolnay/syn | UNKNOWN |
+| unicode-ident | 1.0.27 | runtime | (MIT OR Apache-2.0) AND Unicode-3.0 | identifier tables, used by proc-macro2 and wasm-bindgen-shared | https://github.com/dtolnay/unicode-ident | UNKNOWN |
 | zmij | 1.0.23 | runtime | MIT | float formatting, transitive of serde_json | https://github.com/dtolnay/zmij | UNKNOWN |
 
 Workspace members (`cipherrep-types`, `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`,
@@ -50,6 +52,34 @@ Workspace members (`cipherrep-types`, `cipherrep-reputation`, `cipherrep-verifie
 `license = "UNLICENSED"` (the owner has not selected a license). `cipherrep-sdk`, `cipherrep-ffi`, and
 `cipherrep-refapp` add zero new external dependencies beyond the `serde` and `serde_json` runtime crates
 already locked above.
+
+## Rust/WASM binding addition (ADR-0011)
+
+The owner approved `cipherrep-wasm` as an UNLICENSED/private composition crate
+and the exact `wasm-bindgen = "=0.2.130"` dependency. Existing locked versions are
+unchanged. This adds seven external packages; every license below comes from
+`cargo metadata --locked`. These declarations are not independent security audits.
+The build graph also uses the existing proc-macro2, quote, syn and unicode-ident
+versions; their classification above now reflects that use.
+
+| crate | version | class | license | purpose | source | audit |
+|---|---|---|---|---|---|---|
+| bumpalo | 3.20.4 | runtime | MIT OR Apache-2.0 | wasm-bindgen macro allocation | https://github.com/fitzgen/bumpalo | UNKNOWN |
+| cfg-if | 1.0.5 | runtime | MIT OR Apache-2.0 | target configuration for wasm-bindgen | https://github.com/rust-lang/cfg-if | UNKNOWN |
+| rustversion | 1.0.23 | runtime | MIT OR Apache-2.0 | compiler-version detection | https://github.com/dtolnay/rustversion | UNKNOWN |
+| wasm-bindgen | 0.2.130 | runtime | MIT OR Apache-2.0 | generated Rust/JavaScript ABI | https://github.com/wasm-bindgen/wasm-bindgen | UNKNOWN |
+| wasm-bindgen-macro | 0.2.130 | runtime | MIT OR Apache-2.0 | export annotations | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro | UNKNOWN |
+| wasm-bindgen-macro-support | 0.2.130 | runtime | MIT OR Apache-2.0 | export code generation | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support | UNKNOWN |
+| wasm-bindgen-shared | 0.2.130 | runtime | MIT OR Apache-2.0 | ABI metadata shared by binding and generator | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared | UNKNOWN |
+
+`wasm-bindgen-cli 0.2.130` is installed separately with `cargo install --locked`
+and is not a dependency of the shipped SDK. Its upstream locked build graph is
+separate from this workspace lockfile; the CLI declares MIT OR Apache-2.0.
+The local installation reported upstream yanked build-lock entries
+(serde/serde_core/serde_derive 1.0.229 and pin-project-lite 0.2.17) and future
+compiler compatibility warnings in buf_redux/multipart. Those warnings do not
+select or change the workspace's serde 1.0.230 and are not a security clearance.
+No CLI code or CLI dependency graph is shipped in the generated browser package.
 
 ## Python tooling
 

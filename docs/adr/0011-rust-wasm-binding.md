@@ -1,6 +1,6 @@
 # ADR-0011: Rust-backed noncryptographic WASM/browser binding
 
-Status: PROPOSED. Owner approval required before activation or merge of the binding.
+Status: ACCEPTED for the narrow binding/consumer scope below.
 
 ## Decision requested
 
@@ -38,11 +38,10 @@ global architecture proposal and protocol decisions remain PROPOSED/open.
 
 ## Scope and approval boundary
 
-Implementation preparation and local validation on an isolated branch are allowed
-by the task. Until the owner approves this decision, the binding stays on that
-branch and must not be merged, deployed, published or described as active on main.
-Independent CI coverage corrections, factual documentation updates and review
-remediation may proceed separately.
+The owner approved the exact decision requested here before binding integration.
+Implementation and noncryptographic consumer activation may proceed; merge still
+requires the evidence below and substantive review remediation. Deployment,
+publication and production activation retain their separate gates.
 
 Approval does not select a cryptographic construction, wire format, project
 license, production privacy policy or communications protocol. D1-D5 remain open.
@@ -73,4 +72,8 @@ small safe adapter over the existing facade with no copied domain logic.
 
 ## Approval record
 
-Pending. Record the owner's exact approval reference before changing status.
+Owner approval in the implementation task, 2026-12-19 (America/Los_Angeles):
+"Approve this narrow binding and consumer design" in response to the ADR-0011
+approval request naming the new composition crate, pinned wasm-bindgen crate/CLI
+0.2.130 and Web Studio consumer. The approved request explicitly retained D1-D5,
+unavailable real proof operations, UNLICENSED and deployment/publication gates.

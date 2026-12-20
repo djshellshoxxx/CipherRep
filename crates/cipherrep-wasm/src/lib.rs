@@ -1,0 +1,443 @@
+//! Thin noncryptographic browser adapter over [`cipherrep_sdk`].
+//!
+//! JSON here is a private binding transport, not the undecided D4 protocol wire
+//! format. Raw policy and fixture bytes go unchanged to the SDK strict parser.
+//! Every decision is made by the Rust facade; this crate only owns handles and
+//! converts JavaScript-shaped inputs/outputs. No cryptographic capability exists.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use cipherrep_sdk::{
+    self as sdk, ClientConfig, ClientHandle, CredentialInput, ExpiryPolicy, FreshnessPresentation,
+    LifecycleEventInput, LifecycleMachine, OpaqueBytes, PipelineInput, PipelineLifecycleTrace,
+    PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput, PresentedBindingInput,
+    RecordClass, ResourceLimits, RetentionAction, RetentionInput, SdkError, SdkErrorCode,
+    SnapshotRef, VecReplayStore, VerificationResult,
+};
+use serde_json::{Value, json};
+use wasm_bindgen::prelude::*;
+
+type BindingResult<T> = Result<T, SdkError>;
+
+fn encoding() -> SdkError {
+    SdkError::new(
+        SdkErrorCode::InvalidEncoding,
+        "binding input has invalid encoding or field types",
+    )
+}
+
+fn invalid_input() -> SdkError {
+    SdkError::new(
+        SdkErrorCode::InvalidInput,
+        "binding input has invalid field types",
+    )
+}
+
+fn decode(input: &str) -> BindingResult<Value> {
+    serde_json::from_str(input).map_err(|_| encoding())
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> BindingResult<&'a Value> {
+    v.get(name).ok_or_else(encoding)
+}
+
+fn text(v: &Value) -> BindingResult<String> {
+    v.as_str().map(str::to_owned).ok_or_else(encoding)
+}
+
+fn string(v: &Value, name: &str) -> BindingResult<String> {
+    text(field(v, name)?)
+}
+
+fn integer(v: &Value) -> BindingResult<i64> {
+    v.as_i64()
+        .filter(|n| sdk::is_safe_int(*n))
+        .ok_or_else(encoding)
+}
+
+fn number(v: &Value, name: &str) -> BindingResult<i64> {
+    integer(field(v, name)?)
+}
+
+fn strings(v: &Value) -> BindingResult<Vec<String>> {
+    v.as_array()
+        .ok_or_else(encoding)?
+        .iter()
+        .map(text)
+        .collect()
+}
+
+fn integers(v: &Value) -> BindingResult<Vec<i64>> {
+    v.as_array()
+        .ok_or_else(encoding)?
+        .iter()
+        .map(integer)
+        .collect()
+}
+
+fn binding(v: &Value) -> BindingResult<PresentedBindingInput> {
+    Ok(PresentedBindingInput {
+        policy_id: string(v, "policyId")?,
+        domain_id: string(v, "domainId")?,
+        suite_id: string(v, "suiteId")?,
+        audience_id: string(v, "audienceId")?,
+    })
+}
+
+fn freshness(v: &Value) -> BindingResult<FreshnessPresentation> {
+    Ok(FreshnessPresentation {
+        issued_at: number(v, "issuedAt")?,
+        expires_at: number(v, "expiresAt")?,
+        snapshot_time: number(v, "snapshotTime")?,
+        challenge_id: string(v, "challengeId")?,
+    })
+}
+
+fn version(v: &Value) -> BindingResult<sdk::VersionClaim> {
+    Ok(sdk::VersionClaim {
+        major: number(v, "major")?,
+        minor: number(v, "minor")?,
+        critical_fields: strings(field(v, "criticalFields")?)?,
+    })
+}
+
+fn machine(v: &Value) -> BindingResult<LifecycleMachine> {
+    LifecycleMachine::from_label(v.as_str().ok_or_else(encoding)?).ok_or_else(invalid_input)
+}
+
+fn pipeline(v: &Value) -> BindingResult<PipelineInput> {
+    let mut traces = Vec::new();
+    if let Some(items) = v.get("lifecycleTraces") {
+        for trace in items.as_array().ok_or_else(encoding)? {
+            traces.push(PipelineLifecycleTrace {
+                machine: machine(field(trace, "machine")?)?,
+                events: strings(field(trace, "events")?)?,
+            });
+        }
+    }
+    Ok(PipelineInput {
+        version: version(field(v, "version")?)?,
+        presented_binding: binding(field(v, "presentedBinding")?)?,
+        presentation: freshness(field(v, "presentation")?)?,
+        now: number(v, "now")?,
+        lifecycle_traces: traces,
+        ratings: integers(field(v, "ratings")?)?,
+    })
+}
+
+fn retention(v: &Value) -> BindingResult<RetentionInput> {
+    let p = field(v, "policy")?;
+    let policy = match string(p, "mode")?.as_str() {
+        "no_expiry" => ExpiryPolicy::NoExpiry,
+        "after_send" => ExpiryPolicy::AfterSend {
+            ttl: number(p, "ttl")?,
+        },
+        "after_read" => ExpiryPolicy::AfterRead {
+            ttl: number(p, "ttl")?,
+        },
+        _ => return Err(encoding()),
+    };
+    let read_at = match v.get("readAt") {
+        None | Some(Value::Null) => None,
+        Some(tick) => Some(integer(tick)?),
+    };
+    Ok(RetentionInput {
+        record_class: RecordClass::from_label(&string(v, "recordClass")?).ok_or_else(encoding)?,
+        policy,
+        sent_at: number(v, "sentAt")?,
+        read_at,
+        now: number(v, "now")?,
+        requested_action: RetentionAction::from_label(&string(v, "requestedAction")?)
+            .ok_or_else(encoding)?,
+    })
+}
+
+fn error_value(e: SdkError) -> JsValue {
+    JsValue::from_str(
+        &json!({
+            "code": e.code().as_str(), "category": e.category().as_str(),
+            "message": e.message(), "blockedBy": e.blockers(),
+        })
+        .to_string(),
+    )
+}
+
+fn verification(v: VerificationResult) -> Value {
+    json!({
+        "status": v.status.as_str(), "reason": v.reason.map(SdkErrorCode::as_str),
+        "policyId": v.policy_id, "checksPassed": v.checks_passed,
+        "mock": v.mock, "authorizesClaim": v.authorizes_claim(),
+    })
+}
+
+fn invalid_verification(policy: &PolicyHandle) -> Value {
+    verification(VerificationResult {
+        status: sdk::VerifierStatus::Invalid,
+        reason: Some(SdkErrorCode::InvalidEncoding),
+        policy_id: Some(policy.policy_id().to_owned()),
+        checks_passed: Vec::new(),
+        mock: true,
+    })
+}
+
+fn replay(v: &Value) -> BindingResult<VecReplayStore> {
+    let seen = strings(field(v, "seenChallenges")?)?;
+    if seen.iter().any(String::is_empty) {
+        return Err(encoding());
+    }
+    Ok(VecReplayStore(seen))
+}
+
+/// A Rust-owned verifier handle. Generated `free()` drops the SDK handle.
+#[wasm_bindgen]
+pub struct WasmClient {
+    inner: ClientHandle,
+}
+
+/// A Rust-owned immutable policy. Generated `free()` drops the SDK policy.
+#[wasm_bindgen]
+pub struct WasmPolicy {
+    inner: PolicyHandle,
+}
+
+#[wasm_bindgen]
+impl WasmPolicy {
+    /// Read copied public policy metadata; no linear-memory pointers escape.
+    pub fn details(&self) -> String {
+        json!({
+            "policyId": self.inner.policy_id(), "domainId": self.inner.domain_id(),
+            "audienceId": self.inner.audience_id(), "allowedSuites": self.inner.allowed_suites(),
+            "threshold": self.inner.threshold(), "minimumCount": self.inner.minimum_count(),
+            "maxSnapshotAge": self.inner.max_snapshot_age(),
+        })
+        .to_string()
+    }
+}
+
+#[wasm_bindgen]
+impl WasmClient {
+    /// Initialize from explicit camelCase binding configuration, never ambient state.
+    #[wasm_bindgen(constructor)]
+    pub fn new(config: &str) -> Result<WasmClient, JsValue> {
+        let v = decode(config).map_err(error_value)?;
+        let config = (|| {
+            let limits = field(&v, "limits")?;
+            Ok(ClientConfig {
+                supported_major: number(&v, "supportedMajor")?,
+                known_critical_fields: match v.get("knownCriticalFields") {
+                    None => Vec::new(),
+                    Some(fields) => strings(fields)?,
+                },
+                capabilities: strings(field(&v, "capabilities")?)?,
+                limits: ResourceLimits::new(
+                    number(limits, "maxInputBytes")?,
+                    number(limits, "maxListLength")?,
+                ),
+            })
+        })()
+        .map_err(|_: SdkError| error_value(invalid_input()))?;
+        sdk::init(config)
+            .map(|inner| Self { inner })
+            .map_err(error_value)
+    }
+
+    /// Read copied immutable client metadata.
+    pub fn details(&self) -> String {
+        json!({
+            "supportedMajor": self.inner.supported_major(), "capabilities": self.inner.capabilities(),
+            "limits": { "maxInputBytes": self.inner.max_input_bytes(), "maxListLength": self.inner.max_list_length() },
+        }).to_string()
+    }
+
+    /// Pass raw policy bytes to the facade strict parser without JS normalization.
+    pub fn load_policy(&self, bytes: &[u8]) -> Result<WasmPolicy, JsValue> {
+        sdk::load_policy_document(
+            &self.inner,
+            &PolicyDocument {
+                encoding: PolicyEncoding::JsonUtf8,
+                document: bytes.to_vec(),
+            },
+        )
+        .map(|inner| WasmPolicy { inner })
+        .map_err(error_value)
+    }
+
+    /// Execute a raw conformance fixture in Rust, preserving lexical JSON errors.
+    pub fn conformance_run(&self, profile: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        sdk::conformance_run_bytes(&self.inner, profile, bytes)
+            .map(|v| {
+                json!({
+                    "fixtureId": v.fixture_id, "status": v.status.as_str(),
+                    "reason": v.reason.map(SdkErrorCode::as_str), "finalState": v.final_state,
+                })
+                .to_string()
+            })
+            .map_err(error_value)
+    }
+
+    /// Dispatch policy-free operations to the Rust facade.
+    pub fn call(&self, operation: &str, input: &str) -> Result<String, JsValue> {
+        self.call_inner(operation, input)
+            .map(|v| v.to_string())
+            .map_err(error_value)
+    }
+
+    /// Dispatch policy-bound operations to the Rust facade.
+    pub fn policy_call(
+        &self,
+        policy: &WasmPolicy,
+        operation: &str,
+        input: &str,
+    ) -> Result<String, JsValue> {
+        self.policy_call_inner(&policy.inner, operation, input)
+            .map(|v| v.to_string())
+            .map_err(error_value)
+    }
+}
+
+impl WasmClient {
+    fn call_inner(&self, operation: &str, input: &str) -> BindingResult<Value> {
+        // Blocked bytes are deliberately not decoded; the facade owns the gate.
+        if operation == "validateCredential" {
+            return sdk::validate_credential(
+                &self.inner,
+                &CredentialInput {
+                    credential_bytes: OpaqueBytes::from_bytes(Vec::new()),
+                },
+            )
+            .map(verification);
+        }
+        let v = match decode(input) {
+            Ok(v) => v,
+            Err(_) if operation == "evaluateRetention" => {
+                return Ok(
+                    json!({ "status": "INVALID", "reason": "INVALID_ENCODING", "state": null, "mock": true }),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+        match operation {
+            "negotiateVersion" => {
+                let claim = version(&v)?;
+                let critical: Vec<&str> =
+                    claim.critical_fields.iter().map(String::as_str).collect();
+                sdk::negotiate_version(&self.inner, claim.major, claim.minor, &critical)
+                    .map(verification)
+            }
+            "lifecycleApplyEvent" => {
+                let event = LifecycleEventInput {
+                    machine: machine(field(&v, "machine")?)?,
+                    current_state: string(&v, "currentState")?,
+                    event: string(&v, "event")?,
+                };
+                sdk::lifecycle_apply_event(&self.inner, &event).map(|r| {
+                    json!({
+                        "nextState": r.next_state, "idempotentReplay": r.idempotent_replay,
+                    })
+                })
+            }
+            "evaluateRetention" => {
+                let Ok(input) = retention(&v) else {
+                    return Ok(
+                        json!({ "status": "INVALID", "reason": "INVALID_ENCODING", "state": null, "mock": true }),
+                    );
+                };
+                sdk::evaluate_retention(&self.inner, &input).map(|r| {
+                    json!({
+                        "status": r.status.as_str(), "reason": r.reason.map(SdkErrorCode::as_str),
+                        "state": r.state.map(|s| s.as_str()), "mock": r.mock,
+                    })
+                })
+            }
+            _ => Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "unknown binding operation",
+            )),
+        }
+    }
+
+    fn policy_call_inner(
+        &self,
+        policy: &PolicyHandle,
+        operation: &str,
+        input: &str,
+    ) -> BindingResult<Value> {
+        if operation == "verifyPresentation" {
+            return sdk::verify_presentation(
+                &self.inner,
+                policy,
+                &PresentationInput {
+                    presentation: OpaqueBytes::from_bytes(Vec::new()),
+                    challenge: Vec::new(),
+                    audience: String::new(),
+                    snapshot: SnapshotRef {
+                        snapshot_id: String::new(),
+                        epoch: 0,
+                        policy_version: String::new(),
+                    },
+                    now_unix_seconds: 0,
+                },
+            )
+            .map(verification);
+        }
+        let v = match decode(input) {
+            Ok(v) => v,
+            Err(_)
+                if matches!(
+                    operation,
+                    "checkPolicyBinding" | "checkFreshness" | "evaluatePipeline"
+                ) =>
+            {
+                return Ok(invalid_verification(policy));
+            }
+            Err(e) => return Err(e),
+        };
+        match operation {
+            "evaluatePolicy" => {
+                let items = v.as_array().ok_or_else(invalid_input)?;
+                if items.len() > self.inner.max_list_length() {
+                    return Err(SdkError::new(
+                        SdkErrorCode::InvalidInput,
+                        "ratings exceed configured max_list_length",
+                    ));
+                }
+                let Ok(ratings) = integers(&v) else {
+                    return Ok(invalid_verification(policy));
+                };
+                sdk::evaluate_policy(&self.inner, policy, &ratings).map(verification)
+            }
+            "checkPolicyBinding" => {
+                let Ok(presented) = binding(&v) else {
+                    return Ok(invalid_verification(policy));
+                };
+                sdk::check_policy_binding(&self.inner, policy, &presented).map(verification)
+            }
+            "checkFreshness" => {
+                let Ok((presentation, now, seen)) = (|| -> BindingResult<_> {
+                    Ok((
+                        freshness(field(&v, "presentation")?)?,
+                        number(&v, "now")?,
+                        replay(&v)?,
+                    ))
+                })() else {
+                    return Ok(invalid_verification(policy));
+                };
+                sdk::check_freshness(&self.inner, policy, &presentation, now, &seen)
+                    .map(verification)
+            }
+            "evaluatePipeline" => {
+                let Ok((input, seen)) =
+                    (|| -> BindingResult<_> { Ok((pipeline(field(&v, "input")?)?, replay(&v)?)) })(
+                    )
+                else {
+                    return Ok(invalid_verification(policy));
+                };
+                sdk::evaluate_pipeline(&self.inner, policy, &input, &seen).map(verification)
+            }
+            _ => Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "unknown binding operation",
+            )),
+        }
+    }
+}

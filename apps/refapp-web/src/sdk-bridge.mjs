@@ -1,13 +1,14 @@
 /**
  * CipherRep SDK Bridge (MOCK / NONCRYPTOGRAPHIC)
  * Thin presentation/envelope adapter delegating 100% of protocol logic
- * to `../../../sdk/wasm-ts/src/index.mjs` (zero duplicated math or state tables).
+ * to the public Rust/WASM SDK (zero duplicated math or state tables).
  */
 import * as sdk from "../../../sdk/wasm-ts/src/index.mjs";
 
 export const MOCK_BANNER = "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.";
 export const MOCK_SCHEMA = "refapp-mock-v0";
 export const SdkError = sdk.CipherRepError;
+export const loadWasm = sdk.loadWasm;
 
 const INITIAL_STATES = Object.freeze({ authorization: "created", contribution: "submitted", snapshot: "collecting", presentation: "requested" });
 const policyClientMap = new WeakMap();
@@ -63,11 +64,13 @@ export function load_policy(handle, document) {
   try {
     policyHandle = sdk.loadPolicy(handle, rawInput);
   } catch (err) {
-    if (err instanceof SdkError && err.code === "INVALID_INPUT" && err.message.includes("missing required field ")) {
-      const parsed = sdk.parseStrictIJson(rawInput);
-      const defaults = { policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100 };
-      policyHandle = sdk.loadPolicy(handle, JSON.stringify({ ...defaults, ...parsed }));
-    } else throw err;
+    if (!isLiveSdkErr(err) || err.code !== "INVALID_INPUT") throw err;
+    const byteLength = typeof rawInput === "string" ? new TextEncoder().encode(rawInput).byteLength : rawInput.byteLength;
+    if (byteLength > handle.limits.maxInputBytes) throw err;
+    const parsed = sdk.parseStrictIJson(rawInput);
+    const defaults = { policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100 };
+    if (!isObj(parsed) || Object.keys(defaults).every((key) => Object.hasOwn(parsed, key))) throw err;
+    policyHandle = sdk.loadPolicy(handle, JSON.stringify({ ...defaults, ...parsed }));
   }
   policyClientMap.set(policyHandle, handle);
   return { policyHandle, policyId: policyHandle.policyId };

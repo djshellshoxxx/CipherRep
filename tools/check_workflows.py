@@ -14,7 +14,7 @@ Rules (see .github/workflows/*.yml):
   - every job: runs-on, timeout-minutes (1..60), steps; needs refer to existing jobs, acyclic
   - every step: exactly one of uses/run; uses in the first-party allowlist; checkout fetch-depth 1
   - no secrets context; no publish/release commands
-  - path filters: docs-validation.yml must NOT filter (always runs); rust-ci.yml must cover RUST_PATHS
+  - path filters: docs-validation.yml always runs; rust-ci.yml filters must cover RUST_PATHS without exclusions
 
 Usage: python3 -I tools/check_workflows.py [--dir DIR]
 Exit: 0 clean, 1 findings, 2 usage error.
@@ -39,7 +39,8 @@ ALLOWED_ACTIONS = frozenset({
 REQUIRED_WORKFLOWS = ("docs-validation.yml", "rust-ci.yml")
 ALWAYS_RUN_WORKFLOWS = frozenset({"docs-validation.yml"})
 RUST_PATHS = frozenset({
-    "crates/**", "Cargo.*", "tests/**", "tools/**", "spec/schemas/**",
+    "crates/**", "Cargo.*", "rust-toolchain.toml", ".cargo/**",
+    "sdk/**", "apps/**", "branding/**", "CDL-BRANDING.md", "examples/**", "tests/**", "tools/**", "spec/schemas/**",
     "THIRD-PARTY-NOTICES.md", ".github/workflows/rust-ci.yml",
 })
 BRANCHES = frozenset({"main", "dev/**"})
@@ -447,6 +448,8 @@ def _paths_rules(name, label, paths, bad):
     if name in ALWAYS_RUN_WORKFLOWS:
         bad("%s must run always: no paths filter allowed" % name)
     if name == "rust-ci.yml":
+        for excluded in sorted(p for p in got if p.startswith("!")):
+            bad("%s paths must not exclude %r" % (label, excluded))
         for missing in sorted(RUST_PATHS - got):
             bad("%s paths missing required %r" % (label, missing))
 

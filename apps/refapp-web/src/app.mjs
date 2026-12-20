@@ -5,6 +5,7 @@
  * Zero protocol logic lives here.
  */
 
+import { loadWasm } from "./sdk-bridge.mjs";
 import { initOnboardingPanel } from "./panels/onboarding.mjs";
 import { initReputationPanel } from "./panels/reputation.mjs";
 import { initLifecyclePanel } from "./panels/lifecycle.mjs";
@@ -71,7 +72,7 @@ function applyTheme(theme, themeButtons, announce) {
   }
 }
 
-function bootstrap() {
+async function bootstrap() {
   document.documentElement.classList.add("js-enabled");
 
   const liveRegion = document.getElementById("studio-live-region");
@@ -90,10 +91,22 @@ function bootstrap() {
     });
   }
 
+  const sdkStatus = document.getElementById("studio-sdk-status");
+  sdkStatus.textContent = "Loading the Rust/WASM SDK…";
+  try {
+    await loadWasm();
+  } catch {
+    sdkStatus.textContent = "Rust/WASM SDK unavailable (CAPABILITY_UNAVAILABLE). Interactive evaluations are disabled.";
+    return;
+  }
+
   // Mount interactive panels
   const mount = (id, initFn) => {
     const el = document.getElementById(`${id}-body`);
-    if (el) initFn(el, announce);
+    if (!el) return;
+    const headingId = document.getElementById(id).getAttribute("aria-labelledby");
+    initFn(el, announce);
+    el.querySelector("h2").id = headingId;
   };
 
   mount("panel-onboarding", initOnboardingPanel);
@@ -197,6 +210,7 @@ function bootstrap() {
 
   const initialHash = window.location.hash.replace(/^#/, "");
   activatePanel(PANEL_IDS.includes(initialHash) ? initialHash : PANEL_IDS[0]);
+  sdkStatus.textContent = "Rust/WASM SDK loaded · MOCK / NONCRYPTOGRAPHIC";
 }
 
 if (document.readyState === "loading") {

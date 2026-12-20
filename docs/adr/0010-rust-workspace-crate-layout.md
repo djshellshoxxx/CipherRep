@@ -2,6 +2,10 @@
 
 **Status:** PROPOSED. Not accepted. Owner approval required before any crate is created, renamed or deleted. Until then, [crates/README.md](../../crates/README.md) remains the only crate naming reference, marked PROVISIONAL.
 
+The owner accepted the narrow noncryptographic WASM binding/consumer exception
+in [ADR-0011](0011-rust-wasm-binding.md). That decision does not accept this
+global proposal or its remaining open choices.
+
 **Scope:** planning only. This ADR selects no cryptographic suite, proof system, wire encoding or license. It does not authorize code.
 
 **Governing standards:** [CR-ENG-001](../engineering/CR-ENG-001-modular-portability.md) (module architecture, layering, gates) and [CR-ENG-002](../engineering/CR-ENG-002-module-contract.md) (manifest, dependency rules). Where this ADR and those documents disagree, the engineering standards govern until the owner decides otherwise.
@@ -21,7 +25,9 @@ must receive applicable qualification checks now; this ADR's approval gates rema
 
 ## Proposed crate set
 
-At most eight crates. This is not one crate per CR-ENG-001 module (CR-ENG-001 does not mandate 21 packages).
+The original unaccepted proposal listed at most eight crates below. This is not
+the current workspace inventory and excludes the narrow ADR-0011 binding addition.
+CR-ENG-001 does not mandate one package for each module row.
 
 | Crate | Layer | CR-ENG-001 row | Notes |
 |---|---|---|---|
@@ -34,7 +40,12 @@ At most eight crates. This is not one crate per CR-ENG-001 module (CR-ENG-001 do
 | `cipherrep-verifier` | domain | verifier | Consumes trust and clock by injection. Reaches proof backends only through a crypto-api trait, implemented by an approved suite adapter injected at composition. |
 | `cipherrep-conformance` | tooling | conformance | Depends only on public interfaces. Never a runtime dependency. |
 
-Modules with no crate yet (identity, credentials, commitments, proofs, diversity, revocation, disputes, recovery, storage, transport, wallet, QR, SDK bindings, UI components, simulator) are deliberately unmapped. Identity, credentials and proofs carry the cryptographic suite decision (PLAN.md D3) and MUST NOT get a crate before the owner approves a suite.
+The original proposal left identity, credentials, commitments, proofs, diversity,
+revocation, disputes, recovery, storage, transport, wallet, QR, SDK bindings, UI
+components and simulator unmapped. The current noncryptographic facade, FFI and
+reference app now exist, and ADR-0011 authorizes the bounded WASM binding only.
+Identity, credentials and real proofs still carry the cryptographic suite decision
+(PLAN.md D3) and MUST NOT get a real cryptographic implementation before approval.
 
 ## Layer map
 
@@ -128,8 +139,13 @@ No edit to ARCHITECTURE.md is made by this ADR.
 
 ## Consequences
 
-- Creating any crate waits for ADR acceptance and the owner's suite decision (PLAN.md D3).
-- MOD-02 (dependency direction) cannot pass until a manifest-aware checker exists. See [the gate status](../engineering/cr-eng-001-gate-status.md).
+- New global crate-layout changes remain gated on owner approval; ADR-0011 supplies
+  a narrow exception for the noncryptographic WASM binding. D3 still gates real
+  cryptographic implementation.
+- A manifest-aware checker now exists at `tools/check_module_boundaries.py` and
+  runs in Rust CI. Its implementation and passing output are evidence for its
+  actual checks, not acceptance of every proposed rule in this ADR. See
+  [the gate status](../engineering/cr-eng-001-gate-status.md).
 - `docs/diagrams/development/dependency-boundaries.md` is updated to show the contract layer and trait routing. Its diagram is conceptual and not normative.
 
 ## Acceptance criteria for this ADR

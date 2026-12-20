@@ -4,7 +4,9 @@ Status: proposed extension design, not normative or implemented. Existing protoc
 
 ## 07.1 Economic use cases
 
-### Requirements and design notes
+Class and readiness: optional. Readiness: defer.
+
+### Design notes (informative; requirements are PROPOSED until reconciled)
 
 Optional adapters for mutual credit, escrow, lending, guarantees, trade, cooperatives, freelancing, community currencies and donations. Reputation is not a transferable asset; decisions remain with relying parties.
 
@@ -25,15 +27,22 @@ flowchart TD
 
 Test refusal, unavailable proof, adverse decisions and separation from financial authorization.
 
+PROPOSED measurable form (N not calibrated): 0 cross-domain reuse of an economic-domain credential in a non-economic verifier across N=20 cases; 100% of adverse decisions carry a reason code (verifier-outcomes.md).
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- Per-adapter DomainPolicy: new object, not defined (identifiers-and-policy.md domain separation).
+- Adverse-decision reason codes: map to verifier-outcomes.md.
+- Refusal and unavailable-proof behavior: undefined.
+
 
 ## 07.2 Project interoperability
 
-### Requirements and design notes
+Class and readiness: optional. Readiness: needs-decision (approval clause conflict).
 
-Circula, ProofOfTrade, P2P-Offramp, GhostPay, QuietVote, GhostEnvelope and GhosTip remain independent; adapters must not import external ratings as native credentials without approval.
+### Design notes (informative; requirements are PROPOSED until reconciled)
+
+Circula, ProofOfTrade, P2P-Offramp, GhostPay, QuietVote, GhostEnvelope and GhosTip remain independent. PROPOSAL-CONFLICTING, NOT NORMATIVE: the earlier draft clause "without approval" conflicts with native-issuance-policy.md:13, which bars external ratings from CipherRep aggregates and defines no approval path. Adapters must not import external ratings as native credentials; see the owner decision below.
 
 ### Workflow
 
@@ -52,7 +61,26 @@ flowchart TD
 
 Test adapter failure, evidence replay and no mandatory cross-project dependency.
 
+PROPOSED measurable form (N not calibrated): 100% of the N=10 external-evidence classes listed in native-issuance-policy.md rejected from aggregates; static manifest check shows 0 mandatory cross-project dependencies.
+
+### Proposed state table (PROPOSAL, not normative)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Received
+  Received --> Validated
+  Validated --> Authorized
+  Authorized --> Issued
+  Received --> Rejected
+  Validated --> Rejected
+  Issued --> [*]
+  Rejected --> [*]
+```
+
 ### Open decisions
 
-Finalize message schemas, trust assumptions, failure semantics and compatibility with the core specification before implementation. Record evidence and residual risks in the threat model.
+- OWNER DECISION REQUIRED: approval clause. native-issuance-policy.md:13 forbids counting external ratings toward aggregates and defines no approval path. Options: (A) remove the approval path; (B) add an approval path via a native-issuance-policy change. Recommendation (PROPOSED): A.
+- OWNER DECISION REQUIRED: publication of sibling project names in this public spec file.
+- Schema: EvidenceAdapterEnvelope is a new object, not defined; the Validated state must not be skipped (state table above is PROPOSAL).
+
 

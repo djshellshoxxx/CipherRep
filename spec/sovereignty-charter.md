@@ -1,6 +1,6 @@
 # CR-002 — Digital Sovereignty Charter
 
-Status: owner-approved scope; proposed normative requirements pending protocol reconciliation. Applies to core protocol and reference applications. MUST denotes intended mandatory behavior, not current implementation.
+Status: owner-approved scope; NON-NORMATIVE until reconciled with protocol.md. The S01 to S12 requirements and the MUST wording below are PROPOSED; they bind no implementation or release until the owner reconciles them. Applies to core protocol and reference applications. MUST denotes intended mandatory behavior, not current implementation.
 
 ## S01 — Exit
 
@@ -41,6 +41,8 @@ Conformance evidence: Two policies evaluate same evidence independently; mismatc
 ## S07 — Appeal
 
 Requirement: Support signed dispute and appeal states without mandatory central arbiter.
+
+OWNER DECISION REQUIRED: whether dispute states are core-required (this right) or optional (README.md lists dispute providers as optional). See spec/extensions/04-disputes.md.
 
 Conformance evidence: Verify appeal transitions and prevent unauthorized modification.
 
@@ -83,7 +85,7 @@ flowchart TD
  A[Receive policy request] --> B[Inspect purpose and disclosure]
  B --> C{Voluntary consent?}
  C -->|No| D[Decline without presentation]
- C -->|Yes| E[Validate policy and complete evidence]
+ C -->|Yes| E["Validate policy and evidence (completeness is an open decision)"]
  E --> F{Supported and fresh?}
  F -->|No| G[Return explicit failure or indeterminate]
  F -->|Yes| H[Generate scoped proof]

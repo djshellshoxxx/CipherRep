@@ -8,7 +8,16 @@
 
 ## Context
 
-No Rust code exists on the main branch. `crates/README.md` lists five planned names (`cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials`, `cipherrep-prover`, `cipherrep-verifier`). Those names do not match the layer and module model in CR-ENG-001 §2–§3. CR-ENG-001 §8 requires that every PR introducing application code identify affected modules, and §9 requires manifests and contract conventions before dependency checks, and dependency checks before protocol primitives.
+The original proposal preceded the Rust implementation. At main snapshot
+`02f2b33d1be875db90c980c937c2b5b5ed492c0e`, a root `Cargo.toml` and `Cargo.lock`,
+eight implemented crates, module manifests, external consumers and
+`.github/workflows/rust-ci.yml` exist. The current provisional layout is recorded
+in `crates/README.md` and `crates/layers.json`; the proposed table below is an
+unaccepted future design, not an inventory of absent code. Earlier planned names
+included `cipherrep-core`, `cipherrep-crypto`, `cipherrep-credentials` and
+`cipherrep-prover`. CR-ENG-001 §8 still requires code PRs to identify affected
+modules, and §9 requires manifests and dependency checks. Implemented modules
+must receive applicable qualification checks now; this ADR's approval gates remain.
 
 ## Proposed crate set
 

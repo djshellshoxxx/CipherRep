@@ -188,6 +188,8 @@ pub struct MockEnvelope {
     pub lifecycle_gate: Option<String>,
     /// Non-lifecycle gate/pipeline pass field (`"CONTINUE"` when noncrypto checks do not reject).
     pub pipeline_gate: Option<String>,
+    /// P11 diversity-confidence gate field (`"CONTINUE"` when noncrypto native-provenance and diversity thresholds pass; never `status: VALID`).
+    pub diversity_gate: Option<String>,
     /// Final state label for accepted lifecycle or retention runs.
     pub final_state: Option<String>,
     /// GAP identifier (`GAP-D`, `GAP-R`, `GAP-C`, `GAP-T`) when blocked by open owner decisions.
@@ -225,6 +227,7 @@ impl MockEnvelope {
             arithmetic_gate: None,
             lifecycle_gate: None,
             pipeline_gate: None,
+            diversity_gate: None,
             final_state: None,
             gap: None,
             blocking_decisions: Vec::new(),
@@ -259,6 +262,9 @@ impl Serialize for MockEnvelope {
             field_count += 1;
         }
         if self.pipeline_gate.is_some() {
+            field_count += 1;
+        }
+        if self.diversity_gate.is_some() {
             field_count += 1;
         }
         if self.final_state.is_some() {
@@ -315,6 +321,9 @@ impl Serialize for MockEnvelope {
         }
         if let Some(ref v) = self.pipeline_gate {
             st.serialize_field("pipeline_gate", v)?;
+        }
+        if let Some(ref v) = self.diversity_gate {
+            st.serialize_field("diversity_gate", v)?;
         }
         if let Some(ref v) = self.final_state {
             st.serialize_field("final_state", v)?;
@@ -428,6 +437,10 @@ pub fn provisional_notice_for(
                 ),
                 Some("P10-pipeline") => Some(
                     "PROVISIONAL: P10 noncryptographic pipeline check precedence is provisional (spec/verifier-outcomes.md)."
+                        .to_owned(),
+                ),
+                Some("P11-diversity-confidence") => Some(
+                    "PROVISIONAL: P11-diversity-confidence candidate metrics (U, R_k, D, T) are provisional, not calibrated fraud probabilities, and never prove non-collusion."
                         .to_owned(),
                 ),
                 _ => None,

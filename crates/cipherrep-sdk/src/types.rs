@@ -615,6 +615,126 @@ pub struct RetentionResult {
     pub mock: bool,
 }
 
+/// Issuance provenance of a reputation contribution (`P11-diversity-confidence`, PROVISIONAL).
+///
+/// Only [`Provenance::Native`] is eligible for CipherRep aggregates (`spec/native-issuance-policy.md`).
+/// Non-native provenances fail closed with `INVALID / INVALID_ELIGIBILITY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Provenance {
+    /// Native CipherRep rating credential issued for a newly eligible event.
+    Native,
+    /// Imported historical score or CSV rating (ineligible).
+    Imported,
+    /// Converted legacy review or credential (ineligible).
+    Legacy,
+    /// External marketplace stars or ratings API score (ineligible).
+    External,
+    /// Wrapped or re-signed external rating (ineligible).
+    Wrapped,
+}
+
+impl Provenance {
+    /// All known provenance variants in canonical order.
+    pub const ALL: &'static [Self] = &[
+        Self::Native,
+        Self::Imported,
+        Self::Legacy,
+        Self::External,
+        Self::Wrapped,
+    ];
+
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Imported => "imported",
+            Self::Legacy => "legacy",
+            Self::External => "external",
+            Self::Wrapped => "wrapped",
+        }
+    }
+
+    /// Parse from canonical lowercase wire label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "native" => Some(Self::Native),
+            "imported" => Some(Self::Imported),
+            "legacy" => Some(Self::Legacy),
+            "external" => Some(Self::External),
+            "wrapped" => Some(Self::Wrapped),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` iff this provenance is native CipherRep issuance.
+    #[must_use]
+    pub const fn is_native(self) -> bool {
+        matches!(self, Self::Native)
+    }
+}
+
+/// Single rating contribution evaluated by [`crate::evaluate_diversity`]
+/// (`P11-diversity-confidence`, PROVISIONAL).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DiversityContribution {
+    /// Opaque non-empty counterparty identifier (compared verbatim with no normalization).
+    pub counterparty_id: String,
+    /// Rating on the inclusive `0..=100` integer scale (zero/unfavorable ratings counted).
+    pub rating: i64,
+    /// Issuance provenance; only [`Provenance::Native`] is eligible.
+    pub provenance: Provenance,
+}
+
+/// Candidate policy thresholds for [`crate::evaluate_diversity`]
+/// (`P11-diversity-confidence`, PROVISIONAL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiversityPolicy {
+    /// Minimum distinct native counterparties (`u_min >= 1`).
+    pub min_unique_counterparties: i64,
+    /// Repeat threshold (`k >= 2`) for `R_k`.
+    pub repeat_k: i64,
+    /// Minimum repeat counterparties (`r_min >= 0`).
+    pub min_repeat_counterparties: i64,
+    /// Maximum contribution per counterparty (`cap >= 1`) toward saturated depth `D`.
+    pub per_counterparty_cap: i64,
+    /// Minimum saturated depth (`d_min >= 1`).
+    pub min_saturated_depth: i64,
+    /// Minimum total native ratings (`t_min >= 1`).
+    pub min_total_ratings: i64,
+}
+
+/// Result of [`crate::evaluate_diversity`] (`P11-diversity-confidence`, PROVISIONAL).
+///
+/// Candidate integer metrics (`U`, `R_k`, `D`, `T`) are NOT calibrated fraud probabilities
+/// and NEVER prove non-collusion. Never emits [`VerifierStatus::Valid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiversityResult {
+    /// Gate status (`CONTINUE` on pass, `INVALID` on rejection). Never `VALID`.
+    pub status: VerifierStatus,
+    /// Rejection reason when `status == VerifierStatus::Invalid`.
+    pub reason: Option<SdkErrorCode>,
+    /// Breadth `U`: distinct native counterparties (zeroed on encoding/eligibility rejection).
+    pub unique_counterparties: u64,
+    /// Repeat coverage `R_k`: native counterparties with at least `repeat_k` native ratings.
+    pub repeat_counterparties: u64,
+    /// Saturated depth `D = sum_i min(n_i, per_counterparty_cap)`.
+    pub saturated_depth: u64,
+    /// Total native ratings `T = sum_i n_i`.
+    pub total_ratings: u64,
+    /// Always `true` in v0 (noncryptographic candidate metric evaluation).
+    pub mock: bool,
+}
+
+impl DiversityResult {
+    /// Always `false`: noncryptographic diversity checks never authorize a real CipherRep claim.
+    #[must_use]
+    pub const fn authorizes_claim(&self) -> bool {
+        false
+    }
+}
+
 /// Per-fixture conformance verdict (`contract.v0.json#ConformanceResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConformanceResult {

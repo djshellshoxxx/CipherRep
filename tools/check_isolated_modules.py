@@ -17,14 +17,14 @@ Targets checked by default:
 
 Note on `cipherrep-sdk` integration tests: `tests/sdk_contract.rs` includes two tests
 (`error_model_matches_contract_v0_json_verbatim` and
-`conformance_run_matches_all_144_checked_in_fixtures`) that read repo-level paths
+`conformance_run_matches_all_166_checked_in_fixtures`) that read repo-level paths
 `../../sdk/contracts/contract.v0.json` and `../../tests/fixtures`. In the isolated
 workspace (which intentionally omits all repo files outside the 5 extracted crates),
 `cipherrep-sdk` runs:
   - `cargo build --workspace --locked --offline`
   - `cargo test --workspace --locked --offline --lib`
   - `cargo test -p cipherrep-sdk --locked --offline --test sdk_contract -- --skip ...`
-    (all 11 repo-independent contract tests).
+    (all repo-independent contract tests).
 
 Exit codes: 0 pass; 1 isolation/dependency/build/test failure; 2 setup/usage error.
 """
@@ -67,7 +67,7 @@ FORBIDDEN_OPTIONAL_CRATES = frozenset({
 
 SDK_REPO_DEPENDENT_TESTS = (
     "error_model_matches_contract_v0_json_verbatim",
-    "conformance_run_matches_all_144_checked_in_fixtures",
+    "conformance_run_matches_all_166_checked_in_fixtures",
 )
 
 TEST_SUMMARY_RE = re.compile(

@@ -8,7 +8,7 @@ export { CipherRepError, ERROR_MODEL, MAX_SAFE_INT, MIN_SAFE_INT, parseStrictIJs
 
 export const KNOWN_PROFILES = Object.freeze([
   'R0-arithmetic', 'P06-version-gate', 'P02-policy-binding', 'P02-freshness',
-  'P05-lifecycle', 'P10-pipeline', 'CR-COM-retention',
+  'P05-lifecycle', 'P10-pipeline', 'CR-COM-retention', 'P11-diversity-confidence',
 ]);
 
 let runtime;

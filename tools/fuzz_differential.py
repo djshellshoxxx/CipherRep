@@ -2,7 +2,7 @@
 """Cross-language differential fuzzer across Python, Node, and Rust evaluators (stdlib only).
 
 MOD-11 robustness harness (NONCRYPTOGRAPHIC mock profiles only). Generates deterministic
-randomized valid, boundary, and adversarial malformed fixture files across ALL 7 profiles:
+randomized valid, boundary, and adversarial malformed fixture files across ALL 8 profiles:
   - R0-arithmetic
   - P06-version-gate
   - P02-policy-binding
@@ -10,11 +10,12 @@ randomized valid, boundary, and adversarial malformed fixture files across ALL 7
   - P05-lifecycle
   - P10-pipeline
   - CR-COM-retention
+  - P11-diversity-confidence
 
 Runs Python (`tools/check_fixtures.py --list`), Node (`tools/check_fixtures.mjs --list`),
 and Rust (`cipherrep-conformance --json`) over the generated corpus and asserts:
   1. 100% exact 3-way `(status, reason, final_state)` agreement on every case.
-  2. Non-overclaim invariant: `P10-pipeline` (and `CR-COM-retention`) NEVER emit `VALID`.
+  2. Non-overclaim invariant: `P10-pipeline`, `CR-COM-retention`, and `P11-diversity-confidence` NEVER emit `VALID`.
   3. Zero parse errors, missing cases, or evaluator errors.
 
 On ANY divergence, prints the exact minimal reproducer JSON and exits 1 (fail closed).
@@ -53,6 +54,7 @@ PROFILES = (
     "P05-lifecycle",
     "P10-pipeline",
     "CR-COM-retention",
+    "P11-diversity-confidence",
 )
 
 
@@ -271,7 +273,7 @@ def _gen_p02_freshness(rng: random.Random) -> dict:
             maxage = rng.choice([0, 10, SAFE_MAX])
         else:
             iat = 1000
-            exp = rng.choice([999, 1000, 2000])
+            exp = rng.choice([999, 1000, 2000, 2000, 2000])
             now = rng.choice([999, 1000, 1500, 1999, 2000, 2500])
             snap = rng.choice([900, 1400, 1399, 1500, 1501])
             maxage = rng.choice([0, 100])
@@ -473,6 +475,131 @@ def _gen_retention(rng: random.Random) -> dict:
     return inp
 
 
+def _gen_p11_diversity(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    provs = ("native", "imported", "legacy", "external", "wrapped")
+    if mode == 0:
+        # Valid passing native distribution (U, R_k, D, T all satisfied -> CONTINUE)
+        u_count = rng.randint(1, 5)
+        repeat_k = rng.randint(2, 3)
+        cap = rng.randint(1, 4)
+        contribs = []
+        r_count = 0
+        sat_depth = 0
+        for i in range(u_count):
+            cp = f"cp-{i}"
+            cnt = rng.randint(1, cap + 2)
+            if cnt >= repeat_k:
+                r_count += 1
+            sat_depth += min(cnt, cap)
+            for _ in range(cnt):
+                contribs.append({
+                    "counterparty_id": cp,
+                    "rating": rng.choice([0, 50, 90, 100, rng.randint(0, 100)]),
+                    "provenance": "native",
+                })
+        return {
+            "policy": {
+                "min_unique_counterparties": rng.randint(1, u_count),
+                "repeat_k": repeat_k,
+                "min_repeat_counterparties": rng.randint(0, r_count),
+                "per_counterparty_cap": cap,
+                "min_saturated_depth": rng.randint(1, sat_depth),
+                "min_total_ratings": rng.randint(1, len(contribs)),
+            },
+            "contributions": contribs,
+        }
+    if mode == 1:
+        # Boundary / concentrated / broad-shallow / opaque IDs / non-native eligibility
+        sub = rng.randrange(4)
+        policy = {
+            "min_unique_counterparties": rng.choice([1, 2, 3, 5, SAFE_MAX]),
+            "repeat_k": rng.choice([2, 3, SAFE_MAX]),
+            "min_repeat_counterparties": rng.choice([0, 1, 2, 3]),
+            "per_counterparty_cap": rng.choice([1, 2, 3, 5]),
+            "min_saturated_depth": rng.choice([1, 3, 5, 10]),
+            "min_total_ratings": rng.choice([1, 3, 6, 12]),
+        }
+        if sub == 0:
+            # Non-native provenance mixed into otherwise valid contributions
+            contribs = [
+                {"counterparty_id": "cp-a", "rating": 90, "provenance": "native"},
+                {"counterparty_id": "cp-b", "rating": 80, "provenance": rng.choice(provs[1:])},
+            ]
+        elif sub == 1:
+            # Opaque counterparty IDs (case, whitespace, Unicode NFC vs NFD)
+            cps = ["Alice", "alice", " Alice", "Alice ", "caf\u00e9", "cafe\u0301"]
+            contribs = [
+                {"counterparty_id": rng.choice(cps), "rating": rng.choice([0, 50, 100]), "provenance": "native"}
+                for _ in range(rng.randint(1, 8))
+            ]
+        elif sub == 2:
+            # Concentrated single counterparty or empty contributions
+            n = rng.choice([0, 1, 8])
+            contribs = [{"counterparty_id": "cp-only", "rating": 95, "provenance": "native"} for _ in range(n)]
+        else:
+            # Broad shallow or mixed counts
+            contribs = [
+                {
+                    "counterparty_id": _rand_ident(rng),
+                    "rating": rng.randint(0, 100),
+                    "provenance": rng.choice(["native", "native", "native", rng.choice(provs)]),
+                }
+                for _ in range(rng.randint(1, 10))
+            ]
+        return {"policy": policy, "contributions": contribs}
+    if mode == 2:
+        # Valid-typed encoding errors and encoding-before-eligibility precedence
+        policy = {
+            "min_unique_counterparties": rng.choice([0, -1, 1, 2]),
+            "repeat_k": rng.choice([0, 1, -2, 2]),
+            "min_repeat_counterparties": rng.choice([-1, 0, 1]),
+            "per_counterparty_cap": rng.choice([0, -1, 2]),
+            "min_saturated_depth": rng.choice([0, -1, 1]),
+            "min_total_ratings": rng.choice([0, -1, 1]),
+        }
+        contribs = [
+            {
+                "counterparty_id": rng.choice(["", "cp-1"]),
+                "rating": rng.choice([-1, 0, 100, 101]),
+                "provenance": rng.choice(["native", "imported", "Native", "csv", ""]),
+            }
+            for _ in range(rng.randint(1, 3))
+        ]
+        return {"policy": policy, "contributions": contribs}
+    # Adversarial malformed: wrong types, missing keys, extra keys
+    policy: object = {
+        "min_unique_counterparties": rng.choice([1, _rand_bad_val(rng)]),
+        "repeat_k": rng.choice([2, _rand_bad_val(rng)]),
+        "min_repeat_counterparties": rng.choice([0, _rand_bad_val(rng)]),
+        "per_counterparty_cap": rng.choice([2, _rand_bad_val(rng)]),
+        "min_saturated_depth": rng.choice([1, _rand_bad_val(rng)]),
+        "min_total_ratings": rng.choice([1, _rand_bad_val(rng)]),
+    }
+    if isinstance(policy, dict) and rng.random() < 0.2:
+        policy["extra_pol"] = 1
+    elif isinstance(policy, dict) and rng.random() < 0.2:
+        policy.pop(rng.choice(list(policy.keys())))
+    elif rng.random() < 0.15:
+        policy = _rand_bad_val(rng)
+    item: object = {
+        "counterparty_id": rng.choice(["cp-1", _rand_bad_val(rng)]),
+        "rating": rng.choice([90, _rand_bad_val(rng)]),
+        "provenance": rng.choice(["native", "external", _rand_bad_val(rng)]),
+    }
+    if isinstance(item, dict) and rng.random() < 0.2:
+        item["extra_item"] = True
+    elif isinstance(item, dict) and rng.random() < 0.2:
+        item.pop(rng.choice(list(item.keys())))
+    contribs: object = rng.choice([[item], [], _rand_bad_val(rng)])
+    inp: dict = {"policy": policy, "contributions": contribs}
+    if rng.random() < 0.15:
+        inp["extra_top"] = 1
+    elif rng.random() < 0.15:
+        inp.pop(rng.choice(list(inp.keys())))
+    return inp
+
+
 GENERATORS = {
     "R0-arithmetic": _gen_r0,
     "P06-version-gate": _gen_p06,
@@ -481,11 +608,12 @@ GENERATORS = {
     "P05-lifecycle": _gen_p05_lifecycle,
     "P10-pipeline": _gen_p10_pipeline,
     "CR-COM-retention": _gen_retention,
+    "P11-diversity-confidence": _gen_p11_diversity,
 }
 
 
 def generate_corpus(out_dir: Path, num_cases: int, seed: int) -> dict[str, tuple[str, Path, dict]]:
-    """Generate `num_cases` deterministic fixtures across all 7 profiles into `out_dir`."""
+    """Generate `num_cases` deterministic fixtures across all 8 profiles into `out_dir`."""
     if num_cases < 1:
         raise SetupError(f"--cases must be >= 1, got {num_cases}")
     rng = random.Random(seed)
@@ -583,7 +711,7 @@ def verify_agreement(
         present = [v for v in verdicts.values() if v is not None]
         if len(set(present)) > 1:
             reasons.append("3-way evaluator disagreement")
-        if profile in ("P10-pipeline", "CR-COM-retention"):
+        if profile in ("P10-pipeline", "CR-COM-retention", "P11-diversity-confidence"):
             for n, v in verdicts.items():
                 if v is not None and v[0] == "VALID":
                     reasons.append(f"non-overclaim violation: {profile} emitted VALID in {n}")

@@ -2,15 +2,19 @@
 //!
 //! Pure: parses caller-supplied fixture JSON text (no filesystem I/O) and
 //! produces the exact `(status, reason, final_state)` verdict matching
-//! `cipherrep-conformance` across all seven v0 profiles:
+//! `cipherrep-conformance` across all eight v0 profiles:
 //! `R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`,
-//! `P02-freshness`, `P05-lifecycle`, `P10-pipeline`, and `CR-COM-retention`.
+//! `P02-freshness`, `P05-lifecycle`, `P10-pipeline`, `CR-COM-retention`,
+//! and `P11-diversity-confidence`.
 
 use cipherrep_lifecycle::{
     Authorization, Contribution, ExpiryPolicy, Machine, RecordClass, RetentionAction,
     evaluate_retention, parse_events, replay,
 };
-use cipherrep_reputation::{MOCK_MAX_N, SCALE_MAX, SCALE_MIN, evaluate};
+use cipherrep_reputation::{
+    DiversityContribution, DiversityPolicy, MOCK_MAX_N, Provenance, SCALE_MAX, SCALE_MIN, evaluate,
+    evaluate_diversity,
+};
 use cipherrep_types::{Outcome, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
@@ -32,6 +36,7 @@ pub const KNOWN_PROFILES: &[&str] = &[
     "P05-lifecycle",
     "P10-pipeline",
     "CR-COM-retention",
+    "P11-diversity-confidence",
 ];
 
 /// Required fixture `kind` for a conformance profile when `kind` is present.
@@ -44,6 +49,7 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         "P05-lifecycle" => Some("lifecycle-mock"),
         "P10-pipeline" => Some("pipeline-mock"),
         "CR-COM-retention" => Some("retention-mock"),
+        "P11-diversity-confidence" => Some("diversity-mock"),
         _ => None,
     }
 }
@@ -142,6 +148,7 @@ pub(crate) fn run_fixture(
         "P05-lifecycle" => eval_p05(input, max_list)?,
         "P10-pipeline" => map_outcome(eval_p10_pipeline(input, max_list)?),
         "CR-COM-retention" => eval_cr_com_retention(input),
+        "P11-diversity-confidence" => map_outcome(eval_p11_diversity(input, max_list)?),
         _ => (
             VerifierStatus::Invalid,
             Some(SdkErrorCode::InvalidEncoding),
@@ -729,4 +736,89 @@ fn eval_cr_com_retention(
             None,
         ),
     }
+}
+
+fn eval_p11_diversity(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<Outcome>, SdkError> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    if !only_keys(input, &["policy", "contributions"]) {
+        return Ok(None);
+    }
+    let Some(pol_obj) = input.get("policy") else {
+        return Ok(None);
+    };
+    if !only_keys(
+        pol_obj,
+        &[
+            "min_unique_counterparties",
+            "repeat_k",
+            "min_repeat_counterparties",
+            "per_counterparty_cap",
+            "min_saturated_depth",
+            "min_total_ratings",
+        ],
+    ) {
+        return Ok(None);
+    }
+    let (
+        Some(JsonValue::Int(min_unique_counterparties)),
+        Some(JsonValue::Int(repeat_k)),
+        Some(JsonValue::Int(min_repeat_counterparties)),
+        Some(JsonValue::Int(per_counterparty_cap)),
+        Some(JsonValue::Int(min_saturated_depth)),
+        Some(JsonValue::Int(min_total_ratings)),
+    ) = (
+        pol_obj.get("min_unique_counterparties"),
+        pol_obj.get("repeat_k"),
+        pol_obj.get("min_repeat_counterparties"),
+        pol_obj.get("per_counterparty_cap"),
+        pol_obj.get("min_saturated_depth"),
+        pol_obj.get("min_total_ratings"),
+    )
+    else {
+        return Ok(None);
+    };
+    let policy = DiversityPolicy {
+        min_unique_counterparties: *min_unique_counterparties,
+        repeat_k: *repeat_k,
+        min_repeat_counterparties: *min_repeat_counterparties,
+        per_counterparty_cap: *per_counterparty_cap,
+        min_saturated_depth: *min_saturated_depth,
+        min_total_ratings: *min_total_ratings,
+    };
+
+    let Some(JsonValue::Array(items)) = input.get("contributions") else {
+        return Ok(None);
+    };
+    check_list_len(items.len(), max_list)?;
+
+    let mut contributions = Vec::with_capacity(items.len());
+    for item in items {
+        if !only_keys(item, &["counterparty_id", "rating", "provenance"]) {
+            return Ok(None);
+        }
+        let Some(JsonValue::Str(counterparty_id)) = item.get("counterparty_id") else {
+            return Ok(None);
+        };
+        let Some(JsonValue::Int(rating)) = item.get("rating") else {
+            return Ok(None);
+        };
+        let Some(JsonValue::Str(prov_str)) = item.get("provenance") else {
+            return Ok(None);
+        };
+        let Some(provenance) = Provenance::parse_label(prov_str.as_str()) else {
+            return Ok(None);
+        };
+        contributions.push(DiversityContribution {
+            counterparty_id: counterparty_id.as_str(),
+            rating: *rating,
+            provenance,
+        });
+    }
+
+    Ok(Some(evaluate_diversity(&contributions, &policy).outcome))
 }

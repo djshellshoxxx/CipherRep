@@ -26,7 +26,7 @@ installations (analogous to `LD_LIBRARY_PATH`), never protocol configuration.
 
 ## Running Tests
 
-Build the C ABI shared library first, then run the unit and 144-fixture conformance suite:
+Build the C ABI shared library first, then run the unit and 166-fixture conformance suite:
 
 ```bash
 cargo build -p cipherrep-ffi --locked

@@ -280,6 +280,28 @@ pub(crate) fn envelope_from_conformance(
                 env.reason = reason.map(|r| r.as_str().to_owned());
             }
         }
+        "P11-diversity-confidence" => {
+            if status == VerifierStatus::Continue {
+                // Rule 7: CONTINUE never appears in `status`, NEVER `status: VALID`.
+                env.status = None;
+                env.diversity_gate = Some("CONTINUE".to_owned());
+                env.checks_passed
+                    .push("mock_p11_diversity_confidence".to_owned());
+                env.blocking_decisions = vec!["D1".to_owned(), "D3".to_owned(), "D4".to_owned()];
+                env.gate_pending = vec![
+                    "D1-eligible-set-completeness".to_owned(),
+                    "D3-cryptographic-verification".to_owned(),
+                    "D4-canonical-wire".to_owned(),
+                ];
+                env.disclosures.push(
+                    "PROVISIONAL P11 diversity gate CONTINUE only (never VALID); candidate metrics are not calibrated fraud probabilities and do not prove non-collusion."
+                        .to_owned(),
+                );
+            } else {
+                env.status = MockVerifierStatus::from_sdk_non_passing(status);
+                env.reason = reason.map(|r| r.as_str().to_owned());
+            }
+        }
         _ => {
             return Err(RefAppError::InvalidInput(format!(
                 "unsupported fixture profile `{profile}`"
@@ -320,7 +342,7 @@ fn verify_fixture_expected(
 
 /// Populate strictly privacy-redacted metadata from a fixture document.
 ///
-/// NEVER copies `ratings` arrays, `challenge_id`, or `seen_challenges`.
+/// NEVER copies `ratings` arrays, `counterparty_id` values, `challenge_id`, or `seen_challenges`.
 fn populate_redacted_fixture_summary(doc: &StrictJson, profile: &str, env: &mut MockEnvelope) {
     let Some(input) = doc.get("input") else {
         return;
@@ -380,6 +402,28 @@ fn populate_redacted_fixture_summary(doc: &StrictJson, profile: &str, env: &mut 
             if let Some(act) = input.get("requested_action").and_then(StrictJson::as_str) {
                 env.summary
                     .insert("requested_action".to_owned(), serde_json::json!(act));
+            }
+        }
+        "P11-diversity-confidence" => {
+            if let Some(arr) = input.get("contributions").and_then(StrictJson::as_array) {
+                env.summary.insert(
+                    "contribution_count".to_owned(),
+                    serde_json::json!(arr.len()),
+                );
+            }
+            if let Some(pol) = input.get("policy") {
+                for key in [
+                    "min_unique_counterparties",
+                    "repeat_k",
+                    "min_repeat_counterparties",
+                    "per_counterparty_cap",
+                    "min_saturated_depth",
+                    "min_total_ratings",
+                ] {
+                    if let Some(val) = pol.get(key).and_then(StrictJson::as_int) {
+                        env.summary.insert(key.to_owned(), serde_json::json!(val));
+                    }
+                }
             }
         }
         _ => {}

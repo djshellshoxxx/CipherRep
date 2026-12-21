@@ -267,6 +267,13 @@ class RealAndCliTests(unittest.TestCase):
         self.assertIn("experimental/**", doc["on"]["pull_request"]["paths"])
         self.assertIn("native-sdks", doc["jobs"])
         self.assertIn("experimental-comms", doc["jobs"])
+        rust_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["rust"]["steps"])
+        self.assertIn("tools/test_module_boundaries.py", rust_runs)
+        self.assertIn("tools/check_isolated_modules.py", rust_runs)
+        self.assertIn("tools/test_check_isolated_modules.py", rust_runs)
+        self.assertIn("tools/test_fuzz_differential.py", rust_runs)
+        cross_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["cross-eval"]["steps"])
+        self.assertIn("tools/fuzz_differential.py --cases 300", cross_runs)
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:

@@ -146,7 +146,8 @@ export type ConformanceProfile =
   | "P02-freshness"
   | "P05-lifecycle"
   | "P10-pipeline"
-  | "CR-COM-retention";
+  | "CR-COM-retention"
+  | "P11-diversity-confidence";
 
 export const KNOWN_PROFILES: readonly ConformanceProfile[];
 

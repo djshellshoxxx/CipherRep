@@ -74,6 +74,9 @@ fn format_human_envelope(env: &MockEnvelope) -> String {
     if let Some(ref gate) = env.pipeline_gate {
         let _ = writeln!(out, "pipeline_gate: {gate}");
     }
+    if let Some(ref gate) = env.diversity_gate {
+        let _ = writeln!(out, "diversity_gate: {gate}");
+    }
     if let Some(ref fs) = env.final_state {
         let _ = writeln!(out, "final_state: {fs}");
     }
@@ -173,6 +176,8 @@ fn format_human_batch(batch: &MockBatchEnvelope) -> String {
                 (_, Some(r)) => format!("lifecycle_gate={gate} reason={r}"),
                 _ => format!("lifecycle_gate={gate}"),
             }
+        } else if let Some(ref gate) = item.diversity_gate {
+            format!("diversity_gate={gate}")
         } else if let Some(st) = item.status {
             match &item.reason {
                 Some(r) => format!("outcome={}/{}", st.as_str(), r),

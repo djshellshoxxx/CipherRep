@@ -232,6 +232,45 @@ static void test_all_operations(void) {
     cr_free_buffer(cres.fixture_id);
     cr_free_buffer(cres.final_state);
 
+    /* Conformance run: P11-diversity-confidence (all-pass yields CONTINUE, never VALID) */
+    const char *fx_div_pass =
+        "{\"fixture_id\":\"div-c-abi-pass\",\"profile\":\"P11-diversity-confidence\",\"kind\":\"diversity-mock\","
+        "\"input\":{\"policy\":{\"min_unique_counterparties\":2,\"repeat_k\":2,"
+        "\"min_repeat_counterparties\":2,\"per_counterparty_cap\":2,\"min_saturated_depth\":4,"
+        "\"min_total_ratings\":4},\"contributions\":["
+        "{\"counterparty_id\":\"cp-1\",\"rating\":90,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-1\",\"rating\":85,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-2\",\"rating\":80,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-2\",\"rating\":75,\"provenance\":\"native\"}]}}";
+    assert(cr_conformance_run(
+               client, "P11-diversity-confidence", (const uint8_t *)fx_div_pass, strlen(fx_div_pass), &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "div-c-abi-pass") == 0);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.status != CR_STATUS_VALID);
+    assert(cres.reason == 0);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    const char *fx_div_non_native =
+        "{\"fixture_id\":\"div-c-abi-imported\",\"profile\":\"P11-diversity-confidence\",\"kind\":\"diversity-mock\","
+        "\"input\":{\"policy\":{\"min_unique_counterparties\":1,\"repeat_k\":2,"
+        "\"min_repeat_counterparties\":0,\"per_counterparty_cap\":2,\"min_saturated_depth\":1,"
+        "\"min_total_ratings\":1},\"contributions\":["
+        "{\"counterparty_id\":\"cp-1\",\"rating\":90,\"provenance\":\"imported\"}]}}";
+    assert(cr_conformance_run(
+               client,
+               "P11-diversity-confidence",
+               (const uint8_t *)fx_div_non_native,
+               strlen(fx_div_non_native),
+               &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "div-c-abi-imported") == 0);
+    assert(cres.status == CR_STATUS_INVALID);
+    assert(cres.reason == CR_ERR_INVALID_ELIGIBILITY);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
     /* Undecided B15 lifecycle machines (snapshot, presentation) fail closed with CAPABILITY_UNAVAILABLE */
     lev.machine = "snapshot";
     lev.current_state = "collecting";

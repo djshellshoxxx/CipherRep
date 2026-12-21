@@ -23,6 +23,7 @@ const PROFILE_FILTERS = Object.freeze([
   "P05-lifecycle",
   "P10-pipeline",
   "CR-COM-retention",
+  "P11-diversity-confidence",
 ]);
 
 const ALLOWED_NON_PASSING_STATUSES = new Set([

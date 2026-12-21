@@ -211,12 +211,13 @@ fn all_25_curated_scenarios_match_demo_scenarios_spec_and_safety_rules() {
 }
 
 #[test]
-fn all_144_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
+fn all_166_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
     let mut files = Vec::new();
     collect_all_fixtures(&fixtures_dir(), &mut files);
     files.sort();
-    assert_eq!(files.len(), 144, "expected 144 conformance fixtures");
+    assert_eq!(files.len(), 166, "expected 166 conformance fixtures");
 
+    let mut seen_p11_continue = false;
     for path in files {
         let text = fs::read_to_string(&path).unwrap();
         let env = run_fixture_str(&text)
@@ -235,7 +236,22 @@ fn all_144_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
         assert!(val["suite_id"].is_null());
         assert_ne!(val["status"], "VALID");
         assert_ne!(val["status"], "CONTINUE");
+
+        if env.fixture_id.as_deref() == Some("div-balanced-20x5-continue") {
+            seen_p11_continue = true;
+            assert_eq!(env.status, None);
+            assert_eq!(env.diversity_gate.as_deref(), Some("CONTINUE"));
+            assert!(val["status"].is_null());
+            assert_eq!(val["diversity_gate"], "CONTINUE");
+            assert!(human.contains("diversity_gate: CONTINUE"));
+            assert!(!human.contains("cp-01"), "raw counterparty_id leaked");
+            assert!(!json_str.contains("cp-01"), "raw counterparty_id leaked");
+        }
     }
+    assert!(
+        seen_p11_continue,
+        "expected div-balanced-20x5-continue fixture"
+    );
 }
 
 #[test]

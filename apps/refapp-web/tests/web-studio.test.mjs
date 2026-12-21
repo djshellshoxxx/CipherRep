@@ -719,7 +719,7 @@ test("AUD-016: first freshness evaluation with fresh challenge returns CONTINUE 
   }
 });
 
-test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enforce CSP, serve 144 fixtures, and block traversal/schema", async () => {
+test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enforce CSP, serve 166 fixtures, and block traversal/schema", async () => {
   const server = createStudioServer();
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const { port } = server.address();
@@ -733,8 +733,8 @@ test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enfor
     assert.equal(indexRes.headers["cache-control"], "no-store");
 
     const catalog = JSON.parse(indexRes.body);
-    assert.equal(catalog.count, 144);
-    assert.equal(catalog.fixtures.length, 144);
+    assert.equal(catalog.count, 166);
+    assert.equal(catalog.fixtures.length, 166);
     assert.deepEqual(catalog.profiles, [
       "CR-COM-retention",
       "P02-freshness",
@@ -742,6 +742,7 @@ test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enfor
       "P05-lifecycle",
       "P06-version-gate",
       "P10-pipeline",
+      "P11-diversity-confidence",
       "R0-arithmetic",
     ]);
     assert.ok(

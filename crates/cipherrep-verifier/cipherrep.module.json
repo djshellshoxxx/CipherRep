@@ -7,6 +7,7 @@
     "src/lib.rs",
     "src/freshness.rs",
     "src/ident.rs",
+    "src/pipeline.rs",
     "src/policy.rs",
     "src/version.rs"
   ],
@@ -34,6 +35,7 @@
       "src/lib.rs",
       "src/freshness.rs",
       "src/ident.rs",
+      "src/pipeline.rs",
       "src/policy.rs",
       "src/version.rs"
     ]
@@ -45,7 +47,8 @@
     "profiles": [
       "P06-version-gate",
       "P02-policy-binding",
-      "P02-freshness"
+      "P02-freshness",
+      "P10-pipeline"
     ],
     "status": "PROVISIONAL"
   },

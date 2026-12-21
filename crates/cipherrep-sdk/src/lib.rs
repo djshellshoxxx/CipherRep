@@ -27,7 +27,11 @@ use cipherrep_lifecycle::{
     RetentionAction as CoreRetentionAction, RetentionState as CoreRetentionState,
     evaluate_retention as core_evaluate_retention,
 };
-use cipherrep_reputation::{MOCK_MAX_N, SCALE_MAX, SCALE_MIN, evaluate};
+use cipherrep_reputation::{
+    DiversityContribution as CoreDiversityContribution, DiversityPolicy as CoreDiversityPolicy,
+    MOCK_MAX_N, Provenance as CoreProvenance, SCALE_MAX, SCALE_MIN, evaluate,
+    evaluate_diversity as core_evaluate_diversity,
+};
 use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
@@ -40,13 +44,13 @@ pub use crate::conformance::KNOWN_PROFILES;
 pub use crate::error::{ErrorCategory, SdkError, SdkErrorCode, VerifierStatus};
 pub use crate::json::{MAX_SAFE_INT, MIN_SAFE_INT, is_safe_int};
 pub use crate::types::{
-    ClientConfig, ClientHandle, ConformanceResult, CredentialInput, ExpiryPolicy,
-    FreshnessPresentation, LifecycleEventInput, LifecycleMachine, LifecycleReplayResult,
-    LifecycleResult, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
-    PolicyEncoding, PolicyHandle, PresentationInput, PresentedBindingInput, RecordClass,
-    ReplayStore, ResourceLimits, RetentionAction, RetentionInput, RetentionResult, RetentionState,
-    SliceReplayStore, SnapshotRef, VecReplayStore, VerificationResult, VersionClaim,
-    VersionDecision,
+    ClientConfig, ClientHandle, ConformanceResult, CredentialInput, DiversityContribution,
+    DiversityPolicy, DiversityResult, ExpiryPolicy, FreshnessPresentation, LifecycleEventInput,
+    LifecycleMachine, LifecycleReplayResult, LifecycleResult, OpaqueBytes, PipelineInput,
+    PipelineLifecycleTrace, PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput,
+    PresentedBindingInput, Provenance, RecordClass, ReplayStore, ResourceLimits, RetentionAction,
+    RetentionInput, RetentionResult, RetentionState, SliceReplayStore, SnapshotRef, VecReplayStore,
+    VerificationResult, VersionClaim, VersionDecision,
 };
 
 use crate::json::{JsonValue, parse_strict};
@@ -1025,6 +1029,115 @@ pub fn evaluate_retention(
     })
 }
 
+/// Evaluate `P11-diversity-confidence` candidate relationship-diversity metrics and
+/// native-issuance eligibility (`spec/relationship-diversity-confidence.md`,
+/// `spec/native-issuance-policy.md`, PROVISIONAL).
+///
+/// Delegates to `cipherrep-reputation::evaluate_diversity`. Enforces configured
+/// [`ResourceLimits::max_list_length`] on `contributions.len()` and
+/// [`ResourceLimits::max_input_bytes`] on `counterparty_id` byte lengths (per entry and total).
+///
+/// **Non-overclaim invariant:** Candidate metrics (`U`, `R_k`, `D`, `T`) are NOT calibrated
+/// fraud probabilities and NEVER prove non-collusion. Passing evaluations return
+/// [`VerifierStatus::Continue`] (`reason: None`, `mock: true`) — NEVER [`VerifierStatus::Valid`].
+///
+/// # Errors
+/// - [`SdkErrorCode::InvalidInput`] if `contributions.len()` exceeds `handle.max_list_length()`
+///   or if `counterparty_id` bytes exceed `handle.max_input_bytes()`.
+pub fn evaluate_diversity(
+    handle: &ClientHandle,
+    contributions: &[DiversityContribution],
+    policy: &DiversityPolicy,
+) -> Result<DiversityResult, SdkError> {
+    if contributions.len() > handle.max_list_length {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "contributions length exceeds configured max_list_length",
+        ));
+    }
+    let mut total_id_bytes: usize = 0;
+    for contrib in contributions {
+        let len = contrib.counterparty_id.len();
+        if len > handle.max_input_bytes {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "counterparty_id exceeds configured max_input_bytes",
+            ));
+        }
+        let Some(next_total) = total_id_bytes.checked_add(len) else {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "total contribution input bytes exceed configured max_input_bytes",
+            ));
+        };
+        if next_total > handle.max_input_bytes {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidInput,
+                "total contribution input bytes exceed configured max_input_bytes",
+            ));
+        }
+        total_id_bytes = next_total;
+    }
+
+    let invalid_enc = || DiversityResult {
+        status: VerifierStatus::Invalid,
+        reason: Some(SdkErrorCode::InvalidEncoding),
+        unique_counterparties: 0,
+        repeat_counterparties: 0,
+        saturated_depth: 0,
+        total_ratings: 0,
+        mock: true,
+    };
+    if !is_safe_int(policy.min_unique_counterparties)
+        || !is_safe_int(policy.repeat_k)
+        || !is_safe_int(policy.min_repeat_counterparties)
+        || !is_safe_int(policy.per_counterparty_cap)
+        || !is_safe_int(policy.min_saturated_depth)
+        || !is_safe_int(policy.min_total_ratings)
+    {
+        return Ok(invalid_enc());
+    }
+
+    let core_policy = CoreDiversityPolicy {
+        min_unique_counterparties: policy.min_unique_counterparties,
+        repeat_k: policy.repeat_k,
+        min_repeat_counterparties: policy.min_repeat_counterparties,
+        per_counterparty_cap: policy.per_counterparty_cap,
+        min_saturated_depth: policy.min_saturated_depth,
+        min_total_ratings: policy.min_total_ratings,
+    };
+
+    let mut core_contribs = Vec::with_capacity(contributions.len());
+    for contrib in contributions {
+        if !is_safe_int(contrib.rating) {
+            return Ok(invalid_enc());
+        }
+        let core_prov = match contrib.provenance {
+            Provenance::Native => CoreProvenance::Native,
+            Provenance::Imported => CoreProvenance::Imported,
+            Provenance::Legacy => CoreProvenance::Legacy,
+            Provenance::External => CoreProvenance::External,
+            Provenance::Wrapped => CoreProvenance::Wrapped,
+        };
+        core_contribs.push(CoreDiversityContribution {
+            counterparty_id: contrib.counterparty_id.as_str(),
+            rating: contrib.rating,
+            provenance: core_prov,
+        });
+    }
+
+    let eval = core_evaluate_diversity(&core_contribs, &core_policy);
+    Ok(DiversityResult {
+        status: VerifierStatus::from_core_status(eval.outcome.status),
+        reason: eval.outcome.reason.map(SdkErrorCode::from_core_reason),
+        unique_counterparties: eval.unique_counterparties,
+        repeat_counterparties: eval.repeat_counterparties,
+        saturated_depth: eval.saturated_depth,
+        total_ratings: eval.total_ratings,
+        mock: true,
+    })
+}
+
 impl ClientHandle {
     /// Evaluate the full P10 noncryptographic verification pipeline against `policy` and `store`.
     ///
@@ -1050,5 +1163,19 @@ impl ClientHandle {
     /// Returns the same errors as [`evaluate_retention`].
     pub fn evaluate_retention(&self, input: &RetentionInput) -> Result<RetentionResult, SdkError> {
         evaluate_retention(self, input)
+    }
+
+    /// Evaluate `P11-diversity-confidence` candidate metrics and native-issuance eligibility.
+    ///
+    /// Delegates to [`evaluate_diversity`]. Never returns [`VerifierStatus::Valid`].
+    ///
+    /// # Errors
+    /// Returns the same errors as [`evaluate_diversity`].
+    pub fn evaluate_diversity(
+        &self,
+        contributions: &[DiversityContribution],
+        policy: &DiversityPolicy,
+    ) -> Result<DiversityResult, SdkError> {
+        evaluate_diversity(self, contributions, policy)
     }
 }

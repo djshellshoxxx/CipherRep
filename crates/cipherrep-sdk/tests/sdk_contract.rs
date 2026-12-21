@@ -9,12 +9,13 @@
 use std::path::{Path, PathBuf};
 
 use cipherrep_sdk::{
-    ClientConfig, CredentialInput, ErrorCategory, ExpiryPolicy, FreshnessPresentation,
-    KNOWN_PROFILES, LifecycleEventInput, LifecycleMachine, MAX_SAFE_INT, OpaqueBytes,
-    PipelineInput, PipelineLifecycleTrace, PolicyDocument, PolicyEncoding, PresentationInput,
-    PresentedBindingInput, RecordClass, ResourceLimits, RetentionAction, RetentionInput,
-    RetentionState, SdkErrorCode, SliceReplayStore, SnapshotRef, VerifierStatus, VersionClaim,
-    check_freshness, check_policy_binding, conformance_run, conformance_run_bytes,
+    ClientConfig, CredentialInput, DiversityContribution, DiversityPolicy, ErrorCategory,
+    ExpiryPolicy, FreshnessPresentation, KNOWN_PROFILES, LifecycleEventInput, LifecycleMachine,
+    MAX_SAFE_INT, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
+    PolicyEncoding, PresentationInput, PresentedBindingInput, Provenance, RecordClass,
+    ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
+    SliceReplayStore, SnapshotRef, VerifierStatus, VersionClaim, check_freshness,
+    check_policy_binding, conformance_run, conformance_run_bytes, evaluate_diversity,
     evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
     lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document, negotiate_version,
     negotiate_version_claim, policy_release, validate_credential, verify_presentation,
@@ -494,14 +495,14 @@ fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn conformance_run_matches_all_144_checked_in_fixtures() {
-    assert_eq!(KNOWN_PROFILES.len(), 7);
+fn conformance_run_matches_all_166_checked_in_fixtures() {
+    assert_eq!(KNOWN_PROFILES.len(), 8);
     let handle = init(default_config()).unwrap();
     let root = repo_root().join("tests/fixtures");
     let mut files = Vec::new();
     collect_fixture_files(&root, &mut files);
     files.sort();
-    assert_eq!(files.len(), 144, "expected 144 fixtures in tests/fixtures");
+    assert_eq!(files.len(), 166, "expected 166 fixtures in tests/fixtures");
 
     for path in &files {
         let bytes = std::fs::read(path).unwrap();
@@ -810,4 +811,141 @@ fn evaluate_retention_enforces_cr_com_001_evidence_separation_and_boundaries() {
     assert_eq!(ev_purge.status, VerifierStatus::Invalid);
     assert_eq!(ev_purge.reason, Some(SdkErrorCode::PolicyMismatch));
     assert_eq!(ev_purge.state, None);
+}
+
+#[test]
+fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
+    let handle = init(default_config()).unwrap();
+
+    let native = |cp: &str, rating: i64| DiversityContribution {
+        counterparty_id: cp.to_owned(),
+        rating,
+        provenance: Provenance::Native,
+    };
+
+    let policy = DiversityPolicy {
+        min_unique_counterparties: 2,
+        repeat_k: 2,
+        min_repeat_counterparties: 2,
+        per_counterparty_cap: 3,
+        min_saturated_depth: 5,
+        min_total_ratings: 5,
+    };
+
+    // 1. Pass -> CONTINUE (NEVER VALID), exact metrics, method == free function
+    let pass_contribs = vec![
+        native("cp-a", 95),
+        native("cp-a", 90),
+        native("cp-a", 85),
+        native("cp-b", 80),
+        native("cp-b", 75),
+    ];
+    let pass = handle.evaluate_diversity(&pass_contribs, &policy).unwrap();
+    assert_eq!(pass.status, VerifierStatus::Continue);
+    assert_ne!(pass.status, VerifierStatus::Valid);
+    assert_eq!(pass.reason, None);
+    assert_eq!(pass.unique_counterparties, 2);
+    assert_eq!(pass.repeat_counterparties, 2);
+    assert_eq!(pass.saturated_depth, 5);
+    assert_eq!(pass.total_ratings, 5);
+    assert!(pass.mock);
+    assert!(!pass.authorizes_claim());
+    assert_eq!(
+        evaluate_diversity(&handle, &pass_contribs, &policy).unwrap(),
+        pass
+    );
+
+    // 2. Non-native provenance -> INVALID / INVALID_ELIGIBILITY with zeroed metrics
+    for prov in [
+        Provenance::Imported,
+        Provenance::Legacy,
+        Provenance::External,
+        Provenance::Wrapped,
+    ] {
+        let mut mixed = pass_contribs.clone();
+        mixed.push(DiversityContribution {
+            counterparty_id: "cp-c".to_owned(),
+            rating: 90,
+            provenance: prov,
+        });
+        let res = handle.evaluate_diversity(&mixed, &policy).unwrap();
+        assert_eq!(res.status, VerifierStatus::Invalid);
+        assert_eq!(res.reason, Some(SdkErrorCode::InvalidEligibility));
+        assert_eq!(res.unique_counterparties, 0);
+        assert_eq!(res.repeat_counterparties, 0);
+        assert_eq!(res.saturated_depth, 0);
+        assert_eq!(res.total_ratings, 0);
+    }
+
+    // 3. Concentrated (1 counterparty x 20 ratings) -> INVALID / POLICY_MISMATCH
+    let concentrated: Vec<_> = (0..20).map(|_| native("cp-only", 95)).collect();
+    let conc_res = handle.evaluate_diversity(&concentrated, &policy).unwrap();
+    assert_eq!(conc_res.status, VerifierStatus::Invalid);
+    assert_eq!(conc_res.reason, Some(SdkErrorCode::PolicyMismatch));
+    assert_eq!(conc_res.unique_counterparties, 1);
+    assert_eq!(conc_res.repeat_counterparties, 1);
+    assert_eq!(conc_res.saturated_depth, 3);
+    assert_eq!(conc_res.total_ratings, 20);
+
+    // 4. Unsafe integer policy bound -> INVALID / INVALID_ENCODING
+    let unsafe_pol = DiversityPolicy {
+        min_total_ratings: MAX_SAFE_INT + 1,
+        ..policy
+    };
+    let unsafe_res = handle
+        .evaluate_diversity(&pass_contribs, &unsafe_pol)
+        .unwrap();
+    assert_eq!(unsafe_res.status, VerifierStatus::Invalid);
+    assert_eq!(unsafe_res.reason, Some(SdkErrorCode::InvalidEncoding));
+    assert_eq!(unsafe_res.total_ratings, 0);
+
+    // 5. ResourceLimits: max_list_length and max_input_bytes enforced fail-closed
+    let mut small_cfg = default_config();
+    small_cfg.limits = ResourceLimits::new(16, 2);
+    let small_handle = init(small_cfg).unwrap();
+
+    // Exceeding max_list_length (3 > 2)
+    let three = vec![native("a", 90), native("b", 90), native("c", 90)];
+    assert_eq!(
+        small_handle
+            .evaluate_diversity(&three, &policy)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+
+    // Single counterparty_id exceeding max_input_bytes (17 > 16)
+    let long_single = vec![native("12345678901234567", 90)];
+    assert_eq!(
+        small_handle
+            .evaluate_diversity(&long_single, &policy)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+
+    // Cumulative counterparty_ids exceeding max_input_bytes (10 + 10 = 20 > 16)
+    let long_cum = vec![native("1234567890", 90), native("abcdefghij", 90)];
+    assert_eq!(
+        small_handle
+            .evaluate_diversity(&long_cum, &policy)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+
+    // Conformance run enforces max_list_length on P11 contributions array
+    let mut list_cfg = default_config();
+    list_cfg.limits = ResourceLimits::new(4096, 2);
+    let list_handle = init(list_cfg).unwrap();
+    assert_eq!(
+        conformance_run(
+            &list_handle,
+            "P11-diversity-confidence",
+            r#"{"fixture_id":"div-over-list","profile":"P11-diversity-confidence","kind":"diversity-mock","input":{"policy":{"min_unique_counterparties":1,"repeat_k":2,"min_repeat_counterparties":0,"per_counterparty_cap":2,"min_saturated_depth":1,"min_total_ratings":1},"contributions":[{"counterparty_id":"a","rating":90,"provenance":"native"},{"counterparty_id":"b","rating":90,"provenance":"native"},{"counterparty_id":"c","rating":90,"provenance":"native"}]}}"#,
+        )
+        .unwrap_err()
+        .code(),
+        SdkErrorCode::InvalidInput
+    );
 }

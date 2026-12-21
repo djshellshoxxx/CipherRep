@@ -1,4 +1,4 @@
-"""Unit and 144-fixture conformance tests for the CipherRep Python C-ABI binding."""
+"""Unit and 166-fixture conformance tests for the CipherRep Python C-ABI binding."""
 
 from __future__ import annotations
 
@@ -339,11 +339,11 @@ class PythonSdkTests(unittest.TestCase):
             self.assertEqual(vc_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
             self.assertEqual(vc_ctx.exception.blocked_by, ("D3", "D4"))
 
-    def test_conformance_matches_all_144_fixtures(self) -> None:
+    def test_conformance_matches_all_166_fixtures(self) -> None:
         files = sorted(
             p for p in FIXTURES_DIR.rglob("*.json") if "schema" not in p.relative_to(FIXTURES_DIR).parts
         )
-        self.assertEqual(len(files), 144)
+        self.assertEqual(len(files), 166)
         with cr.init(default_config()) as handle:
             for path in files:
                 raw = path.read_bytes()

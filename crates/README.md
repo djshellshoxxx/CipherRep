@@ -1,11 +1,9 @@
 # Rust workspace: noncryptographic arithmetic and conformance reference
 
-Status: PROVISIONAL. Mock and reference code only. No cryptography is implemented
-or selected here, and nothing in this workspace is a private reputation system.
-The workspace crate layout and layer map are PROPOSED in
-[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) (status PROPOSED, not
-yet accepted by the owner); each crate requires a `cipherrep.module.json` manifest
-per [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
+Status: PROVISIONAL. This workspace provides mock and noncryptographic reference code.
+[ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) records the proposed
+crate layout and layer map. Each crate supplies a `cipherrep.module.json` manifest
+under [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
 
 ## Crates
 
@@ -15,22 +13,21 @@ per [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
 | `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) | none runtime; dev: num-bigint |
 | `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02); injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
 | `cipherrep-lifecycle` | domain | Authorization and contribution state machines as data tables; total `transition`, `replay`, `parse_events` (spec/lifecycle-contracts.md, spec/protocol-state-machines.md) | none (dep: cipherrep-types) |
-| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` (profiles R0-arithmetic, P06-version-gate, P02-policy-binding, P02-freshness, P05-lifecycle); strict JSON and typed decoding adapters in `profiles.rs` | serde, serde_json; path: reputation, verifier, lifecycle, types |
+| `cipherrep-sdk` | adapter | Public contract v0 facade, strict parsing, and mock pipeline and fixture operations | serde, serde_json |
+| `cipherrep-ffi` | composition | C ABI over `cipherrep-sdk` | none |
+| `cipherrep-refapp` | composition | Mock reference CLI over `cipherrep-sdk` | serde, serde_json |
+| `cipherrep-wasm` | composition | WebAssembly binding over `cipherrep-sdk` under [ADR-0011](../docs/adr/0011-rust-wasm-binding.md) | serde_json, wasm-bindgen |
+| `cipherrep-conformance` | tooling | Independent Rust evaluator for `tests/fixtures` | serde, serde_json |
 
 
 ## Layer map (PROVISIONAL)
 
 Layer names follow [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md)
 and [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md).
-The owner has not approved this map or these crate names.
-
-- contract: `cipherrep-types`
-- domain: `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`
-- tooling: `cipherrep-conformance`
-
-Allowed edges: domain -> contract; tooling -> domain and contract; contract -> nothing.
-Forbidden: domain -> tooling, contract -> domain, any cycle. Current edges (cargo metadata):
-conformance -> reputation, conformance -> verifier, conformance -> lifecycle, conformance -> types, verifier -> types, reputation -> types, lifecycle -> types.
+The implemented [layer map](layers.json) lists each crate. The
+[boundary checker](../tools/check_module_boundaries.py) enforces acyclic dependencies
+from composition to adapter and lower layers, from adapter to domain and contract,
+and from domain to contract. Tooling may depend on any of these layers.
 
 ## Supersession of earlier names (PROVISIONAL)
 
@@ -42,12 +39,11 @@ finding F5, which covers the crate-name list above.
 
 ## Rules
 
-- `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` in every crate.
+- Workspace lints forbid unsafe code and deny missing docs. The native C ABI crate has explicit FFI lints for its pointer boundary.
 - No `unwrap`, `expect`, `panic` or indexing in non-test code (clippy deny in workspace lints).
 - Checked arithmetic; no wrapping. `[profile.release] overflow-checks = true`.
 - Domain crates do no I/O, read no clock, and hold no global state.
-- No cryptographic dependencies in any crate, runtime or dev. proptest was removed (review F1)
-  because it pulled in chacha20, getrandom and rand. See THIRD-PARTY-NOTICES.md.
+- Third-party dependencies are recorded in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The experimental communications code is a separate workspace.
 - Property tests use a fixed-seed NONCRYPTOGRAPHIC SplitMix64 input generator, not a crypto RNG.
 
 ## PROVISIONAL decisions (not normative, owner approval pending)

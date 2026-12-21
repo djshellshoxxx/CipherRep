@@ -68,7 +68,23 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for name in ("rust", "python", "go", "js"):
             self.assertIn(f"PASS [{name}]", proc.stdout)
+        self.assertIn("PASS [js] mode=MOCK backend=rust-wasm", proc.stdout)
         self.assertIn("4/4 external consumer(s)", proc.stdout)
+
+    def test_missing_and_corrupt_wasm_fail_closed(self) -> None:
+        repo = self._make_temp_repo()
+        wasm = repo / "sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm"
+        wasm.unlink()
+
+        missing = self._run_cli("--root", str(repo), "--consumers", "js")
+        self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+        self.assertIn("missing sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm", missing.stderr)
+
+        wasm.write_bytes(b"invalid wasm")
+        corrupt = self._run_cli("--root", str(repo), "--consumers", "js")
+        self.assertEqual(corrupt.returncode, 1, corrupt.stdout + corrupt.stderr)
+        self.assertIn("CAPABILITY_UNAVAILABLE", corrupt.stderr)
+        self.assertEqual(corrupt.stdout, "")
 
     def test_planted_missing_mock_mode_fails_cli(self) -> None:
         repo = self._make_temp_repo()

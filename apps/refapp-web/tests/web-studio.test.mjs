@@ -30,6 +30,10 @@ import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolve(TESTS_DIR, "..");
 const REPO_ROOT = resolve(APP_DIR, "..", "..");
+const WASM_PATH = "sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm";
+
+await canonicalSdk.loadWasm({ moduleOrPath: await readFile(join(REPO_ROOT, WASM_PATH)) });
+assert.equal(canonicalSdk.wasmBackend(), "rust-wasm");
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -93,6 +97,10 @@ test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility,
   // Strict CSP header & meta tag
   assert.ok(html.includes('http-equiv="Content-Security-Policy"'), "CSP meta tag missing");
   assert.ok(html.includes(META_CSP), "CSP meta policy does not match strict directive");
+  for (const policy of [META_CSP, STRICT_CSP]) {
+    assert.match(policy, /script-src 'self' 'wasm-unsafe-eval';/);
+    assert.doesNotMatch(policy, /'unsafe-eval'|'unsafe-inline'/);
+  }
   assert.ok(META_CSP.includes("object-src 'none'"), "META_CSP must include object-src 'none'");
   assert.ok(STRICT_CSP.includes("frame-ancestors 'none'"), "STRICT_CSP must include frame-ancestors 'none'");
   assert.ok(STRICT_CSP.includes("object-src 'none'"), "STRICT_CSP must include object-src 'none'");
@@ -467,6 +475,8 @@ test("Local HTTP server serves app & canonical SDK with strict CSP and rejects t
       "/src/app.mjs",
       "/src/sdk-bridge.mjs",
       "/sdk/wasm-ts/src/index.mjs",
+      "/sdk/wasm-ts/src/transport.mjs",
+      "/sdk/wasm-ts/pkg/cipherrep_wasm.js",
     ]) {
       const res = await rawHttpGet(port, path);
       assert.equal(res.statusCode, 200, `Expected 200 OK for ${path}`);
@@ -480,12 +490,21 @@ test("Local HTTP server serves app & canonical SDK with strict CSP and rejects t
       }
     }
 
+    const wasm = await fetch(`http://127.0.0.1:${port}/${WASM_PATH}`);
+    assert.equal(wasm.status, 200);
+    assert.equal(wasm.headers.get("content-type"), "application/wasm");
+    const binary = Buffer.from(await wasm.arrayBuffer());
+    assert.deepEqual(binary, await readFile(join(REPO_ROOT, WASM_PATH)));
+    assert.ok(WebAssembly.validate(binary));
+
     for (const badPath of [
       "/../README.md",
       "/%2e%2e/README.md",
       "/src/../../CDL-BRANDING.md",
       "/sdk/wasm-ts/src/../../../etc/passwd",
       "/sdk/wasm-ts/package.json",
+      "/sdk/wasm-ts/pkg/package.json",
+      "/sdk/wasm-ts/pkg/unrelated.wasm",
     ]) {
       const res = await rawHttpGet(port, badPath);
       assert.equal(res.statusCode, 403, `Expected 403 Forbidden for traversal/disallowed path ${badPath}`);

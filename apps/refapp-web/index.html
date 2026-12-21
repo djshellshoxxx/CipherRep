@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';"
+    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';"
   >
   <title>CipherRep Reference Studio — Circuit Drift Labs</title>
   <link rel="icon" href="branding/cdl-mark.svg" type="image/svg+xml">
@@ -55,13 +55,13 @@
     <div class="exit-boundary-bar" role="region" aria-label="Privacy and external exit boundary notice">
       <div class="exit-boundary-copy">
         <span>
-          <strong>Privacy / Exit Boundary:</strong> This studio runs 100% locally with synthetic data and zero network calls.
+          <strong>Privacy / Exit Boundary:</strong> This studio evaluates synthetic data locally and loads assets from this local server.
           External CDL links leave this local session (<code>rel="noopener noreferrer"</code>).
         </span>
         <details class="disclosure-box exit-boundary-details">
           <summary>Exit boundary &amp; offline guarantees (Esc to close)</summary>
           <p class="muted">
-            All gate evaluations execute in-browser via <code>sdk/wasm-ts/src/index.mjs</code>. No telemetry, cookies, fonts,
+            Gate evaluations use the Rust/WASM SDK in this browser. No telemetry, cookies, fonts,
             or external scripts are loaded. Following either external link opens <code>djshellshoxxx.github.io</code> in a separate tab.
           </p>
         </details>
@@ -126,6 +126,7 @@
 
   <main id="main-content" class="studio-main" tabindex="-1">
     <div id="studio-live-region" class="sr-only" aria-live="polite"></div>
+    <p id="studio-sdk-status" class="muted" role="status">Interactive evaluations require JavaScript and the Rust/WASM SDK.</p>
 
     <noscript>
       <div class="noscript-notice" role="note">

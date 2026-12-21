@@ -1,6 +1,8 @@
 # Target: WASM and TypeScript
 
-Status: CONTRACT-ONLY. No package exists. This target is a thin binding over the Rust core compiled to WebAssembly. It must not reimplement protocol semantics or cryptography in JavaScript.
+**Status: PROVISIONAL / NONCRYPTOGRAPHIC.** The [SDK](../../wasm-ts/README.md) exposes the `cipherrep-sdk` facade compiled to WebAssembly. JavaScript handles loading, transport and handle lifetime. Rust owns protocol decisions.
+
+The document has CONTRACT-ONLY maturity. The implementation and its runtime evidence are tracked separately.
 
 Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [rust.md](rust.md).
 
@@ -20,9 +22,9 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 
 ## Packaging
 
-- Proposed: wasm-bindgen generated module plus TypeScript declarations, published as one npm package. Package name is not decided.
-- The build must not fetch code at runtime. The WASM artifact is built from the Rust reference crate and pinned to it.
-- Test-only tooling stays out of the runtime package.
+- The private `@cipherrep/sdk-v0` package includes a generated ES module, a `.wasm` sidecar and TypeScript declarations.
+- The build compiles `cipherrep-wasm` for `wasm32-unknown-unknown` with the toolchain recorded in [ADR-0011](../../../docs/adr/0011-rust-wasm-binding.md). The application loads the generated asset from its local origin or accepts caller-supplied module bytes.
+- `wasm-bindgen-cli` is a build tool. The package stays `UNLICENSED` and unpublished.
 
 ## Type mapping
 
@@ -45,30 +47,29 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 ## Memory and ownership
 
 - WASM linear memory is owned by the module. Buffers returned to JavaScript are copies; callers do not receive pointers into WASM memory.
-- Handles must be freed with `free()`. A `FinalizationRegistry` may warn but is not relied upon for release.
+- Release handles explicitly with `free()` or `handleRelease()`. Operations reject released handles.
 - Zeroization of secret buffers cannot be guaranteed in a garbage-collected runtime. This is blocked (D3) and no zeroization promise is made.
 
 ## Init and lifetime
 
-- `init` takes an explicit configuration object. No reads from `globalThis`, `process.env` or storage without a caller-supplied capability.
-- Module instantiation is explicit; there is no implicit global instance.
+- Await `loadWasm()` to initialize the binding, then call `init(config)` for a client handle. Missing or uninitialized WASM reports `CAPABILITY_UNAVAILABLE`.
+- Clients use their explicit configuration. The [SDK guide](../../wasm-ts/README.md) shows how to supply the built artifact.
 
 ## Async model
 
-- Core operations are synchronous. A Promise-returning wrapper may be added later without changing the contract; it is not part of v0.
-- Work is not offloaded to workers in v0.
+- Module loading is asynchronous. Contract v0 operations execute synchronously on the calling thread after the module loads.
 
 ## Supported platforms
 
-- Declared target (not tested): browsers that support WebAssembly, and Node.js LTS. No runtime evidence yet.
+- The [CI workflow](../../../.github/workflows/rust-ci.yml) exercises Linux with Node.js 22 and headless Chrome. The [Reference Studio](../../../apps/refapp-web/README.md) serves the browser assets on loopback.
 
 ## Blocked
 
-- `verify_presentation`, `validate_credential`: blocked by D3 and D4.
+- `verify_presentation` and `validate_credential` report `CAPABILITY_UNAVAILABLE` with D3 and D4 blockers.
 - Secret zeroization: D3 and runtime limits.
 - Privacy, freshness and revocation claims: D5.
 
 ## Conformance harness
 
-- The harness runs the shared fixtures through the WASM build in Node.js and in a browser runner, and reports status and reason per fixture.
-- Output must match the Rust runner exactly. Differences are conformance failures, not target-specific behavior.
+- CI compares native fixture outcomes across Rust, Python and Node, then exercises the shared fixture expectations through the WASM build in Node.js and in the browser. Status and reason differences fail conformance.
+- The [MOD-05 harness](../../../tools/check_external_consumers.py) installs the built package in a fresh JavaScript consumer outside the repository.

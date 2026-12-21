@@ -1,56 +1,30 @@
-# CR-ENG-001 gate status (MOD-01 to MOD-14)
+# CR-ENG-001 gate status
 
-> **Status:** Informative status record. It does not qualify any module. Per [CR-ENG-001](CR-ENG-001-modular-portability.md) §7, no module is qualified until applicable gates pass with evidence. N/A requires written justification (CR-ENG-001 line 102). Documentation alone is not a passing test.
+This record tracks evidence for [CR-ENG-001](CR-ENG-001-modular-portability.md) §7. Module qualification requires passing evidence for every applicable gate at the revision under review.
 
 ## Basis
 
-- Branch: `dev/pr10-reconciliation`, based on commit `739ebaba` (PR #10 head).
-- The branch contains no Rust workspace, no `cipherrep.module.json` manifests, no CI gate for modules, and no LICENSE file. Statuses below therefore reflect the absence of code, not a failed test.
-- Automatable checks are proposals. None is implemented on this branch.
+The pre-WASM baseline at `02f2b33d1be875db90c980c937c2b5b5ed492c0e` contains the root Cargo workspace and lockfile, eight implemented crates with module manifests, the native SDK and its bindings, the Reference Studio, and the MOD-05 consumer harness. The [Rust-backed WASM binding](../adr/0011-rust-wasm-binding.md) adds a ninth workspace crate and CI coverage for the generated SDK and browser. The binding remains provisional pending module qualification.
 
-## Status table
+## Gate evidence
 
-Legend: **met** = passing evidence exists. **unmet** = applicable, no evidence. **partial** = some evidence, not sufficient. **n.a.** = no applicable artifact on this branch; a written justification is given and is PROPOSED (see Q5).
+**Partial** means the repository has some supporting artifacts or checks. **Unmet** means the evidence listed for the gate has yet to be supplied. These are repository-level statuses. Each module still needs its own scoped evidence.
 
-| ID | Gate (CR-ENG-001 §7) | Status on this branch | Evidence on this branch | Automatable check (proposed) |
-|---|---|---|---|---|
-| MOD-01 | Contract-first design: reviewed API and module manifest | unmet | No crate, no manifest, no module API document. `crates/README.md` lists planned names only. | Schema-validate `cipherrep.module.json` per crate; review API docs by hook. Partly automatable. |
-| MOD-02 | Dependency direction: automated graph check; no cycles or forbidden imports | unmet | No graph checker. `tools/validate_docs.py` checks links, Mermaid fences and JSON only. The docs workflow runs no graph check. | `cargo metadata --format-version 1 --locked`, layer map from manifests, cycle detection (SCC), proposed rules R1-R13 per ADR-0010 (PROPOSED, not implemented), with planted-bad-edge fixtures. |
-| MOD-03 | Independent build: clean build without application root | n.a. | No Rust code. | Copy one crate with `git archive` into an empty directory; `cargo build --offline` there; fail on any workspace path dependency. |
-| MOD-04 | Independent tests: unit and contract tests without full app | n.a. | No Rust code. | `cargo test` per crate in an isolated copy. |
-| MOD-05 | External consumption: install packaged artifact in fresh consumer | n.a. | No Rust code. `examples/README.md` is a planned item. | `cargo package --list`, `cargo package`, install in a fresh consumer using declared dependencies only. |
-| MOD-06 | Adapter substitution: replace concrete adapter without core changes | n.a. | No Rust code. | Fake adapter implementing a contract trait injected in a test; core compiled without the concrete adapter. |
-| MOD-07 | Runtime portability: target matrix with native and browser evidence | n.a. | No Rust code. | `rustup target list --installed`; `cargo check --target wasm32-unknown-unknown`; native OS matrix in CI. |
-| MOD-08 | Privacy and security: no hidden I/O, secret logging, or insecure fallback | partial | Documentation only. `security/*.md` and `ARCHITECTURE.md` (repository root) are planning drafts, as marked in each file. No runtime code. | Static deny-list of network, env, filesystem and logging crates in pure modules (`cargo tree`); secret-in-Debug review. |
-| MOD-09 | Compatibility: golden vectors, API compatibility, migration tests | partial | Non-crypto mock fixtures under `tests/fixtures/` (arithmetic, freshness, lifecycle, policy, version-gate). These are not canonical-byte golden vectors; `tests/README.md` lists them as planned. | Canonical-byte vectors once D4 is decided; `cargo-semver-checks` once crates exist. |
-| MOD-10 | Supply chain: declared dependencies, SBOM, license review | unmet | No LICENSE file; license is UNDECIDED (CR-ENG-002 line 30). No Rust lockfile, no SBOM. | `cargo-deny` (license, advisories, bans); `cargo-cyclonedx` SBOM. The check fails while license is UNDECIDED. |
-| MOD-11 | Robustness: negative, fuzz, stress, resource-limit tests as applicable | n.a. | No Rust code. | `cargo-fuzz` (nightly), `proptest`, resource-limit tests. |
-| MOD-12 | Integration: composition tests; optional modules removable | n.a. | No Rust code. | Composition test that builds the app crate with optional modules removed. |
-| MOD-13 | State integrity: export/import, rollback, atomicity, recovery | n.a. | No stateful code. | Export and import round-trip; crash injection on atomic write. |
-| MOD-14 | Release evidence: independent review and documented target limitations | unmet | No review record. | Not automatable. Human review record and target limitation document. |
+| Gate | Status | Evidence and remaining work |
+|---|---|---|
+| MOD-01 Contract-first design | Partial | The [v0 API contract](../../sdk/contracts/contract.v0.json), target mappings and crate manifests have automated structural checks. Contract and module approvals remain open. |
+| MOD-02 Dependency direction | Partial | The [boundary checker](../../tools/check_module_boundaries.py) checks the locked workspace graph for cycles, forbidden layer edges and unlisted dependencies. Import restrictions and manifest parity still need per-module evidence. |
+| MOD-03 Independent build | Partial | The [external consumer harness](../../tools/check_external_consumers.py) builds or stages the SDKs outside the application. Independent source builds with only declared dependencies still need evidence for every applicable module. |
+| MOD-04 Independent tests | Partial | Crate tests, contract tests and evaluator fixtures cover mock behavior. Per-module test runs outside the workspace remain to be recorded where required. |
+| MOD-05 External consumption | Partial | Standalone Rust, Python, Go and JavaScript examples have an isolated [consumer harness](../../tools/check_external_consumers.py). It installs the built WASM SDK package in a fresh JavaScript consumer. Evidence for each released distribution remains outstanding. |
+| MOD-06 Adapter substitution | Unmet | The Rust facade and bindings define a dependency seam. An independent adapter substitution test remains outstanding. |
+| MOD-07 Runtime portability | Partial | [Rust CI](../../.github/workflows/rust-ci.yml) covers Linux native builds and generated `wasm32-unknown-unknown` execution in Node.js and headless Chrome. Broader OS and browser qualification requires a target matrix with evidence. |
+| MOD-08 Privacy and security | Partial | Mock outputs, explicit verifier inputs and fail-closed blocked calls have focused tests. Privacy, custody and deployment claims remain gated by the [open decisions](../../PLAN.md#decision-gates). |
+| MOD-09 Compatibility | Partial | The shared mock fixtures and [cross-evaluator comparison](../../tools/compare_evaluators.py) test status and reason agreement. Canonical-byte vectors wait for D4. API stability and migrations require qualification evidence. |
+| MOD-10 Supply chain | Partial | The root [Cargo.lock](../../Cargo.lock), [third-party notices](../../THIRD-PARTY-NOTICES.md) and [license checker](../../tools/check_licenses.py) track the Rust dependency set. First-party code is `UNLICENSED`. Release SBOMs and the owner license decision remain outstanding. |
+| MOD-11 Robustness | Partial | Mock fixtures, Rust negative tests and validator mutation tests exercise malformed inputs and fail-closed outcomes. Target-specific stress and resource-limit coverage remains to be recorded. |
+| MOD-12 Integration | Partial | The Rust reference CLI and Reference Studio compose the SDK. The [scenario checker](../../tools/check_refapp_scenarios.py) checks the demo inputs. Optional-module removal still needs a qualified composition test. |
+| MOD-13 State integrity | Partial | Lifecycle and replay tests cover in-memory transitions and rejection. Durability, rollback and recovery need a written scope and evidence when persistent state is introduced. |
+| MOD-14 Release evidence | Unmet | Qualification of a release requires independent review of its exact revision, target limitations and a completed release evidence record. |
 
-Count: 0 met; 4 unmet (MOD-01, MOD-02, MOD-10, MOD-14); 2 partial (MOD-08, MOD-09); 8 n.a. (MOD-03, 04, 05, 06, 07, 11, 12, 13). Total 14, matching the 14 rows in CR-ENG-001 §7.
-
-## N/A justifications (PROPOSED)
-
-Each N/A is a justification of "not yet applicable", not a pass. Each must be re-evaluated per crate when code exists.
-
-- **MOD-03, MOD-04, MOD-05, MOD-06, MOD-07, MOD-11, MOD-12:** no Rust crate or module code exists on this branch. The gate applies when the first crate is created under ADR-0010.
-- **MOD-13:** no persistent state code exists on this branch. Applies when a storage adapter exists.
-
-OWNER DECISION REQUIRED (Q5): accept "no code on this branch" as a justification for N/A, or require each gate to be marked unmet until code exists. Recommendation: accept for the current documentation-only stage, and re-evaluate when the first crate is proposed.
-
-## Owner decisions linked to gates
-
-- **Q6, license (MOD-10):** OWNER DECISION REQUIRED. Per CR-ENG-001 §8 no license may be invented. No LICENSE file will be added by this document.
-- **Q5, N/A acceptance (MOD-03 to MOD-13):** see above.
-- **MOD-14 review:** requires an independent reviewer. Not assigned by this document.
-- **ARCHITECTURE.md component names (ADR-0010 Decision 5):** OWNER DECISION REQUIRED. The conceptual flow in ARCHITECTURE.md does not use CR-ENG-001 §3 row names. Not changed by this document.
-- **Checker rules R7-R13 (ADR-0010):** PROPOSED. Tooling, development-dependency leak, manifest parity, license at packaging, capabilities and targets. None is implemented, so MOD-02 and MOD-10 remain unmet.
-- **Verifier and API error vocabularies:** see [API_SPEC](../../sdk/API_SPEC.md) and [error taxonomy](../../spec/error-codes.md). OWNER DECISION REQUIRED on which vocabulary is authoritative.
-
-## Gaps not closed by this document
-
-- No automated module checker exists (MOD-02 remains unmet).
-- Canonical-byte vectors depend on D4 (PLAN.md line 33).
-- Cryptographic suite and proof-system gates depend on D3. No suite is selected here.
+The owner retains the license and ADR-0010 decisions and any module-specific N/A decisions. The approval in [ADR-0011](../adr/0011-rust-wasm-binding.md) covers the binding only. A skipped or absent workflow result supplies no gate evidence.

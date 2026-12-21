@@ -1,0 +1,1476 @@
+{
+  "scope": "Initial shared capture for Rust/WASM target task; no repeated unchanged inventory reads. Client date 2026-12-19 America/Los_Angeles.",
+  "main": "02f2b33d1be875db90c980c937c2b5b5ed492c0e",
+  "branches": [
+    {
+      "name": "dev/ci-qualification",
+      "sha": "c9e0b1bf4326c8307e493bc69e5bb80ead63925e",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/conformance-expansion",
+      "sha": "5ba336097a166b843ceffa098a995b5fd74310cf",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/crypto-research",
+      "sha": "3540715ed83938eb0b97237aa52c025392d5564d",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/crypto-research-comms-wire",
+      "sha": "3e4e5d8406faabe1afe4c5870a9df64221a96af1",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/plan-checkpoint",
+      "sha": "efd2501e0e84518612ad22c756419ba57064055f",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/plan-checkpoint-2026-12-17",
+      "sha": "ec956382d534693b157117c108f377827cad7679",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/pr9-reconciliation",
+      "sha": "9a0a8089a06252347ae38ea6f27a9df281504a02",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/pr10-reconciliation",
+      "sha": "4dc48a6a2dc9cfa85879821c0acb535e584ae7c4",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/reference-app-plan",
+      "sha": "add7eae21327c979ee51b874f32ac79a3710fb72",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/rust-core-v0",
+      "sha": "c818e362b98191517f63b841d2f1e8b3c850dbbb",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/schemas-registries",
+      "sha": "6f6795d881b49b5cfd7943cc5a1f207b5ea8fb74",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/sdk-contracts",
+      "sha": "a23ab0b3352b7fbacddaa94855acffc2d58d7120",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/security-defensive",
+      "sha": "2486b77eadc241137590cf491f7bc253139009cf",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/spec-reconcile-main",
+      "sha": "1c348d34395e9d42a89ea3f71f581fe1b4da886e",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "dev/wave3-remediation",
+      "sha": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "docs/modular-portability-standard",
+      "sha": "739ebaba5f1085308b35bd89a6278e4ddcf9120f",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "docs/sovereign-reputation-expansion",
+      "sha": "7c7918b6bac52066f4df4097f11a88fef9b5c68a",
+      "ancestor_of_main": true
+    },
+    {
+      "name": "main",
+      "sha": "02f2b33d1be875db90c980c937c2b5b5ed492c0e",
+      "ancestor_of_main": true
+    }
+  ],
+  "prs": [
+    {
+      "number": 25,
+      "branch": "dev/plan-checkpoint-2026-12-17",
+      "head": "ec956382d534693b157117c108f377827cad7679",
+      "base": "fe0a10772c70c2e6bbae6ab6c0e6283bf64f12ee",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:36:06Z",
+      "merge_commit_sha": "02f2b33d1be875db90c980c937c2b5b5ed492c0e",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/25"
+    },
+    {
+      "number": 24,
+      "branch": "dev/wave3-remediation",
+      "head": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+      "base": "9fd2112856ee14632e4c4e4ea8c7815a8882d641",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:35:26Z",
+      "merge_commit_sha": "56c8a4612bd4f2b6ffbfed36f42b624532654f18",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/24"
+    },
+    {
+      "number": 23,
+      "branch": "dev/crypto-research-comms-wire",
+      "head": "3e4e5d8406faabe1afe4c5870a9df64221a96af1",
+      "base": "ea730c4a7050ee870b5ccf50d2598f0cc7e430cf",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:29:22Z",
+      "merge_commit_sha": "726550693732c3417b3c405d712046e87657d7ea",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/23"
+    },
+    {
+      "number": 22,
+      "branch": "dev/reference-app-plan",
+      "head": "add7eae21327c979ee51b874f32ac79a3710fb72",
+      "base": "c13d9fc598934f7412d54ca9ecabd5c6a7536168",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:37Z",
+      "merge_commit_sha": "f6e32ab34df97df60ef3fab7e509be426565b7b0",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/22"
+    },
+    {
+      "number": 21,
+      "branch": "dev/plan-checkpoint",
+      "head": "efd2501e0e84518612ad22c756419ba57064055f",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:36:01Z",
+      "merge_commit_sha": "fe0a10772c70c2e6bbae6ab6c0e6283bf64f12ee",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/21"
+    },
+    {
+      "number": 20,
+      "branch": "dev/ci-qualification",
+      "head": "c9e0b1bf4326c8307e493bc69e5bb80ead63925e",
+      "base": "8dcf4dfddab13e698d80e7d5d2f6eb0221829eae",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:30Z",
+      "merge_commit_sha": "c13d9fc598934f7412d54ca9ecabd5c6a7536168",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/20"
+    },
+    {
+      "number": 19,
+      "branch": "dev/security-defensive",
+      "head": "2486b77eadc241137590cf491f7bc253139009cf",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:29:30Z",
+      "merge_commit_sha": "505d1b21272149d48ef1ff6ea214a9b060847f1e",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/19"
+    },
+    {
+      "number": 18,
+      "branch": "dev/rust-core-v0",
+      "head": "c818e362b98191517f63b841d2f1e8b3c850dbbb",
+      "base": "fc714571b3c102c76ef29681a789b632d95a3128",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:23Z",
+      "merge_commit_sha": "8dcf4dfddab13e698d80e7d5d2f6eb0221829eae",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/18"
+    },
+    {
+      "number": 17,
+      "branch": "dev/schemas-registries",
+      "head": "6f6795d881b49b5cfd7943cc5a1f207b5ea8fb74",
+      "base": "dff655537df14cae6572c58760bbf7d0a76e96f2",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:18Z",
+      "merge_commit_sha": "fc714571b3c102c76ef29681a789b632d95a3128",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/17"
+    },
+    {
+      "number": 16,
+      "branch": "dev/sdk-contracts",
+      "head": "a23ab0b3352b7fbacddaa94855acffc2d58d7120",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:11Z",
+      "merge_commit_sha": "dff655537df14cae6572c58760bbf7d0a76e96f2",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/16"
+    },
+    {
+      "number": 15,
+      "branch": "dev/conformance-expansion",
+      "head": "5ba336097a166b843ceffa098a995b5fd74310cf",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:30:03Z",
+      "merge_commit_sha": "e5a58f927cf9a99164c172d2a633e244073fd58c",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/15"
+    },
+    {
+      "number": 14,
+      "branch": "dev/crypto-research",
+      "head": "3540715ed83938eb0b97237aa52c025392d5564d",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:29:16Z",
+      "merge_commit_sha": "ea730c4a7050ee870b5ccf50d2598f0cc7e430cf",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/14"
+    },
+    {
+      "number": 13,
+      "branch": "dev/pr10-reconciliation",
+      "head": "4dc48a6a2dc9cfa85879821c0acb535e584ae7c4",
+      "base": "f6e32ab34df97df60ef3fab7e509be426565b7b0",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:32:38Z",
+      "merge_commit_sha": "9fd2112856ee14632e4c4e4ea8c7815a8882d641",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/13"
+    },
+    {
+      "number": 12,
+      "branch": "dev/pr9-reconciliation",
+      "head": "9a0a8089a06252347ae38ea6f27a9df281504a02",
+      "base": "29c7009dbc5dd9ed593ca7913592776d7f74fa0b",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:28:51Z",
+      "merge_commit_sha": "ade56dda582367fe7ecc198df2a4a756f5fed3d8",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/12"
+    },
+    {
+      "number": 11,
+      "branch": "dev/spec-reconcile-main",
+      "head": "1c348d34395e9d42a89ea3f71f581fe1b4da886e",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:29:07Z",
+      "merge_commit_sha": "1f76d91e272de8f0159a3a5ad8c74a2cfd50f465",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/11"
+    },
+    {
+      "number": 10,
+      "branch": "docs/modular-portability-standard",
+      "head": "739ebaba5f1085308b35bd89a6278e4ddcf9120f",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:29:00Z",
+      "merge_commit_sha": "908189e43f361b486e6b2467d1b4866a0c0f4cbe",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/10"
+    },
+    {
+      "number": 9,
+      "branch": "docs/sovereign-reputation-expansion",
+      "head": "7c7918b6bac52066f4df4097f11a88fef9b5c68a",
+      "base": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "state": "closed",
+      "merged_at": "2026-12-20T04:28:45Z",
+      "merge_commit_sha": "29c7009dbc5dd9ed593ca7913592776d7f74fa0b",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/9"
+    },
+    {
+      "number": 8,
+      "branch": "dev/spec-fold-provisional-semantics",
+      "head": "b549c0f1bccacd89f4f38eed14f59946f095b86f",
+      "base": "b75bfdb6d3369714ac1c0eb9939d1d8f27e567d1",
+      "state": "closed",
+      "merged_at": "2026-12-09T13:15:19Z",
+      "merge_commit_sha": "96145eddee076aac0c0742f435fc8143a5ae60a9",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/8"
+    },
+    {
+      "number": 7,
+      "branch": "dev/p02-freshness-fixtures",
+      "head": "31c38efe91e4083983c0d40b100279366ab9aa93",
+      "base": "9820eb5a95ad24f0298ad5150e0b8f830f8977b3",
+      "state": "closed",
+      "merged_at": "2026-12-09T12:31:39Z",
+      "merge_commit_sha": "b75bfdb6d3369714ac1c0eb9939d1d8f27e567d1",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/7"
+    },
+    {
+      "number": 6,
+      "branch": "dev/p02-policy-fixtures",
+      "head": "b1379fe85a39b50bb494d9b2a637badfa9c33ec2",
+      "base": "0ce56ad8cb89e5a3a4c67beb196f200aaa88e024",
+      "state": "closed",
+      "merged_at": "2026-12-09T12:00:40Z",
+      "merge_commit_sha": "9820eb5a95ad24f0298ad5150e0b8f830f8977b3",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/6"
+    },
+    {
+      "number": 5,
+      "branch": "dev/p05-reconcile-state-machines",
+      "head": "e0a2132e7f281dcae20a7059bfeefc6d54e58e6d",
+      "base": "f2a6638dc89bfcd0107274a8895c9664db7c9107",
+      "state": "closed",
+      "merged_at": "2026-12-09T10:49:45Z",
+      "merge_commit_sha": "0ce56ad8cb89e5a3a4c67beb196f200aaa88e024",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/5"
+    },
+    {
+      "number": 4,
+      "branch": "dev/p05-lifecycle-fixtures",
+      "head": "a3216ccc7291a8e9e6e52bee2c925e1d6a043a3b",
+      "base": "409598561a8a2cbf7a5b57ca91f07ec2eb5792a5",
+      "state": "closed",
+      "merged_at": "2026-12-09T10:35:27Z",
+      "merge_commit_sha": "f2a6638dc89bfcd0107274a8895c9664db7c9107",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/4"
+    },
+    {
+      "number": 3,
+      "branch": "dev/p06-version-gate-fixtures",
+      "head": "36a4a793d91479ac48145ff86654db9a6fc4e5a4",
+      "base": "7437a27cc3cffcee42ad8b8945a46de5f34a063c",
+      "state": "closed",
+      "merged_at": "2026-12-09T08:14:26Z",
+      "merge_commit_sha": "409598561a8a2cbf7a5b57ca91f07ec2eb5792a5",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/3"
+    },
+    {
+      "number": 2,
+      "branch": "dev/p08-fixtures",
+      "head": "daf70abb9caf4b09452ff30a710b3ad886e84147",
+      "base": "6acd21796a42fe4b865378bfdfb10fb0c9982309",
+      "state": "closed",
+      "merged_at": "2026-12-09T04:03:47Z",
+      "merge_commit_sha": "7437a27cc3cffcee42ad8b8945a46de5f34a063c",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/2"
+    },
+    {
+      "number": 1,
+      "branch": "dev/p12-docs-ci",
+      "head": "f091d96c15b59386855b49cef07c066aea84382a",
+      "base": "9932b2432b9b7c3e830436e688cecd0655c10cae",
+      "state": "closed",
+      "merged_at": "2026-12-09T04:01:54Z",
+      "merge_commit_sha": "6acd21796a42fe4b865378bfdfb10fb0c9982309",
+      "assignees": [],
+      "requested_reviewers": [],
+      "url": "https://github.com/djshellshoxxx/CipherRep/pull/1"
+    }
+  ],
+  "open_issues": [],
+  "initial_open_prs": [],
+  "assignments": "No open PR or issue assignments. Historical PLAN lane labels are not evidence of active workers. This task uses disjoint worktrees and a single integration coordinator.",
+  "checks": [
+    {
+      "sha": "c9e0b1bf4326c8307e493bc69e5bb80ead63925e",
+      "total_count": 8,
+      "checks": [
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740566933/job/153228641538",
+          "started_at": "2026-12-16T07:08:03Z",
+          "completed_at": "2026-12-16T07:08:24Z"
+        },
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740573985/job/153228546970",
+          "started_at": "2026-12-16T07:07:41Z",
+          "completed_at": "2026-12-16T07:08:03Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740566933/job/153228107964",
+          "started_at": "2026-12-16T07:06:20Z",
+          "completed_at": "2026-12-16T07:06:56Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740573985/job/153228014061",
+          "started_at": "2026-12-16T07:06:03Z",
+          "completed_at": "2026-12-16T07:06:45Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740573873/job/153228011693",
+          "started_at": "2026-12-16T07:06:35Z",
+          "completed_at": "2026-12-16T07:06:52Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740573873/job/153228011033",
+          "started_at": "2026-12-16T07:06:24Z",
+          "completed_at": "2026-12-16T07:06:35Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740566981/job/153228004663",
+          "started_at": "2026-12-16T07:06:23Z",
+          "completed_at": "2026-12-16T07:06:35Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740566981/job/153228004171",
+          "started_at": "2026-12-16T07:05:57Z",
+          "completed_at": "2026-12-16T07:06:17Z"
+        }
+      ]
+    },
+    {
+      "sha": "5ba336097a166b843ceffa098a995b5fd74310cf",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49735592560/job/153211771617",
+          "started_at": "2026-12-16T06:31:35Z",
+          "completed_at": "2026-12-16T06:31:41Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49735586220/job/153211750371",
+          "started_at": "2026-12-16T06:31:28Z",
+          "completed_at": "2026-12-16T06:31:34Z"
+        }
+      ]
+    },
+    {
+      "sha": "3540715ed83938eb0b97237aa52c025392d5564d",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740530064/job/153227860756",
+          "started_at": "2026-12-16T07:05:53Z",
+          "completed_at": "2026-12-16T07:06:00Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740521621/job/153227832794",
+          "started_at": "2026-12-16T07:05:39Z",
+          "completed_at": "2026-12-16T07:05:45Z"
+        }
+      ]
+    },
+    {
+      "sha": "3e4e5d8406faabe1afe4c5870a9df64221a96af1",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50011389769/job/154161637787",
+          "started_at": "2026-12-17T08:53:46Z",
+          "completed_at": "2026-12-17T08:53:52Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50011303144/job/154161348252",
+          "started_at": "2026-12-17T08:46:33Z",
+          "completed_at": "2026-12-17T08:46:52Z"
+        }
+      ]
+    },
+    {
+      "sha": "efd2501e0e84518612ad22c756419ba57064055f",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742751608/job/153235082986",
+          "started_at": "2026-12-16T07:20:21Z",
+          "completed_at": "2026-12-16T07:20:28Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742745263/job/153235061275",
+          "started_at": "2026-12-16T07:21:22Z",
+          "completed_at": "2026-12-16T07:21:31Z"
+        }
+      ]
+    },
+    {
+      "sha": "ec956382d534693b157117c108f377827cad7679",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50011590734/job/154162296718",
+          "started_at": "2026-12-17T08:54:48Z",
+          "completed_at": "2026-12-17T08:54:54Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50011581536/job/154162267402",
+          "started_at": "2026-12-17T08:53:54Z",
+          "completed_at": "2026-12-17T08:54:00Z"
+        }
+      ]
+    },
+    {
+      "sha": "9a0a8089a06252347ae38ea6f27a9df281504a02",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49734601683/job/153208538244",
+          "started_at": "2026-12-16T06:24:44Z",
+          "completed_at": "2026-12-16T06:24:50Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49734557167/job/153208387888",
+          "started_at": "2026-12-16T06:24:26Z",
+          "completed_at": "2026-12-16T06:24:33Z"
+        }
+      ]
+    },
+    {
+      "sha": "4dc48a6a2dc9cfa85879821c0acb535e584ae7c4",
+      "total_count": 8,
+      "checks": [
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581212862/job/156074688493",
+          "started_at": "2026-12-20T04:32:24Z",
+          "completed_at": "2026-12-20T04:32:33Z"
+        },
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581210266/job/156074662427",
+          "started_at": "2026-12-20T04:32:20Z",
+          "completed_at": "2026-12-20T04:32:30Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581212862/job/156074578584",
+          "started_at": "2026-12-20T04:32:01Z",
+          "completed_at": "2026-12-20T04:32:18Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581212903/job/156074578055",
+          "started_at": "2026-12-20T04:32:00Z",
+          "completed_at": "2026-12-20T04:32:13Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581212903/job/156074577817",
+          "started_at": "2026-12-20T04:32:00Z",
+          "completed_at": "2026-12-20T04:32:06Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581210201/job/156074569679",
+          "started_at": "2026-12-20T04:31:58Z",
+          "completed_at": "2026-12-20T04:32:07Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581210266/job/156074569639",
+          "started_at": "2026-12-20T04:31:58Z",
+          "completed_at": "2026-12-20T04:32:12Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581210201/job/156074569497",
+          "started_at": "2026-12-20T04:31:58Z",
+          "completed_at": "2026-12-20T04:32:08Z"
+        }
+      ]
+    },
+    {
+      "sha": "add7eae21327c979ee51b874f32ac79a3710fb72",
+      "total_count": 8,
+      "checks": [
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742718155/job/153235415296",
+          "started_at": "2026-12-16T07:20:53Z",
+          "completed_at": "2026-12-16T07:20:59Z"
+        },
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742712225/job/153235219787",
+          "started_at": "2026-12-16T07:20:30Z",
+          "completed_at": "2026-12-16T07:20:50Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742718155/job/153234969136",
+          "started_at": "2026-12-16T07:20:17Z",
+          "completed_at": "2026-12-16T07:20:38Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742717998/job/153234968981",
+          "started_at": "2026-12-16T07:20:40Z",
+          "completed_at": "2026-12-16T07:20:48Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742717998/job/153234968582",
+          "started_at": "2026-12-16T07:20:09Z",
+          "completed_at": "2026-12-16T07:20:19Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742712220/job/153234951686",
+          "started_at": "2026-12-16T07:20:20Z",
+          "completed_at": "2026-12-16T07:20:28Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742712220/job/153234951271",
+          "started_at": "2026-12-16T07:20:07Z",
+          "completed_at": "2026-12-16T07:20:16Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49742712225/job/153234950816",
+          "started_at": "2026-12-16T07:19:58Z",
+          "completed_at": "2026-12-16T07:20:15Z"
+        }
+      ]
+    },
+    {
+      "sha": "c818e362b98191517f63b841d2f1e8b3c850dbbb",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740524395/job/153227841511",
+          "started_at": "2026-12-16T07:05:24Z",
+          "completed_at": "2026-12-16T07:05:30Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49740517083/job/153227818180",
+          "started_at": "2026-12-16T07:05:43Z",
+          "completed_at": "2026-12-16T07:06:00Z"
+        }
+      ]
+    },
+    {
+      "sha": "6f6795d881b49b5cfd7943cc5a1f207b5ea8fb74",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49736295740/job/153214072467",
+          "started_at": "2026-12-16T06:36:18Z",
+          "completed_at": "2026-12-16T06:36:37Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49736286884/job/153214044345",
+          "started_at": "2026-12-16T06:36:13Z",
+          "completed_at": "2026-12-16T06:36:21Z"
+        }
+      ]
+    },
+    {
+      "sha": "a23ab0b3352b7fbacddaa94855acffc2d58d7120",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49736292098/job/153214060618",
+          "started_at": "2026-12-16T06:36:16Z",
+          "completed_at": "2026-12-16T06:36:30Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49736282522/job/153214029417",
+          "started_at": "2026-12-16T06:36:12Z",
+          "completed_at": "2026-12-16T06:36:26Z"
+        }
+      ]
+    },
+    {
+      "sha": "2486b77eadc241137590cf491f7bc253139009cf",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49737620250/job/153218404830",
+          "started_at": "2026-12-16T06:46:13Z",
+          "completed_at": "2026-12-16T06:46:20Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49737614802/job/153218388277",
+          "started_at": "2026-12-16T06:45:41Z",
+          "completed_at": "2026-12-16T06:45:50Z"
+        }
+      ]
+    },
+    {
+      "sha": "1c348d34395e9d42a89ea3f71f581fe1b4da886e",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49734599381/job/153208530585",
+          "started_at": "2026-12-16T06:24:43Z",
+          "completed_at": "2026-12-16T06:24:50Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49734552472/job/153208373832",
+          "started_at": "2026-12-16T06:24:24Z",
+          "completed_at": "2026-12-16T06:24:31Z"
+        }
+      ]
+    },
+    {
+      "sha": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+      "total_count": 8,
+      "checks": [
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581431404/job/156075439713",
+          "started_at": "2026-12-20T04:35:14Z",
+          "completed_at": "2026-12-20T04:35:22Z"
+        },
+        {
+          "name": "cross-eval",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581427998/job/156075385800",
+          "started_at": "2026-12-20T04:35:02Z",
+          "completed_at": "2026-12-20T04:35:10Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581431442/job/156075254280",
+          "started_at": "2026-12-20T04:34:33Z",
+          "completed_at": "2026-12-20T04:34:45Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581431442/job/156075254110",
+          "started_at": "2026-12-20T04:34:32Z",
+          "completed_at": "2026-12-20T04:34:47Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581431404/job/156075254039",
+          "started_at": "2026-12-20T04:34:32Z",
+          "completed_at": "2026-12-20T04:35:07Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581427995/job/156075243601",
+          "started_at": "2026-12-20T04:34:31Z",
+          "completed_at": "2026-12-20T04:34:51Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581427995/job/156075243430",
+          "started_at": "2026-12-20T04:34:28Z",
+          "completed_at": "2026-12-20T04:34:40Z"
+        },
+        {
+          "name": "rust",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581427998/job/156075243377",
+          "started_at": "2026-12-20T04:34:29Z",
+          "completed_at": "2026-12-20T04:34:55Z"
+        }
+      ]
+    },
+    {
+      "sha": "739ebaba5f1085308b35bd89a6278e4ddcf9120f",
+      "total_count": 1,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49274267871/job/151600199043",
+          "started_at": "2026-12-14T11:19:38Z",
+          "completed_at": "2026-12-14T11:19:54Z"
+        }
+      ]
+    },
+    {
+      "sha": "7c7918b6bac52066f4df4097f11a88fef9b5c68a",
+      "total_count": 1,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/49272847764/job/151595288636",
+          "started_at": "2026-12-14T11:11:39Z",
+          "completed_at": "2026-12-14T11:11:47Z"
+        }
+      ]
+    },
+    {
+      "sha": "02f2b33d1be875db90c980c937c2b5b5ed492c0e",
+      "total_count": 4,
+      "checks": [
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50592859291/job/156110391914",
+          "started_at": "2026-12-20T06:46:16Z",
+          "completed_at": "2026-12-20T06:46:43Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50592859291/job/156110391691",
+          "started_at": "2026-12-20T06:46:16Z",
+          "completed_at": "2026-12-20T06:46:43Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581586267/job/156075719826",
+          "started_at": "2026-12-20T04:36:18Z",
+          "completed_at": "2026-12-20T04:36:32Z"
+        },
+        {
+          "name": "schemas",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/50581586267/job/156075719573",
+          "started_at": "2026-12-20T04:36:17Z",
+          "completed_at": "2026-12-20T04:36:29Z"
+        }
+      ]
+    },
+    {
+      "sha": "b549c0f1bccacd89f4f38eed14f59946f095b86f",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48304311494/job/148304551908",
+          "started_at": "2026-12-09T13:12:16Z",
+          "completed_at": "2026-12-09T13:12:33Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48304301299/job/148304518461",
+          "started_at": "2026-12-09T12:52:52Z",
+          "completed_at": "2026-12-09T12:53:00Z"
+        }
+      ]
+    },
+    {
+      "sha": "31c38efe91e4083983c0d40b100279366ab9aa93",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48297348049/job/148280149315",
+          "started_at": "2026-12-09T12:28:13Z",
+          "completed_at": "2026-12-09T12:28:22Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48297338832/job/148280116906",
+          "started_at": "2026-12-09T12:36:04Z",
+          "completed_at": "2026-12-09T12:36:12Z"
+        }
+      ]
+    },
+    {
+      "sha": "b1379fe85a39b50bb494d9b2a637badfa9c33ec2",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48285383192/job/148238529345",
+          "started_at": "2026-12-09T11:59:48Z",
+          "completed_at": "2026-12-09T11:59:56Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48285371669/job/148238485739",
+          "started_at": "2026-12-09T12:00:42Z",
+          "completed_at": "2026-12-09T12:00:51Z"
+        }
+      ]
+    },
+    {
+      "sha": "e0a2132e7f281dcae20a7059bfeefc6d54e58e6d",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48282759935/job/148229372548",
+          "started_at": "2026-12-09T10:58:55Z",
+          "completed_at": "2026-12-09T10:59:01Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48282750751/job/148229344197",
+          "started_at": "2026-12-09T11:05:07Z",
+          "completed_at": "2026-12-09T11:05:13Z"
+        }
+      ]
+    },
+    {
+      "sha": "a3216ccc7291a8e9e6e52bee2c925e1d6a043a3b",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48280425377/job/148221204833",
+          "started_at": "2026-12-09T10:30:10Z",
+          "completed_at": "2026-12-09T10:30:19Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48280415838/job/148221173136",
+          "started_at": "2026-12-09T10:25:48Z",
+          "completed_at": "2026-12-09T10:25:56Z"
+        }
+      ]
+    },
+    {
+      "sha": "36a4a793d91479ac48145ff86654db9a6fc4e5a4",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48258531354/job/148146193694",
+          "started_at": "2026-12-09T08:14:11Z",
+          "completed_at": "2026-12-09T08:14:17Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48258521672/job/148146167666",
+          "started_at": "2026-12-09T08:11:28Z",
+          "completed_at": "2026-12-09T08:11:36Z"
+        }
+      ]
+    },
+    {
+      "sha": "daf70abb9caf4b09452ff30a710b3ad886e84147",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48225512397/job/148036124323",
+          "started_at": "2026-12-09T04:03:22Z",
+          "completed_at": "2026-12-09T04:03:27Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48225506498/job/148036092565",
+          "started_at": "2026-12-09T04:03:18Z",
+          "completed_at": "2026-12-09T04:03:25Z"
+        }
+      ]
+    },
+    {
+      "sha": "f091d96c15b59386855b49cef07c066aea84382a",
+      "total_count": 2,
+      "checks": [
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48225137927/job/148034863913",
+          "started_at": "2026-12-09T04:01:32Z",
+          "completed_at": "2026-12-09T04:01:37Z"
+        },
+        {
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/CipherRep/actions/runs/48225128217/job/148034833810",
+          "started_at": "2026-12-09T04:00:35Z",
+          "completed_at": "2026-12-09T04:00:41Z"
+        }
+      ]
+    }
+  ],
+  "reviews": [
+    {
+      "pr": 25,
+      "head": "ec956382d534693b157117c108f377827cad7679",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 24,
+      "head": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+      "threads": [
+        {
+          "id": "PRRT_kwDOVuFHQs7GnlZ3",
+          "is_resolved": false,
+          "is_outdated": false,
+          "head_sha": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+          "path": "apps/refapp-web/src/panels/verifier.mjs",
+          "line": 107,
+          "diff_side": "RIGHT",
+          "start_line": 106,
+          "start_diff_side": "RIGHT",
+          "original_line": 107,
+          "original_start_line": 106,
+          "resolved_by": null,
+          "comments": [
+            {
+              "id": "PRRC_kwDOVuFHQs8AAAABKYKxqw",
+              "database_id": 4991398315,
+              "body": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Reject invalid P10 arithmetic settings instead of replacing them**\n\nWhen the user enters an invalid threshold or minimum count, these fallbacks silently evaluate a different policy. With the default ratings, `minimumCount: 0`, `minimumCount: 20.5`, and `threshold: 90.5` each produce `CONTINUE` and a passing arithmetic stage because they are replaced with 1 or 90. The controls are not submitted through a form, so their HTML constraints do not prevent these evaluations. Validate the entered values and display an invalid-input result instead of reporting success for substituted settings.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+              "created_at": "2026-12-20T04:40:00Z",
+              "updated_at": "2026-12-20T04:40:00Z",
+              "author": {
+                "login": "chatgpt-codex-connector",
+                "name": "chatgpt-codex-connector",
+                "email": null,
+                "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+                "id": null
+              },
+              "viewer_did_author": false
+            }
+          ]
+        },
+        {
+          "id": "PRRT_kwDOVuFHQs7GnlZ4",
+          "is_resolved": false,
+          "is_outdated": false,
+          "head_sha": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+          "path": "apps/refapp-web/src/panels/verifier.mjs",
+          "line": 115,
+          "diff_side": "RIGHT",
+          "start_line": 112,
+          "start_diff_side": "RIGHT",
+          "original_line": 115,
+          "original_start_line": 112,
+          "resolved_by": null,
+          "comments": [
+            {
+              "id": "PRRC_kwDOVuFHQs8AAAABKYKxrQ",
+              "database_id": 4991398317,
+              "body": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Render blocked lifecycle errors in the P10 inspector**\n\nSelecting `snapshot` or `presentation` in the exposed lifecycle dropdown and clicking Run Full P10 Pipeline causes this call to throw `CAPABILITY_UNAVAILABLE` with blocker `B15`. Neither `runP10Inspection` nor its UI caller catches that error, so rendering and announcement are skipped and the previous successful pipeline result remains visible under the newly selected inputs. Handle the SDK error as a displayed blocked result, or disable those unsupported choices with an explanation.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+              "created_at": "2026-12-20T04:40:00Z",
+              "updated_at": "2026-12-20T04:40:00Z",
+              "author": {
+                "login": "chatgpt-codex-connector",
+                "name": "chatgpt-codex-connector",
+                "email": null,
+                "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+                "id": null
+              },
+              "viewer_did_author": false
+            }
+          ]
+        },
+        {
+          "id": "PRRT_kwDOVuFHQs7GnlZ5",
+          "is_resolved": false,
+          "is_outdated": false,
+          "head_sha": "27e3753a4f485a8e2fee496eedf69472f2de4331",
+          "path": "apps/refapp-web/src/app.mjs",
+          "line": 96,
+          "diff_side": "RIGHT",
+          "start_line": 94,
+          "start_diff_side": "RIGHT",
+          "original_line": 96,
+          "original_start_line": 94,
+          "resolved_by": null,
+          "comments": [
+            {
+              "id": "PRRC_kwDOVuFHQs8AAAABKYKxsQ",
+              "database_id": 4991398321,
+              "body": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Preserve panel heading IDs when mounting interactive content**\n\nWith JavaScript enabled, each panel initializer removes its fallback contents and creates a replacement heading without the original `heading-*` ID. The surrounding sections retain their `aria-labelledby=\"heading-*\"` references from `index.html`, and `activatePanel` subsequently makes them tabpanels without repairing those references. Consequently, all six interactive tabpanels lose their accessible names. Preserve the heading IDs during replacement or associate each panel with a stable, identified tab.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+              "created_at": "2026-12-20T04:40:00Z",
+              "updated_at": "2026-12-20T04:40:00Z",
+              "author": {
+                "login": "chatgpt-codex-connector",
+                "name": "chatgpt-codex-connector",
+                "email": null,
+                "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+                "id": null
+              },
+              "viewer_did_author": false
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "id": "PRR_kwDOVuFHQs8AAAABfykLpA",
+          "state": "COMMENTED",
+          "body": "<!-- codex-review-receipt:v1 -->\n\n\n### \ud83d\udca1 Codex Review\n\nHere are some automated review suggestions for this pull request.\n\n**Reviewed commit:** `27e3753a4f`\n    \n\n<details> <summary>\u2139\ufe0f About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with \ud83d\udc4d.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>\n\n<!-- codex-review-turn:60dad64a7bab4975b4f06ffff7f6867e007b3e5b1f01c7893bd91323dfeaddec:findings -->",
+          "submitted_at": "2026-12-20T04:40:00Z",
+          "author": {
+            "login": "chatgpt-codex-connector",
+            "name": "chatgpt-codex-connector",
+            "email": null,
+            "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+            "id": null
+          }
+        }
+      ]
+    },
+    {
+      "pr": 23,
+      "head": "3e4e5d8406faabe1afe4c5870a9df64221a96af1",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 22,
+      "head": "add7eae21327c979ee51b874f32ac79a3710fb72",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 21,
+      "head": "efd2501e0e84518612ad22c756419ba57064055f",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 20,
+      "head": "c9e0b1bf4326c8307e493bc69e5bb80ead63925e",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 19,
+      "head": "2486b77eadc241137590cf491f7bc253139009cf",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 18,
+      "head": "c818e362b98191517f63b841d2f1e8b3c850dbbb",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 17,
+      "head": "6f6795d881b49b5cfd7943cc5a1f207b5ea8fb74",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 16,
+      "head": "a23ab0b3352b7fbacddaa94855acffc2d58d7120",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 15,
+      "head": "5ba336097a166b843ceffa098a995b5fd74310cf",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 14,
+      "head": "3540715ed83938eb0b97237aa52c025392d5564d",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 13,
+      "head": "4dc48a6a2dc9cfa85879821c0acb535e584ae7c4",
+      "threads": [
+        {
+          "id": "PRRT_kwDOVuFHQs7Gnipx",
+          "is_resolved": false,
+          "is_outdated": false,
+          "head_sha": "4dc48a6a2dc9cfa85879821c0acb535e584ae7c4",
+          "path": "docs/engineering/cr-eng-001-gate-status.md",
+          "line": 8,
+          "diff_side": "RIGHT",
+          "start_line": 8,
+          "start_diff_side": null,
+          "original_line": 8,
+          "original_start_line": null,
+          "resolved_by": null,
+          "comments": [
+            {
+              "id": "PRRC_kwDOVuFHQs8AAAABKYJqRg",
+              "database_id": 4991380038,
+              "body": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Rebase the gate assessment on the existing Rust workspace**\n\nThe reviewed commit already contains a root `Cargo.toml`, `Cargo.lock`, five implemented crates, and `.github/workflows/rust-ci.yml`; these also exist in its parent. Consequently, the absence-of-code justification used to mark MOD-03\u201307, MOD-11 and MOD-12 as N/A is incorrect, and the supply-chain row incorrectly reports no Rust lockfile. Reassess the gates against the existing artifacts and update the same stale baseline in ADR-0010 rather than deferring assessment until a future first crate; otherwise this reconciliation leaves implemented modules outside the documented qualification assessment.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+              "created_at": "2026-12-20T04:33:21Z",
+              "updated_at": "2026-12-20T04:33:21Z",
+              "author": {
+                "login": "chatgpt-codex-connector",
+                "name": "chatgpt-codex-connector",
+                "email": null,
+                "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+                "id": null
+              },
+              "viewer_did_author": false
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "id": "PRR_kwDOVuFHQs8AAAABfyi7iA",
+          "state": "COMMENTED",
+          "body": "<!-- codex-review-receipt:v1 -->\n\n\n### \ud83d\udca1 Codex Review\n\nHere are some automated review suggestions for this pull request.\n\n**Reviewed commit:** `4dc48a6a2d`\n    \n\n<details> <summary>\u2139\ufe0f About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with \ud83d\udc4d.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>\n\n<!-- codex-review-turn:8a9a2bd791bb7af0dccd8c4363a9b9b2ae491110716fe28274d0ba21822c63d5:findings -->",
+          "submitted_at": "2026-12-20T04:33:21Z",
+          "author": {
+            "login": "chatgpt-codex-connector",
+            "name": "chatgpt-codex-connector",
+            "email": null,
+            "avatar_url": "https://avatars.githubusercontent.com/in/1144995?v=4",
+            "id": null
+          }
+        }
+      ]
+    },
+    {
+      "pr": 12,
+      "head": "9a0a8089a06252347ae38ea6f27a9df281504a02",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 11,
+      "head": "1c348d34395e9d42a89ea3f71f581fe1b4da886e",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 10,
+      "head": "739ebaba5f1085308b35bd89a6278e4ddcf9120f",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 9,
+      "head": "7c7918b6bac52066f4df4097f11a88fef9b5c68a",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 8,
+      "head": "b549c0f1bccacd89f4f38eed14f59946f095b86f",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 7,
+      "head": "31c38efe91e4083983c0d40b100279366ab9aa93",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 6,
+      "head": "b1379fe85a39b50bb494d9b2a637badfa9c33ec2",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 5,
+      "head": "e0a2132e7f281dcae20a7059bfeefc6d54e58e6d",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 4,
+      "head": "a3216ccc7291a8e9e6e52bee2c925e1d6a043a3b",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 3,
+      "head": "36a4a793d91479ac48145ff86654db9a6fc4e5a4",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 2,
+      "head": "daf70abb9caf4b09452ff30a710b3ad886e84147",
+      "threads": [],
+      "reviews": []
+    },
+    {
+      "pr": 1,
+      "head": "f091d96c15b59386855b49cef07c066aea84382a",
+      "threads": [],
+      "reviews": []
+    }
+  ],
+  "rulesets": [],
+  "branch_protection": "UNAVAILABLE: GitHub App endpoint returned403 Resource not accessible by integration",
+  "ci_coverage_note": "A missing, cancelled or path-filtered Rust/consumer job is not a successful qualification. Actions run conclusions are cached separately in scratch; check records above are per exact SHA."
+}

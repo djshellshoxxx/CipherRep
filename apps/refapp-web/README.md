@@ -4,23 +4,25 @@
 
 ## Running Locally
 
-Requires Node.js 22+ (no npm install or external dependencies):
+Build the [Rust/WASM SDK](../../sdk/wasm-ts/README.md), then start the studio with Node.js 22 or later.
 
 ```bash
+python3 tools/build_wasm.py
 node apps/refapp-web/server.mjs
 ```
 
-The server binds strictly to `127.0.0.1` (default port `4173`, override with `PORT=<port>`), enforces strict Content-Security-Policy headers (`default-src 'self'`), and serves the canonical SDK module at `/sdk/wasm-ts/src/index.mjs` via an explicit single-file allowlist with path-traversal rejection.
+The server binds to `127.0.0.1` on port `4173` by default. Set `PORT=<port>` to override it. The server allowlists the public SDK wrapper, its transport module, and the generated JavaScript and WebAssembly files. The Content Security Policy allows same-origin assets and WebAssembly compilation while blocking JavaScript string evaluation.
 
-Run the automated test suite:
+Run the Node suite and the live Chromium suite. Set `CHROME_BIN` to the Chrome or Chromium executable if it differs from `google-chrome`.
 
 ```bash
 node --test apps/refapp-web/tests/web-studio.test.mjs
+CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
 ```
 
 ## Architecture & Canonical SDK Integration
 
-- [`src/sdk-bridge.mjs`](src/sdk-bridge.mjs) is a thin presentation/envelope adapter importing directly from [`sdk/wasm-ts/src/index.mjs`](../../sdk/wasm-ts/src/index.mjs) (`../../../sdk/wasm-ts/src/index.mjs` in both Node.js and the browser via `server.mjs`). Zero protocol math, freshness comparisons, retention schedules, or lifecycle edge tables are duplicated in `apps/refapp-web/`.
+- [`src/sdk-bridge.mjs`](src/sdk-bridge.mjs) adapts the public [Rust/WASM SDK](../../sdk/wasm-ts/src/index.mjs) for display. The app mounts interactive workbenches after the module loads. If it cannot load, the app displays `CAPABILITY_UNAVAILABLE` and keeps the static workbench descriptions accessible.
 - All operations delegate to the canonical SDK (`init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness`, `lifecycleApplyEvent`, `verifyPresentation`, `validateCredential`, `evaluatePipeline`, `evaluateRetention`, `conformanceRun`, `handleRelease`).
 - `verify_presentation` and `validate_credential` fail closed (`blockedBy: ["D3", "D4"]`) and never return `VALID`.
 - Every evaluation envelope carries `"mode": "MOCK"`, `"crypto": "none"`, `"suite_id": null`, `"schema": "refapp-mock-v0"`, and the persistent MOCK banner (`MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.`).

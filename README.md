@@ -10,7 +10,7 @@
 
 CipherRep aims to let people prove claims such as **“my reputation is at least 90/100 based on at least 20 eligible ratings”** without publishing their individual ratings, transaction history, or exact score.
 
-> **Status: specification draft, not a working cryptographic implementation.** No security, privacy, or interoperability guarantees are claimed yet. In other words, this is still just an idea.
+> **Status: draft protocol with a noncryptographic reference implementation.** The SDK and Reference Studio use synthetic data and produce MOCK output. Protocol cryptography and production guarantees remain gated by [D1–D5](PLAN.md#decision-gates).
 
 ## The idea in plain language
 
@@ -64,12 +64,12 @@ See [workflow diagrams](spec/workflows.md) for individual roles and trust bounda
 
 ## Implementation roadmap
 
-Rust reference core → WebAssembly/TypeScript SDK → Python and Go adapters → C ABI → optional EVM verifier. Implementations are **planned**, not available.
+The repository includes a [Rust reference workspace](crates/README.md), [v0 SDKs](sdk/README.md), and a local [Reference Studio](apps/refapp-web/README.md). The Studio uses the Rust-backed WebAssembly binding described in [ADR-0011](docs/adr/0011-rust-wasm-binding.md). The [implementation roadmap](docs/implementation-roadmap.md) tracks the remaining protocol milestones.
 
 ## Development
 
-This repository contains the specification draft, Python and Node fixture checkers (tools/), and 74 noncryptographic mock fixtures (tests/fixtures/). It contains no cryptographic implementation. See the specification for unresolved cryptographic decisions. Contributions should include threat-model impact, test vectors, and clear compatibility implications. Do not use experimental implementations to make consequential trust or financial decisions without independent security review.
+The reference workspace and Python and Node evaluators share 144 [noncryptographic fixtures](tests/README.md). Local setup and runtime checks are documented in the [SDK](sdk/README.md) and [Reference Studio](apps/refapp-web/README.md). Contributions should include threat-model impact, test vectors, and compatibility implications.
 
 ## License
 
-License has not yet been selected.
+First-party code is `UNLICENSED` pending the owner's license decision. SDK publication is disabled.

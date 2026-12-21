@@ -1,7 +1,7 @@
 {
   "name": "@cipherrep/sdk-v0",
   "version": "0.1.0",
-  "description": "Portable zero-dependency ES module implementing unblocked noncryptographic operations of CipherRep sdk/contracts/contract.v0.json (PROVISIONAL).",
+  "description": "Private provisional noncryptographic Rust/WASM browser binding over cipherrep-sdk; real cryptographic operations unavailable.",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
@@ -13,7 +13,8 @@
   },
   "types": "./src/index.d.ts",
   "scripts": {
-    "test": "node --test test/sdk.test.mjs"
+    "test": "node --test test/sdk.test.mjs",
+    "build": "python3 ../../tools/build_wasm.py"
   },
   "engines": {
     "node": ">=20.0.0"

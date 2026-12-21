@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-> **Status:** Planning draft; not a finalized normative specification or implemented feature.
+> **Status:** Planning draft. The [SDK inventory](../sdk/README.md) records the current noncryptographic implementation.
 
 ## Purpose
 
@@ -9,6 +9,8 @@ Define milestones, dependencies, acceptance criteria and release gates.
 ## Proposed design
 
 Phase 0 architecture decisions; Phase 1 normative format and suites; Phase 2 reference Rust verifier; Phase 3 proving and aggregation; Phase 4 WASM/TS; Phase 5 independent conformance; Phase 6 external audit.
+
+The Rust reference facade, native SDK bindings and Reference Studio exercise v0 mock behavior. The [Rust-backed WASM binding](../sdk/contracts/targets/wasm-typescript.md) runs the reference facade in the browser. The [implementation plan](../PLAN.md#decision-gates) tracks the gates for normative encoding, production verification and privacy claims.
 
 ## Conceptual diagram
 

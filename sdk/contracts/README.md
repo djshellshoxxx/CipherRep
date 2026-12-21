@@ -1,6 +1,6 @@
 # SDK language-neutral contracts
 
-> **Maturity:** CONTRACT-ONLY (documents and machine-readable contract only). **No binding code exists.** Nothing here claims that any SDK is implemented, tested, packaged or secure. Items marked PROVISIONAL are drafts that need review.
+> **Contract maturity:** CONTRACT-ONLY. Documents and the machine-readable contract in this directory define the interface. The [SDK inventory](../README.md) records the separate implementation status of each target. Items marked PROVISIONAL are drafts that need review.
 
 This directory defines the contract every SDK target must satisfy: operations, types, errors, versioning, ownership, serialization and conformance. It is derived from [sdk/API_SPEC.md](../API_SPEC.md) and the draft specs in [spec/verifier-outcomes.md](../../spec/verifier-outcomes.md), [spec/versioning-and-compatibility.md](../../spec/versioning-and-compatibility.md) and [spec/lifecycle-contracts.md](../../spec/lifecycle-contracts.md).
 
@@ -15,15 +15,15 @@ Files:
 
 ## Architecture
 
-Principle: the Rust core is the single reference implementation. Every other target is a thin binding over the qualified core. Binding code must not reimplement protocol semantics or cryptography. Avoid six independent cryptographic implementations; a second evaluator in another language is a conformance tool, not a product SDK.
+The [Rust facade](../../crates/cipherrep-sdk) is the public reference implementation for noncryptographic behavior. Bindings delegate to that facade directly or through the C ABI. Independent evaluators serve the conformance suite.
 
 - The **C ABI** is the portable base. Python and Go bind to it. Python uses a C-ABI-backed extension; Go uses cgo over the C ABI.
-- **WASM/TypeScript** binds to the Rust core compiled to WebAssembly, using wasm-bindgen for the JavaScript surface.
+- **WASM/TypeScript** uses a generated WebAssembly binding over the Rust facade under [ADR-0011](../../docs/adr/0011-rust-wasm-binding.md).
 - **Rust** is the reference crate that exposes the core API directly.
 - **EVM verifier** is an optional interface stub only. It is blocked until D3 selects a suite that is verifiable on-chain.
 - The **conformance runner** executes the shared fixtures through every target and must report the same status and reason as the Rust runner.
 
-Packaging and crate layout are not fixed here. The module map in the engineering records proposes up to eight crates, but none exist on `main`.
+The [Rust workspace inventory](../../crates/README.md) records the current modules and their provisional layer map. Target-specific packaging is recorded in `targets/`.
 
 ## Dependency diagram
 
@@ -50,8 +50,8 @@ Edges are intended dependencies. No edge means a binding may not call another bi
 
 ## Contract maturity labels
 
-- **CONTRACT-ONLY:** the shape is written down; no implementation exists and none is claimed.
-- **PROVISIONAL:** draft, derived from draft specs or fixtures that are not reviewed. It can change without a major version bump until it is reviewed, and it must not be treated as normative.
+- **CONTRACT-ONLY:** the interface shape is documented. Runtime evidence is tracked per target.
+- **PROVISIONAL:** draft, derived from draft specs or fixtures that are not reviewed. It can change without a major version bump until review and remains non-normative.
 
 Blocked items name the decision that blocks them:
 

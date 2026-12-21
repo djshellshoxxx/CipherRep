@@ -226,6 +226,12 @@ export class PolicyHandle {
   free(): void;
 }
 
+/** Load the locally built Rust/WASM module explicitly before init. No JS fallback. */
+export function loadWasm(options?: {
+  moduleOrPath?: BufferSource | WebAssembly.Module | Response | RequestInfo | URL | Promise<Response | BufferSource | WebAssembly.Module>;
+}): Promise<void>;
+/** Reports rust-wasm only after successful module instantiation. */
+export function wasmBackend(): "rust-wasm" | "unavailable";
 export function init(config: ClientConfig): ClientHandle;
 export function handleRelease(handle: ClientHandle | PolicyHandle): void;
 export function negotiateVersion(

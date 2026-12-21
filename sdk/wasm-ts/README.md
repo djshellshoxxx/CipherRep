@@ -1,34 +1,74 @@
-# CipherRep TypeScript / ES Module Binding (PROVISIONAL / NONCRYPTOGRAPHIC)
+# CipherRep Rust/WASM browser SDK (PROVISIONAL / NONCRYPTOGRAPHIC)
 
-Zero-dependency portable ES module (`src/index.mjs`) and TypeScript declarations
-(`src/index.d.ts`) implementing the unblocked noncryptographic operations of
-[contract.v0.json](../contracts/contract.v0.json) per
-[targets/wasm-typescript.md](../contracts/targets/wasm-typescript.md).
+`src/index.mjs` is a thin ES module binding over the real Rust facade
+`crates/cipherrep-sdk`, compiled through `crates/cipherrep-wasm`. JavaScript
+marshals calls and checks handle lifetimes; it does not implement reputation,
+verifier, lifecycle, pipeline, retention, or fixture decisions. The former
+JavaScript implementation remains available in Git history.
 
-## WASM Target Build Note
+The compiled artifact must be built locally. There is no JavaScript fallback,
+remote runtime code download, npm publication, or deployment in this package.
+The project remains **UNLICENSED**, private, MOCK and provisional. D1–D5 remain
+open; a successful mock result never authorizes a real reputation claim.
 
-This package is currently a **pure noncryptographic JavaScript / TypeScript contract
-implementation** (`src/index.mjs` + `src/index.d.ts`), **not** a compiled `wasm32`
-module. Per [targets/wasm-typescript.md](../contracts/targets/wasm-typescript.md), a
-native `wasm32` build over `crates/cipherrep-sdk` (for example via `wasm-bindgen`)
-remains planned once the `wasm32-unknown-unknown` toolchain is added to CI and external
-dependency approval covers `wasm-bindgen` and `js-sys`. Because this workspace adds zero
-new external Cargo crates (`Cargo.lock` unchanged), this package implements the exact
-unblocked v0 contract surface and strict I-JSON (RFC 7493) parser (bounded to recursion
-depth 128, rejecting `-0`, lone surrogates, BOM, and UTF-8 byte limits), verified for
-100% parity against all 144 conformance fixtures in `tests/fixtures/`.
+## Build and test
 
-## Scope & Blockers
+Install the repository Rust toolchain with `wasm32-unknown-unknown` and
+`wasm-bindgen-cli` exactly `0.2.130`, then run from the repository root:
 
-- Zero runtime dependencies; no reads from `globalThis`, `process.env`, system clock, or filesystem.
-- `verifyPresentation` and `validateCredential` always fail closed with
-  `CipherRepError("CAPABILITY_UNAVAILABLE")` citing open owner decisions `D3` and `D4`.
-- Undecided lifecycle machines (`snapshot`, `presentation`) fail closed with
-  `CipherRepError("CAPABILITY_UNAVAILABLE")` citing open owner decision `B15`.
-- Secret zeroization is blocked by `D3`; privacy, freshness, and revocation claims are blocked by `D5`.
-
-## Running Tests
-
-```bash
+```sh
+python3 tools/build_wasm.py
 node --test sdk/wasm-ts/test/sdk.test.mjs
 ```
+
+The helper checks the CLI version, builds the locked Rust workspace target and
+writes generated ESM, WASM and declarations to `sdk/wasm-ts/pkg/`. Generated build
+output is untracked; source, Cargo lockfile and the pinned toolchain reproduce it.
+Copy `src/` and generated `pkg/` together when consuming the package externally.
+
+## Explicit initialization
+
+In a browser served from the same origin as the local generated artifact:
+
+```js
+import { loadWasm, init, wasmBackend } from './sdk/wasm-ts/src/index.mjs';
+await loadWasm();
+console.log(wasmBackend()); // rust-wasm only after successful instantiation
+const client = init({
+  supportedMajor: 1,
+  knownCriticalFields: [],
+  capabilities: [],
+  limits: { maxInputBytes: 1048576, maxListLength: 10000 },
+});
+// Existing synchronous contract operations use this Rust-owned client.
+client.free();
+```
+
+Node consumers pass local bytes explicitly, using `await loadWasm({ moduleOrPath:
+readFileSync(wasmPath) })`. Browsers can also supply bytes, a `Response`, or a
+`WebAssembly.Module`. Loading creates no implicit client and reads no clock,
+configuration, storage, or environment. The loader reports
+`CAPABILITY_UNAVAILABLE` when artifacts are missing or corrupt; calling `init`
+before loading fails with the same code. The core operation API stays synchronous.
+
+Raw policy and fixture JSON is passed to Rust unchanged so duplicate keys,
+negative zero, unsafe integers, float notation and malformed UTF-8 retain their
+strict-parser meaning. `transport.mjs` retains the public strict JSON utility and
+error metadata from the original target; it contains no protocol algorithms.
+
+## Capability limits
+
+- `verifyPresentation` and `validateCredential` call the Rust facade and always
+  fail with `CAPABILITY_UNAVAILABLE`, recording D3/D4. Their opaque bytes are
+  deliberately not decoded while those decisions remain open.
+- Undecided `snapshot` and `presentation` lifecycle machines remain unavailable
+  under B15. `CONTINUE` and `mock: true` never authorize a claim.
+- Handle `free()` drops Rust-owned data, is idempotent, and prevents reuse.
+  Foreign or fabricated handles are rejected before crossing into WASM.
+- Returned buffers and metadata are copies. No secret zeroization, privacy,
+  freshness or revocation guarantee is claimed (D3/D5).
+- Experimental communications cryptography is outside this module and is never
+  imported. CR-COM retention here is the existing noncryptographic policy model.
+
+Contract: [contract.v0.json](../contracts/contract.v0.json).
+Target mapping: [wasm-typescript.md](../contracts/targets/wasm-typescript.md).

@@ -1,19 +1,13 @@
-# rust-ci: Rust format, lint, tests, boundary and license checks, and the cross-evaluator comparison.
+# rust-ci: native Rust, cross-evaluator conformance, and WASM SDK/Studio checks.
 #
 # Build discipline: the release conformance runner is built ONCE in job rust, uploaded as an artifact,
 # and reused by job cross-eval via tools/compare_evaluators.py --rust-bin (no second cargo build there).
 # First-party actions only, read-only token, no secrets, no release or publish steps.
 #
-# PATH FILTER / REQUIRED CHECKS: this workflow is path-filtered, so a docs-only change does NOT start it
-# and reports no rust or cross-eval check at all. Do not mark rust or cross-eval as required status
-# checks in branch protection unless they can be satisfied when skipped. The always-running
-# docs-validation workflow is the check that is always reported. Within this file, cross-eval uses
-# needs: rust; if rust fails, cross-eval is skipped (not failed).
+# This workflow starts only for matching paths and emits no check on other changes.
+# The docs-validation workflow runs on all PRs. cross-eval is skipped if rust fails.
 #
-# Measured on first run (2026-12-16, ubuntu-latest): rust job ~20 s, cross-eval ~18 s (cold cargo cache).
-# Toolchain: uses the runner's preinstalled stable cargo (rustc 1.100.1 on the first run). Workspace rust-version
-# is 1.97; if a future runner image ships an older stable the build fails (no toolchain action is allowed by the
-# first-party allowlist).
+# The runner's rustup resolves the version and components from rust-toolchain.toml.
 name: rust-ci
 
 on:
@@ -22,6 +16,13 @@ on:
     paths:
       - "crates/**"
       - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "sdk/**"
+      - "apps/**"
+      - "branding/**"
+      - "CDL-BRANDING.md"
+      - "examples/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -31,6 +32,13 @@ on:
     paths:
       - "crates/**"
       - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "sdk/**"
+      - "apps/**"
+      - "branding/**"
+      - "CDL-BRANDING.md"
+      - "examples/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -105,3 +113,41 @@ jobs:
         run: chmod +x "$RUNNER_TEMP/conformance/cipherrep-conformance"
       - name: Cross-evaluator comparison (python, node, rust)
         run: python3 tools/compare_evaluators.py --rust-bin "$RUNNER_TEMP/conformance/cipherrep-conformance"
+
+  wasm-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the WASM target and matching binding generator
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked --jobs 2
+      - name: WASM target Clippy (warnings are errors)
+        run: cargo clippy -p cipherrep-wasm --target wasm32-unknown-unknown --locked --jobs 2 -- -D warnings
+      - name: Build the browser and Node WASM package
+        run: python3 -I tools/build_wasm.py
+      - name: WASM binding and conformance in Node.js
+        run: node --test sdk/wasm-ts/test/sdk.test.mjs
+      - name: Reference Studio integration in Node.js
+        run: node --test apps/refapp-web/tests/web-studio.test.mjs
+      - name: MOD-05 consumer harness regression checks
+        run: python3 -I tools/test_check_external_consumers.py
+      - name: MOD-05 SDK consumers in fresh directories
+        run: |
+          go version
+          rustup run "$(rustup show active-toolchain | cut -d ' ' -f 1)" python3 -I tools/check_external_consumers.py
+      - name: Reference Studio and fixtures in headless Chrome
+        env:
+          CHROME_BIN: google-chrome
+        run: |
+          "$CHROME_BIN" --version
+          node --test apps/refapp-web/tests/browser-wasm.test.mjs

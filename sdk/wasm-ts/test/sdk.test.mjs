@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
   CipherRepError,
+  loadWasm,
+  wasmBackend,
+  ClientHandle,
+  PolicyHandle,
   ERROR_MODEL,
   KNOWN_PROFILES,
   MAX_SAFE_INT,
@@ -29,6 +34,11 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 const FIXTURES_DIR = join(REPO_ROOT, "tests", "fixtures");
+
+assert.equal(wasmBackend(), "unavailable");
+assert.throws(() => init({}), (e) => e instanceof CipherRepError && e.code === "CAPABILITY_UNAVAILABLE");
+await loadWasm({ moduleOrPath: readFileSync(new URL("../pkg/cipherrep_wasm_bg.wasm", import.meta.url)) });
+assert.equal(wasmBackend(), "rust-wasm");
 
 const DEFAULT_CONFIG = {
   supportedMajor: 1,
@@ -61,6 +71,36 @@ function* walkFixtures(dir) {
 }
 
 describe("CipherRep WASM/TS SDK v0", () => {
+  it("fails closed on corrupt WASM in a fresh consumer process", () => {
+    const moduleUrl = new URL("../src/index.mjs", import.meta.url).href;
+    const script = `import { loadWasm, wasmBackend, init } from ${JSON.stringify(moduleUrl)};
+      try { await loadWasm({ moduleOrPath: new Uint8Array([0, 1, 2]) }); process.exit(10); }
+      catch (e) { if (e.code !== "CAPABILITY_UNAVAILABLE") process.exit(11); }
+      if (wasmBackend() !== "unavailable") process.exit(12);
+      try { init({}); process.exit(13); }
+      catch (e) { if (e.code !== "CAPABILITY_UNAVAILABLE") process.exit(14); }`;
+    const probe = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+    assert.equal(probe.status, 0, probe.stderr);
+  });
+
+  it("rejects fabricated and foreign handles before entering WASM", async () => {
+    assert.throws(() => new ClientHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+    assert.throws(() => new PolicyHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+    const forged = Object.create(ClientHandle.prototype);
+    assert.throws(() => negotiateVersion(forged, 1, 0), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+    const h = init(DEFAULT_CONFIG);
+    const p = Object.create(PolicyHandle.prototype);
+    assert.throws(() => evaluatePolicy(h, p, [90]), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+    const foreignSdk = await import(new URL("../src/index.mjs?foreign", import.meta.url));
+    await foreignSdk.loadWasm({ moduleOrPath: readFileSync(new URL("../pkg/cipherrep_wasm_bg.wasm", import.meta.url)) });
+    const foreign = foreignSdk.init(DEFAULT_CONFIG);
+    assert.throws(() => negotiateVersion(foreign, 1, 0), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+    foreign.free();
+    h.free();
+    h.free();
+    assert.throws(() => loadPolicy(h, SAMPLE_POLICY), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
+  });
+
   it("matches all 22 error codes and categories from contract.v0.json", () => {
     const contract = JSON.parse(
       readFileSync(join(REPO_ROOT, "sdk", "contracts", "contract.v0.json"), "utf-8")
@@ -95,6 +135,8 @@ describe("CipherRep WASM/TS SDK v0", () => {
 
     const claim = negotiateVersionClaim(handle, { major: 1, minor: 2, criticalFields: ["audience"] });
     assert.deepEqual(claim, { accepted: true, reasonCode: null });
+    assert.deepEqual(negotiateVersionClaim(handle, { major: 1, minor: 0 }), { accepted: true, reasonCode: null });
+    assert.throws(() => negotiateVersionClaim(handle, { major: 1, minor: 0, criticalFields: null }), (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING");
 
     handleRelease(handle);
     assert.throws(() => negotiateVersion(handle, 1, 0, []), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");

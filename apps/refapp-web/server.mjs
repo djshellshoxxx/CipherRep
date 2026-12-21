@@ -2,7 +2,7 @@
 /**
  * Local zero-dependency static server for CipherRep Reference Studio.
  * Binds strictly to 127.0.0.1, enforces strict CSP & security headers,
- * serves the canonical SDK module at /sdk/wasm-ts/src/index.mjs via allowlist,
+ * serves the Rust/WASM SDK via an exact allowlist,
  * and rejects path traversal attempts.
  */
 
@@ -16,15 +16,18 @@ const APP_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url))));
 const BRANDING_ROOT = realpathSync(resolve(APP_ROOT, "branding"));
 const SRC_ROOT = realpathSync(resolve(APP_ROOT, "src"));
 const REPO_ROOT = realpathSync(resolve(APP_ROOT, "..", ".."));
-const SDK_SRC_ROOT = realpathSync(resolve(REPO_ROOT, "sdk", "wasm-ts", "src"));
-const SDK_INDEX_PATH = realpathSync(resolve(SDK_SRC_ROOT, "index.mjs"));
-const SDK_PUBLIC_ROUTE = "/sdk/wasm-ts/src/index.mjs";
+const SDK_PUBLIC_ROUTES = new Set([
+  "/sdk/wasm-ts/src/index.mjs",
+  "/sdk/wasm-ts/src/transport.mjs",
+  "/sdk/wasm-ts/pkg/cipherrep_wasm.js",
+  "/sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm",
+]);
 
 export const META_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';";
 
 export const STRICT_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none';";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none';";
 
 const MIME_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -32,6 +35,7 @@ const MIME_TYPES = Object.freeze({
   ".mjs": "application/javascript; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".svg": "image/svg+xml; charset=utf-8",
+  ".wasm": "application/wasm",
 });
 
 function resolveAllowlistedTarget(rel) {
@@ -122,15 +126,16 @@ export function createStudioServer() {
       return;
     }
 
-    // Strictly allowlist the single canonical SDK entry file at /sdk/wasm-ts/src/index.mjs
+    // Serve only the public SDK wrapper and the files it loads at runtime.
     if (decoded === "/sdk" || decoded.startsWith("/sdk/")) {
-      if (decoded !== SDK_PUBLIC_ROUTE) {
+      if (!SDK_PUBLIC_ROUTES.has(decoded)) {
         sendError(res, 403, "Forbidden");
         return;
       }
       try {
-        const canonicalSdk = realpathSync(SDK_INDEX_PATH);
-        if (canonicalSdk !== SDK_INDEX_PATH || !canonicalSdk.startsWith(SDK_SRC_ROOT + sep)) {
+        const sdkPath = resolve(REPO_ROOT, decoded.slice(1));
+        const canonicalSdk = realpathSync(sdkPath);
+        if (canonicalSdk !== sdkPath) {
           sendError(res, 403, "Forbidden");
           return;
         }

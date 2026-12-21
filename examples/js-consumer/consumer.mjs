@@ -1,11 +1,12 @@
 /**
- * Standalone external ES module consumer for the CipherRep JS SDK (NONCRYPTOGRAPHIC / MOCK).
+ * Standalone external ES module consumer for the CipherRep Rust/WASM SDK (NONCRYPTOGRAPHIC / MOCK).
  *
- * Imports only `sdk/wasm-ts/src/index.mjs` with zero external dependencies and
- * prints a machine-readable JSON summary with `"mode": "MOCK"`. Never authorizes
+ * Uses the public SDK loader and a local WASM artifact, then prints a
+ * machine-readable JSON summary with `"mode": "MOCK"`. Never authorizes
  * real claims; D3/D4 operations always fail closed with `CAPABILITY_UNAVAILABLE`.
  */
 
+import { readFile } from "node:fs/promises";
 import {
   CipherRepError,
   checkFreshness,
@@ -17,9 +18,11 @@ import {
   init,
   lifecycleApplyEvent,
   loadPolicy,
+  loadWasm,
   negotiateVersion,
   validateCredential,
   verifyPresentation,
+  wasmBackend,
 } from "../../sdk/wasm-ts/src/index.mjs";
 
 function require(cond, msg) {
@@ -225,6 +228,7 @@ function run() {
 
     return {
       consumer: "js",
+      backend: wasmBackend(),
       mode: "MOCK",
       authorizes_claim: false,
       version_gate: ver.status,
@@ -254,9 +258,15 @@ function run() {
 }
 
 try {
+  const wasmUrl = new URL("../../sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm", import.meta.url);
+  const bytes = await readFile(wasmUrl).catch((err) => {
+    throw new Error("CAPABILITY_UNAVAILABLE: Rust/WASM SDK artifact could not be read", { cause: err });
+  });
+  await loadWasm({ moduleOrPath: bytes });
   const summary = run();
   console.log(JSON.stringify(summary));
 } catch (err) {
-  console.error(`js-consumer error: ${err instanceof Error ? err.message : String(err)}`);
+  const code = err instanceof CipherRepError ? `${err.code}: ` : "";
+  console.error(`js-consumer error: ${code}${err instanceof Error ? err.message : String(err)}`);
   process.exitCode = 1;
 }

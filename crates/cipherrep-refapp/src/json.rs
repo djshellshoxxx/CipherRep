@@ -171,6 +171,8 @@ mod tests {
     fn rejects_bom_and_duplicate_keys_and_classifies_unsafe_ints() {
         assert!(parse_strict_json("\u{FEFF}{}").is_err());
         assert!(parse_strict_json(r#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_strict_json(r#"{}{}"#).is_err());
+        assert!(parse_strict_json(r#"{"a":1} trailing"#).is_err());
         let doc = parse_strict_json(r#"{"ok":42,"flt":42.0,"big":9007199254740992}"#).unwrap();
         assert_eq!(doc.get("ok").and_then(StrictJson::as_int), Some(42));
         assert!(matches!(doc.get("flt"), Some(StrictJson::Float(_))));

@@ -4,7 +4,7 @@
 //! an explicit `--out <FILE>` path is supplied by the caller.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cipherrep_sdk::{ExpiryPolicy, RecordClass, RetentionAction, RetentionInput};
@@ -13,10 +13,11 @@ use crate::envelope::{MOCK_BANNER, RefAppError, verify_output_safety};
 use crate::format::{render_batch, render_envelope};
 use crate::onboarding::run_onboarding;
 use crate::runner::{
-    resolve_fixtures_dir, run_check_str, run_fixture_target, run_messaging_demo, run_pipeline_str,
-    run_pseudonym_preview,
+    resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_target, run_messaging_demo,
+    run_pipeline_str, run_pseudonym_preview, run_verify_bundle_str,
 };
 use crate::scenarios::{run_all_scenarios, run_scenario};
+use crate::storage::write_atomic_file;
 
 /// Package version reported by `--version`.
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -113,6 +114,22 @@ pub enum Command {
         /// Optional explicit file path to write output.
         out: Option<PathBuf>,
     },
+    /// Verify a previously exported `refapp-mock-v0` JSON bundle strictly (fail closed).
+    VerifyBundle {
+        /// Path to exported `refapp-mock-v0` JSON bundle file.
+        input_path: PathBuf,
+        /// Emit `refapp-mock-v0` JSON.
+        json: bool,
+        /// Optional explicit file path to write output.
+        out: Option<PathBuf>,
+    },
+    /// Report structured noncryptographic diagnostics, capability inventory, and open gates.
+    Doctor {
+        /// Emit `refapp-mock-v0` JSON.
+        json: bool,
+        /// Optional explicit file path to write output.
+        out: Option<PathBuf>,
+    },
 }
 
 /// Complete, accessible CLI help text (always starts with [`MOCK_BANNER`]).
@@ -160,9 +177,18 @@ COMMANDS:\n\
       Validate opaque domain/audience binding via cipherrep-sdk and emit explicit\n\
       selective-disclosure and non-unlinkability disclosures (D5 open).\n\
 \n\
+  verify-bundle --input <bundle.json> [--json] [--out FILE]\n\
+      Parse and fail-closed verify an exported refapp-mock-v0 JSON bundle (single\n\
+      envelope or batch) against strict I-JSON and anti-overclaim invariants.\n\
+\n\
+  doctor [--json] [--out FILE]\n\
+      Emit structured noncryptographic diagnostics, explicit capability inventory,\n\
+      open decision gates (D1-D5, UNLICENSED), and non-goals.\n\
+\n\
 SAFETY & PRIVACY BOUNDARIES:\n\
   - Zero cryptography, zero network access, zero telemetry, zero default persistence.\n\
-  - Files are written ONLY when --out <FILE> is explicitly provided.\n\
+  - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe\n\
+    atomic persistence (unique sibling temp file + sync_all + atomic rename).\n\
   - Raw ratings arrays and challenge values are never printed or logged.\n"
     )
 }
@@ -200,6 +226,8 @@ where
         "pipeline" => parse_pipeline(rest),
         "messaging-demo" => parse_messaging_demo(rest),
         "pseudonym-preview" => parse_pseudonym_preview(rest),
+        "verify-bundle" => parse_verify_bundle(rest),
+        "doctor" => parse_doctor(rest),
         other => Err(RefAppError::Usage(format!(
             "unknown command `{other}` (run `cipherrep-refapp --help`)"
         ))),
@@ -319,6 +347,25 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
             let rendered = render_envelope(&env, *json)?;
             Ok((rendered, out.clone()))
         }
+        Command::VerifyBundle {
+            input_path,
+            json,
+            out,
+        } => {
+            let raw = fs::read(input_path)
+                .map_err(|_| RefAppError::Io("unable to read --input bundle file".to_owned()))?;
+            let bundle_json = std::str::from_utf8(&raw).map_err(|_| {
+                RefAppError::InvalidInput("bundle input file must be valid UTF-8".to_owned())
+            })?;
+            let env = run_verify_bundle_str(bundle_json)?;
+            let rendered = render_envelope(&env, *json)?;
+            Ok((rendered, out.clone()))
+        }
+        Command::Doctor { json, out } => {
+            let env = run_doctor();
+            let rendered = render_envelope(&env, *json)?;
+            Ok((rendered, out.clone()))
+        }
     }
 }
 
@@ -346,9 +393,8 @@ pub fn run_from_env() -> ExitCode {
     }
 }
 
-fn write_explicit_out(path: &PathBuf, content: &str) -> Result<(), RefAppError> {
-    fs::write(path, content)
-        .map_err(|_| RefAppError::Io("unable to write output to explicit --out path".to_owned()))
+fn write_explicit_out(path: &Path, content: &str) -> Result<(), RefAppError> {
+    write_atomic_file(path, content.as_bytes())
 }
 
 fn next_value<'a>(
@@ -738,6 +784,59 @@ fn parse_pseudonym_preview(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
+fn parse_verify_bundle(tokens: &[String]) -> Result<Command, RefAppError> {
+    let mut input_path = None;
+    let mut json = false;
+    let mut out = None;
+    let mut i = 0;
+    while let Some(tok) = tokens.get(i) {
+        match tok.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--input" => {
+                input_path = Some(PathBuf::from(next_value(tokens, &mut i, "--input")?));
+            }
+            "--json" => json = true,
+            "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),
+            other => {
+                return Err(RefAppError::Usage(format!(
+                    "unexpected argument `{other}` for `verify-bundle`"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let Some(input_path) = input_path else {
+        return Err(RefAppError::Usage(
+            "verify-bundle requires --input <bundle.json>".to_owned(),
+        ));
+    };
+    Ok(Command::VerifyBundle {
+        input_path,
+        json,
+        out,
+    })
+}
+
+fn parse_doctor(tokens: &[String]) -> Result<Command, RefAppError> {
+    let mut json = false;
+    let mut out = None;
+    let mut i = 0;
+    while let Some(tok) = tokens.get(i) {
+        match tok.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),
+            other => {
+                return Err(RefAppError::Usage(format!(
+                    "unexpected argument `{other}` for `doctor`"
+                )));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Doctor { json, out })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -763,6 +862,24 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            parse_args(["verify-bundle", "--input", "bundle.json", "--json"]).unwrap(),
+            Command::VerifyBundle {
+                json: true,
+                out: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args(["doctor", "--json"]).unwrap(),
+            Command::Doctor {
+                json: true,
+                out: None
+            }
+        ));
+        assert!(parse_args(["verify-bundle"]).is_err());
+        assert!(parse_args(["verify-bundle", "--unknown"]).is_err());
+        assert!(parse_args(["doctor", "--unknown"]).is_err());
         assert!(parse_args(["run-scenario", "DS-001", "--all"]).is_err());
         assert!(parse_args(["run-scenario"]).is_err());
         assert!(parse_args(["unknown-cmd"]).is_err());

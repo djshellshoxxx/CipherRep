@@ -14,7 +14,10 @@ use cipherrep_sdk::{
     load_policy, policy_release,
 };
 
-use crate::envelope::{MockEnvelope, MockVerifierStatus, RefAppError, provisional_notice_for};
+use crate::envelope::{
+    MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockEnvelope, MockVerifierStatus, RefAppError,
+    provisional_notice_for, verify_mock_bundle_json,
+};
 use crate::json::{StrictJson, parse_strict_json};
 
 /// Default explicit resource limits for Stage R-B synthetic inputs.
@@ -903,6 +906,122 @@ pub fn run_pseudonym_preview(
     );
 
     Ok(env)
+}
+
+/// Provisional SDK contract version label reported by [`run_doctor`].
+pub const SDK_CONTRACT_VERSION: &str = "0.0.0-provisional";
+
+/// Verify a previously exported `refapp-mock-v0` JSON bundle and wrap the structured result in a
+/// Stage R-B [`MockEnvelope`].
+///
+/// # Errors
+/// Returns [`RefAppError`] if strict I-JSON parsing or anti-overclaim invariants fail.
+pub fn run_verify_bundle_str(bundle_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let verified = verify_mock_bundle_json(bundle_json)?;
+    let mut env = MockEnvelope::new("verify-bundle");
+    env.status = None;
+    env.checks_passed = vec![
+        "strict_i_json".to_owned(),
+        "mock_envelope_invariants".to_owned(),
+        "anti_overclaim_guard".to_owned(),
+    ];
+    env.summary.insert(
+        "valid_bundle".to_owned(),
+        serde_json::json!(verified.valid_bundle),
+    );
+    env.summary.insert(
+        "item_count".to_owned(),
+        serde_json::json!(verified.item_count),
+    );
+    env.summary
+        .insert("schema".to_owned(), serde_json::json!(verified.schema));
+    env.summary
+        .insert("mode".to_owned(), serde_json::json!(verified.mode));
+    env.summary.insert(
+        "banner_verified".to_owned(),
+        serde_json::json!(verified.banner_verified),
+    );
+    env.summary.insert(
+        "bundle_kind".to_owned(),
+        serde_json::json!(verified.bundle_kind),
+    );
+    env.disclosures.push(
+        "Bundle verification checks Stage R-B refapp-mock-v0 JSON invariants, mandatory MOCK banner, and anti-overclaim rules only; it performs NO cryptographic signature or proof verification."
+            .to_owned(),
+    );
+    Ok(env)
+}
+
+/// Emit structured noncryptographic diagnostics, explicit capability inventory, open decision
+/// gates (`D1`–`D5`, `UNLICENSED`), and non-goals without reading ambient environment, clock,
+/// network, or filesystem.
+#[must_use]
+pub fn run_doctor() -> MockEnvelope {
+    let mut env = MockEnvelope::new("doctor");
+    env.status = None;
+    env.blocking_decisions = vec![
+        "D1".to_owned(),
+        "D2".to_owned(),
+        "D3".to_owned(),
+        "D4".to_owned(),
+        "D5".to_owned(),
+        "UNLICENSED".to_owned(),
+    ];
+    env.gate_pending = vec![
+        "D1-eligible-set-completeness".to_owned(),
+        "D2-trust-model-and-custodians".to_owned(),
+        "D3-cryptographic-verification".to_owned(),
+        "D4-canonical-wire".to_owned(),
+        "D5-revocation-and-freshness-policy".to_owned(),
+        "L-license-selection-UNLICENSED".to_owned(),
+    ];
+    env.checks_passed = vec![
+        "noncryptographic_boundary".to_owned(),
+        "zero_ambient_capabilities".to_owned(),
+        "atomic_explicit_out_ready".to_owned(),
+    ];
+    env.disclosures = vec![
+        "Stage R-B is MOCK / NONCRYPTOGRAPHIC; no signatures, commitments, zero-knowledge proofs, or key material exist."
+            .to_owned(),
+        "Zero ambient capabilities: no network access, no ambient clock reads, no environment variable reads, and no default persistence (disk writes occur only to explicit --out <FILE> via atomic sibling temp + sync_all + rename)."
+            .to_owned(),
+        "Open decision gates D1-D5 and license status UNLICENSED block production or cryptographic claims."
+            .to_owned(),
+    ];
+    env.summary
+        .insert("schema".to_owned(), serde_json::json!(MOCK_SCHEMA));
+    env.summary
+        .insert("mode".to_owned(), serde_json::json!(MOCK_MODE));
+    env.summary
+        .insert("crypto".to_owned(), serde_json::json!(MOCK_CRYPTO));
+    env.summary.insert(
+        "sdk_contract_version".to_owned(),
+        serde_json::json!(SDK_CONTRACT_VERSION),
+    );
+    env.summary.insert(
+        "capabilities".to_owned(),
+        serde_json::json!({
+            "network": false,
+            "ambient_clock": false,
+            "ambient_env": false,
+            "default_persistence": false,
+            "atomic_explicit_out": true
+        }),
+    );
+    env.summary.insert(
+        "open_decision_gates".to_owned(),
+        serde_json::json!(["D1", "D2", "D3", "D4", "D5", "UNLICENSED"]),
+    );
+    env.summary.insert(
+        "non_goals".to_owned(),
+        serde_json::json!([
+            "Sybil resistance",
+            "Global traffic analysis / network anonymity",
+            "Rating truthfulness",
+            "Production identity or cryptography"
+        ]),
+    );
+    env
 }
 
 fn require_obj<'a>(obj: &'a StrictJson, key: &str) -> Result<&'a StrictJson, RefAppError> {

@@ -12,6 +12,8 @@ use std::fmt;
 use cipherrep_sdk::{SdkError, SdkErrorCode, VerifierStatus};
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
+use crate::json::{StrictJson, parse_strict_json};
+
 /// Mandatory first line of every human-readable output (`architecture.md` §5.1, rule 1).
 pub const MOCK_BANNER: &str =
     "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.";
@@ -605,6 +607,165 @@ fn validate_json_envelope_value(doc: &serde_json::Value) -> Result<(), RefAppErr
     Ok(())
 }
 
+/// Structured result returned by [`verify_mock_bundle_json`] for valid `refapp-mock-v0` bundles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleVerification {
+    /// Always `true` when strict I-JSON and anti-overclaim invariants pass.
+    pub valid_bundle: bool,
+    /// Number of verified `MockEnvelope` items (`1` for single envelope, `N` for batch).
+    pub item_count: usize,
+    /// Verified envelope schema identifier (`"refapp-mock-v0"`).
+    pub schema: String,
+    /// Verified execution mode (`"MOCK"`).
+    pub mode: String,
+    /// Always `true` when the mandatory `MOCK_BANNER` matched on root and all nested items.
+    pub banner_verified: bool,
+    /// Bundle shape (`"single"` or `"batch"`).
+    pub bundle_kind: &'static str,
+}
+
+/// Parse and verify a previously exported `refapp-mock-v0` JSON bundle (single [`MockEnvelope`]
+/// or [`MockBatchEnvelope`]) using strict I-JSON parsing and fail-closed anti-overclaim checks.
+///
+/// Rejects UTF-8 BOM, duplicate JSON object keys, trailing garbage, non-object roots, and any
+/// integrity or anti-overclaim violation (including nested items in batch `scenarios`):
+/// - `"schema"` must equal `"refapp-mock-v0"`
+/// - `"mode"` must equal `"MOCK"`
+/// - `"crypto"` must equal `"none"`
+/// - `"suite_id"` must be `null`
+/// - `"banner"` must equal exact [`MOCK_BANNER`]
+/// - `"status"` (when present) must never be `"VALID"` or `"CONTINUE"` (only `null` or
+///   `INVALID` / `UNSUPPORTED` / `STALE` / `INDETERMINATE`)
+///
+/// # Errors
+/// Returns [`RefAppError::InvalidInput`] on strict I-JSON syntax/schema failures or
+/// [`RefAppError::SafetyGuardViolation`] on anti-overclaim / envelope invariant violations.
+pub fn verify_mock_bundle_json(bundle_json: &str) -> Result<BundleVerification, RefAppError> {
+    let doc =
+        parse_strict_json(bundle_json).map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
+    let (item_count, is_batch) = verify_strict_bundle_node(&doc, 0)?;
+    Ok(BundleVerification {
+        valid_bundle: true,
+        item_count,
+        schema: MOCK_SCHEMA.to_owned(),
+        mode: MOCK_MODE.to_owned(),
+        banner_verified: true,
+        bundle_kind: if is_batch { "batch" } else { "single" },
+    })
+}
+
+fn verify_strict_bundle_node(
+    node: &StrictJson,
+    depth: usize,
+) -> Result<(usize, bool), RefAppError> {
+    if depth > 8 {
+        return Err(RefAppError::InvalidInput(
+            "bundle nesting depth exceeds Stage R-B limit".to_owned(),
+        ));
+    }
+    if !matches!(node, StrictJson::Object(_)) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON bundle envelope must be an object",
+        ));
+    }
+    if node.get("schema").and_then(StrictJson::as_str) != Some(MOCK_SCHEMA) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing schema=\"refapp-mock-v0\"",
+        ));
+    }
+    if node.get("mode").and_then(StrictJson::as_str) != Some(MOCK_MODE) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing mode=\"MOCK\"",
+        ));
+    }
+    if node.get("crypto").and_then(StrictJson::as_str) != Some(MOCK_CRYPTO) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing crypto=\"none\"",
+        ));
+    }
+    match node.get("suite_id") {
+        Some(StrictJson::Null) => {}
+        _ => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope must set suite_id to null in Stage R-B mock mode",
+            ));
+        }
+    }
+    if node.get("banner").and_then(StrictJson::as_str) != Some(MOCK_BANNER) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing mandatory MOCK banner",
+        ));
+    }
+    if let Some(op_val) = node.get("operation") {
+        match op_val {
+            StrictJson::Str(s) if !s.is_empty() => {}
+            _ => {
+                return Err(RefAppError::InvalidInput(
+                    "JSON envelope `operation` must be a non-empty string".to_owned(),
+                ));
+            }
+        }
+    }
+    if let Some(status_val) = node.get("status") {
+        match status_val {
+            StrictJson::Null => {}
+            StrictJson::Str(s)
+                if matches!(
+                    s.as_str(),
+                    "INVALID" | "UNSUPPORTED" | "STALE" | "INDETERMINATE"
+                ) => {}
+            _ => {
+                return Err(RefAppError::SafetyGuardViolation(
+                    "JSON envelope emitted forbidden status value (VALID or CONTINUE)",
+                ));
+            }
+        }
+    }
+
+    if let Some(scenarios_val) = node.get("scenarios") {
+        let Some(items) = scenarios_val.as_array() else {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope scenarios field must be an array",
+            ));
+        };
+        if let Some(sc_val) = node.get("scenario_count") {
+            let Some(sc) = sc_val.as_int().and_then(|n| usize::try_from(n).ok()) else {
+                return Err(RefAppError::InvalidInput(
+                    "batch bundle `scenario_count` must be a non-negative integer".to_owned(),
+                ));
+            };
+            if sc != items.len() {
+                return Err(RefAppError::InvalidInput(
+                    "batch bundle `scenario_count` does not match `scenarios` length".to_owned(),
+                ));
+            }
+        }
+        for count_key in ["fixture_backed_count", "gap_count"] {
+            if let Some(c_val) = node.get(count_key) {
+                let Some(cnt) = c_val.as_int().and_then(|n| usize::try_from(n).ok()) else {
+                    return Err(RefAppError::InvalidInput(format!(
+                        "batch bundle `{count_key}` must be a non-negative integer"
+                    )));
+                };
+                if cnt > items.len() {
+                    return Err(RefAppError::InvalidInput(format!(
+                        "batch bundle `{count_key}` exceeds `scenarios` length"
+                    )));
+                }
+            }
+        }
+
+        let mut total_items = 0usize;
+        for item in items {
+            let (sub_count, _) = verify_strict_bundle_node(item, depth + 1)?;
+            total_items = total_items.saturating_add(sub_count);
+        }
+        return Ok((total_items, true));
+    }
+
+    Ok((1, false))
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -709,5 +870,64 @@ mod tests {
             MockVerifierStatus::from_sdk_non_passing(VerifierStatus::Indeterminate),
             Some(MockVerifierStatus::Indeterminate)
         );
+    }
+
+    #[test]
+    fn verify_mock_bundle_json_accepts_valid_single_and_batch_and_rejects_tampering() {
+        let mut env = MockEnvelope::new("check");
+        env.arithmetic_gate = Some("PASS".to_owned());
+        let single_json = serde_json::to_string_pretty(&env).unwrap();
+        let single_res = verify_mock_bundle_json(&single_json).unwrap();
+        assert!(single_res.valid_bundle);
+        assert_eq!(single_res.item_count, 1);
+        assert_eq!(single_res.schema, MOCK_SCHEMA);
+        assert_eq!(single_res.mode, MOCK_MODE);
+        assert!(single_res.banner_verified);
+        assert_eq!(single_res.bundle_kind, "single");
+
+        let mut env2 = MockEnvelope::new("run-scenario");
+        env2.status = Some(MockVerifierStatus::Invalid);
+        let batch = MockBatchEnvelope::from_scenarios(vec![env, env2]);
+        let batch_json = serde_json::to_string_pretty(&batch).unwrap();
+        let batch_res = verify_mock_bundle_json(&batch_json).unwrap();
+        assert!(batch_res.valid_bundle);
+        assert_eq!(batch_res.item_count, 2);
+        assert_eq!(batch_res.bundle_kind, "batch");
+
+        // Tamper checks
+        let tampered_mode = single_json.replace("\"mode\": \"MOCK\"", "\"mode\": \"REAL\"");
+        assert!(verify_mock_bundle_json(&tampered_mode).is_err());
+
+        let tampered_schema =
+            single_json.replace("\"schema\": \"refapp-mock-v0\"", "\"schema\": \"v1\"");
+        assert!(verify_mock_bundle_json(&tampered_schema).is_err());
+
+        let tampered_crypto =
+            single_json.replace("\"crypto\": \"none\"", "\"crypto\": \"zk-snark\"");
+        assert!(verify_mock_bundle_json(&tampered_crypto).is_err());
+
+        let tampered_suite = single_json.replace("\"suite_id\": null", "\"suite_id\": \"suite-a\"");
+        assert!(verify_mock_bundle_json(&tampered_suite).is_err());
+
+        let tampered_banner = single_json.replace(MOCK_BANNER, "TAMPERED BANNER");
+        assert!(verify_mock_bundle_json(&tampered_banner).is_err());
+
+        let forged_valid = single_json.replace("\"status\": null", "\"status\": \"VALID\"");
+        assert!(verify_mock_bundle_json(&forged_valid).is_err());
+
+        let forged_continue = single_json.replace("\"status\": null", "\"status\": \"CONTINUE\"");
+        assert!(verify_mock_bundle_json(&forged_continue).is_err());
+
+        // Duplicate key or trailing garbage must fail closed
+        let dup_key = format!(
+            "{{\"mode\":\"MOCK\",\"mode\":\"MOCK\",\"schema\":\"{MOCK_SCHEMA}\",\"crypto\":\"none\",\"suite_id\":null,\"banner\":\"{MOCK_BANNER}\"}}"
+        );
+        assert!(verify_mock_bundle_json(&dup_key).is_err());
+        let trailing = format!("{single_json} trailing");
+        assert!(verify_mock_bundle_json(&trailing).is_err());
+
+        // Tampered nested item inside batch must fail closed
+        let tampered_nested = batch_json.replacen("\"status\": null", "\"status\": \"VALID\"", 1);
+        assert!(verify_mock_bundle_json(&tampered_nested).is_err());
     }
 }

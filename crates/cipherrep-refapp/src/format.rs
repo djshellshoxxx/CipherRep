@@ -124,6 +124,12 @@ fn format_human_envelope(env: &MockEnvelope) -> String {
                         let _ = writeln!(out, "    - {item}");
                     }
                 }
+                serde_json::Value::Object(map) => {
+                    let _ = writeln!(out, "  {key}:");
+                    for (sub_k, sub_v) in map {
+                        let _ = writeln!(out, "    {sub_k}: {sub_v}");
+                    }
+                }
                 other => {
                     let _ = writeln!(out, "  {key}: {other}");
                 }

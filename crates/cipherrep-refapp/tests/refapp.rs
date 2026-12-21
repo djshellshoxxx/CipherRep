@@ -10,9 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cipherrep_refapp::{
-    MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockVerifierStatus, SCENARIOS, render_batch,
-    render_envelope, run_all_scenarios, run_check_str, run_fixture_str, run_messaging_demo,
-    run_onboarding, run_pipeline_str, run_pseudonym_preview, run_scenario, verify_output_safety,
+    MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockVerifierStatus, SCENARIOS,
+    SDK_CONTRACT_VERSION, render_batch, render_envelope, run_all_scenarios, run_check_str,
+    run_doctor, run_fixture_str, run_messaging_demo, run_onboarding, run_pipeline_str,
+    run_pseudonym_preview, run_scenario, run_verify_bundle_str, verify_mock_bundle_json,
+    verify_output_safety, write_atomic_file,
 };
 use cipherrep_sdk::{ExpiryPolicy, RecordClass, RetentionAction, RetentionInput};
 
@@ -422,4 +424,62 @@ fn pseudonym_preview_and_onboarding_include_required_disclosures() {
     ] {
         assert!(o_human.contains(needle), "onboarding missing `{needle}`");
     }
+}
+
+#[test]
+fn roundtrip_bundle_verification_atomic_out_and_doctor_library_api() {
+    let dir = fixtures_dir();
+    let batch = run_all_scenarios(&dir).unwrap();
+    let batch_json = render_batch(&batch, true).unwrap();
+
+    let pid = std::process::id();
+    let tmp_dir = std::env::temp_dir().join(format!("cipherrep-refapp-lib-test-{pid}"));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let bundle_path = tmp_dir.join("scenarios.json");
+
+    write_atomic_file(&bundle_path, batch_json.as_bytes()).unwrap();
+    let loaded = fs::read_to_string(&bundle_path).unwrap();
+
+    let verified = verify_mock_bundle_json(&loaded).unwrap();
+    assert!(verified.valid_bundle);
+    assert_eq!(verified.item_count, 25);
+    assert_eq!(verified.schema, MOCK_SCHEMA);
+    assert_eq!(verified.mode, MOCK_MODE);
+    assert!(verified.banner_verified);
+    assert_eq!(verified.bundle_kind, "batch");
+
+    let verify_env = run_verify_bundle_str(&loaded).unwrap();
+    assert_eq!(verify_env.status, None);
+    assert_eq!(verify_env.summary["valid_bundle"], true);
+    assert_eq!(verify_env.summary["item_count"], 25);
+    let verify_json = render_envelope(&verify_env, true).unwrap();
+    assert_eq!(verify_mock_bundle_json(&verify_json).unwrap().item_count, 1);
+
+    // Tampered nested item in 25-item batch must fail closed
+    let tampered = loaded.replacen("\"status\": null", "\"status\": \"VALID\"", 1);
+    assert!(verify_mock_bundle_json(&tampered).is_err());
+
+    // Doctor envelope verification
+    let doc_env = run_doctor();
+    assert_eq!(doc_env.status, None);
+    assert_eq!(doc_env.summary["mode"], "MOCK");
+    assert_eq!(doc_env.summary["crypto"], "none");
+    assert_eq!(
+        doc_env.summary["sdk_contract_version"],
+        SDK_CONTRACT_VERSION
+    );
+    assert_eq!(doc_env.summary["capabilities"]["network"], false);
+    assert_eq!(doc_env.summary["capabilities"]["ambient_clock"], false);
+    assert_eq!(doc_env.summary["capabilities"]["ambient_env"], false);
+    assert_eq!(
+        doc_env.summary["capabilities"]["default_persistence"],
+        false
+    );
+    assert_eq!(doc_env.summary["capabilities"]["atomic_explicit_out"], true);
+    let doc_human = render_envelope(&doc_env, false).unwrap();
+    assert_eq!(doc_human.lines().next(), Some(MOCK_BANNER));
+    let doc_json = render_envelope(&doc_env, true).unwrap();
+    verify_output_safety(&doc_json, true).unwrap();
+
+    let _ = fs::remove_dir_all(&tmp_dir);
 }

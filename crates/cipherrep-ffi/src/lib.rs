@@ -16,11 +16,13 @@ use std::ptr;
 use std::slice;
 
 use cipherrep_sdk::{
-    ClientConfig, ClientHandle, CredentialInput, FreshnessPresentation, LifecycleEventInput,
-    LifecycleMachine, OpaqueBytes, PolicyHandle, PresentationInput, PresentedBindingInput,
-    ResourceLimits, SdkErrorCode, SliceReplayStore, SnapshotRef, VerificationResult,
-    VerifierStatus, check_freshness, check_policy_binding, conformance_run_bytes, evaluate_policy,
-    init, is_safe_int, lifecycle_apply_event, load_policy, negotiate_version, validate_credential,
+    ClientConfig, ClientHandle, CredentialInput, ExpiryPolicy, FreshnessPresentation,
+    LifecycleEventInput, LifecycleMachine, OpaqueBytes, PipelineInput, PipelineLifecycleTrace,
+    PolicyHandle, PresentationInput, PresentedBindingInput, RecordClass, ResourceLimits,
+    RetentionAction, RetentionInput, RetentionResult, SdkErrorCode, SliceReplayStore, SnapshotRef,
+    VerificationResult, VerifierStatus, VersionClaim, check_freshness, check_policy_binding,
+    conformance_run_bytes, evaluate_pipeline, evaluate_policy, evaluate_retention, init,
+    is_safe_int, lifecycle_apply_event, load_policy, negotiate_version, validate_credential,
     verify_presentation,
 };
 
@@ -35,6 +37,15 @@ pub const CR_ERR_BUFFER_TOO_SMALL: i32 = -1;
 
 /// Defense-in-depth sentinel returned if an unexpected panic is caught at the FFI boundary.
 pub const CR_ERR_INTERNAL_PANIC: i32 = -2;
+
+/// Retention expiry policy mode: record does not expire automatically.
+pub const CR_EXPIRY_NO_EXPIRY: i32 = 0;
+
+/// Retention expiry policy mode: expires at half-open boundary `now >= sent_at + ttl`.
+pub const CR_EXPIRY_AFTER_SEND: i32 = 1;
+
+/// Retention expiry policy mode: expires at half-open boundary `now >= read_at + ttl`.
+pub const CR_EXPIRY_AFTER_READ: i32 = 2;
 
 /// Opaque verifier client handle (incomplete type in C).
 pub struct CrClient {
@@ -56,6 +67,19 @@ pub struct CrBuffer {
     /// Pointer to UTF-8 bytes, or NULL if absent.
     pub data: *mut u8,
     /// Byte length excluding the trailing NUL terminator.
+    pub len: usize,
+}
+
+/// Caller-owned UTF-8 string view (pointer + byte length).
+///
+/// Must be valid UTF-8 and must not contain embedded NUL (`\0`) bytes.
+/// When `len == 0`, `data` may be NULL.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CrStr {
+    /// Pointer to UTF-8 bytes, or NULL iff `len == 0`.
+    pub data: *const u8,
+    /// Byte length (must not exceed configured `max_input_bytes`).
     pub len: usize,
 }
 
@@ -147,6 +171,98 @@ pub struct CrLifecycleResult {
     pub idempotent_replay: bool,
 }
 
+/// Single lifecycle precondition trace checked in stage 4 of [`cr_evaluate_pipeline`].
+#[repr(C)]
+pub struct CrLifecycleTrace {
+    /// Must equal `sizeof(cr_lifecycle_trace_t)`.
+    pub struct_size: usize,
+    /// Machine label (`"authorization"`, `"contribution"`, `"snapshot"`, `"presentation"`).
+    pub machine: CrStr,
+    /// Event sequence replayed from the machine's initial state.
+    pub events: *const CrStr,
+    /// Element count of `events`.
+    pub events_count: usize,
+}
+
+/// Typed input to [`cr_evaluate_pipeline`] (`P10-pipeline`, PROVISIONAL).
+#[repr(C)]
+pub struct CrPipelineInput {
+    /// Must equal `sizeof(cr_pipeline_input_t)`.
+    pub struct_size: usize,
+    /// Incoming protocol major version (non-negative I-JSON safe integer).
+    pub version_major: i64,
+    /// Incoming protocol minor version (non-negative I-JSON safe integer).
+    pub version_minor: i64,
+    /// Critical extension field labels carried by the message.
+    pub critical_fields: *const CrStr,
+    /// Element count of `critical_fields`.
+    pub critical_count: usize,
+    /// Presented policy identifier.
+    pub policy_id: CrStr,
+    /// Presented domain identifier.
+    pub domain_id: CrStr,
+    /// Presented suite identifier.
+    pub suite_id: CrStr,
+    /// Presented audience identifier.
+    pub audience_id: CrStr,
+    /// Presentation issuance time tick.
+    pub issued_at: i64,
+    /// Presentation expiry time tick (`> issued_at`).
+    pub expires_at: i64,
+    /// Presentation snapshot timestamp tick.
+    pub snapshot_time: i64,
+    /// Presentation challenge identifier.
+    pub challenge_id: CrStr,
+    /// Caller-supplied current evaluation tick (no ambient clock).
+    pub now: i64,
+    /// Optional lifecycle precondition traces checked in order.
+    pub lifecycle_traces: *const CrLifecycleTrace,
+    /// Element count of `lifecycle_traces`.
+    pub lifecycle_traces_count: usize,
+    /// Synthetic ratings evaluated against the loaded policy's R0 threshold and minimum count.
+    pub ratings: *const i64,
+    /// Element count of `ratings`.
+    pub ratings_len: usize,
+}
+
+/// Typed input to [`cr_evaluate_retention`] (`CR-COM-retention`, PROVISIONAL).
+#[repr(C)]
+pub struct CrRetentionInput {
+    /// Must equal `sizeof(cr_retention_input_t)`.
+    pub struct_size: usize,
+    /// Record class (`"conversational_message"` or `"reputation_evidence"`).
+    pub record_class: CrStr,
+    /// Expiry policy mode (`CR_EXPIRY_NO_EXPIRY`, `CR_EXPIRY_AFTER_SEND`, `CR_EXPIRY_AFTER_READ`).
+    pub policy_mode: i32,
+    /// Expiry TTL in ticks (used when `policy_mode` is `AFTER_SEND` or `AFTER_READ`).
+    pub policy_ttl: i64,
+    /// Tick when the record was sent or created.
+    pub sent_at: i64,
+    /// True when `read_at` is present.
+    pub has_read_at: bool,
+    /// Optional tick when a conversational message was read (used iff `has_read_at` is true).
+    pub read_at: i64,
+    /// Caller-supplied current evaluation tick (no ambient clock).
+    pub now: i64,
+    /// Requested action (`"evaluate"` or `"purge"`).
+    pub requested_action: CrStr,
+}
+
+/// Result of [`cr_evaluate_retention`] (`CR-COM-retention`, PROVISIONAL).
+#[repr(C)]
+pub struct CrRetentionResult {
+    /// Must equal `sizeof(cr_retention_result_t)`.
+    pub struct_size: usize,
+    /// Outcome status (`CR_STATUS_CONTINUE` or `CR_STATUS_INVALID`; never `CR_STATUS_VALID`).
+    pub status: i32,
+    /// Reason code (`0` if absent, else `CR_ERR_*`).
+    pub reason: i32,
+    /// Resulting retention state if present, else NULL buffer; release with [`cr_free_buffer`].
+    pub final_state: CrBuffer,
+    /// Always `true` in v0 (noncryptographic local retention model).
+    pub mock: bool,
+}
+
 /// Input to blocked operation [`cr_verify_presentation`].
 #[repr(C)]
 pub struct CrPresentationInput {
@@ -229,6 +345,10 @@ impl_sized_ffi_struct!(
     CrFreshnessPresentation,
     CrLifecycleEvent,
     CrLifecycleResult,
+    CrLifecycleTrace,
+    CrPipelineInput,
+    CrRetentionInput,
+    CrRetentionResult,
     CrPresentationInput,
     CrCredentialInput,
     CrConformanceResult,
@@ -280,6 +400,39 @@ unsafe fn checked_struct_mut<'a, T: SizedFfiStruct>(raw: *mut T) -> Result<&'a m
     }
     // SAFETY: `raw` is non-NULL, properly aligned for `T`, writable, and declared `size_of::<T>()`.
     Ok(unsafe { &mut *raw })
+}
+
+unsafe fn checked_struct_array<'a, T: SizedFfiStruct>(
+    raw: *const T,
+    count: usize,
+    max_count: usize,
+) -> Result<Vec<&'a T>, i32> {
+    if count > max_count {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if raw.is_null() || !is_aligned_for(raw) {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    let Some(byte_len) = count.checked_mul(size_of::<T>()) else {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    };
+    if byte_len > isize::MAX as usize {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // Validate element 0 via `read_unaligned` before allocating the Vec.
+    // SAFETY: `raw` is non-NULL and aligned; `checked_struct_ref` checks `struct_size` first.
+    let first = unsafe { checked_struct_ref(raw)? };
+    let mut out = Vec::with_capacity(count);
+    out.push(first);
+    for idx in 1..count {
+        // SAFETY: `count * size_of::<T>() <= isize::MAX`; `checked_struct_ref` checks `struct_size`.
+        let elem = unsafe { checked_struct_ref(raw.add(idx))? };
+        out.push(elem);
+    }
+    Ok(out)
 }
 
 unsafe fn checked_slice<'a, T>(raw: *const T, len: usize) -> Result<&'a [T], i32> {
@@ -344,6 +497,40 @@ fn read_c_str_array(
     Ok(out)
 }
 
+fn read_cr_str_budget(view: CrStr, remaining_bytes: &mut usize) -> Result<String, i32> {
+    if view.len > *remaining_bytes {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `checked_slice` validates non-NULL (for len > 0), alignment, and `isize::MAX`.
+    let bytes = unsafe { checked_slice(view.data, view.len)? };
+    if bytes.contains(&0) {
+        return Err(SdkErrorCode::InvalidEncoding.numeric_code());
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err(SdkErrorCode::InvalidEncoding.numeric_code());
+    };
+    *remaining_bytes -= view.len;
+    Ok(text.to_owned())
+}
+
+fn read_cr_str_array_budget(
+    arr: *const CrStr,
+    count: usize,
+    max_count: usize,
+    remaining_bytes: &mut usize,
+) -> Result<Vec<String>, i32> {
+    if count > max_count {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `checked_slice` validates non-NULL (for count > 0), alignment, and `isize::MAX`.
+    let views = unsafe { checked_slice(arr, count)? };
+    let mut out = Vec::with_capacity(count);
+    for &view in views {
+        out.push(read_cr_str_budget(view, remaining_bytes)?);
+    }
+    Ok(out)
+}
+
 fn read_bytes<'a>(ptr: *const u8, len: usize, max_bytes: usize) -> Result<&'a [u8], i32> {
     if len > max_bytes {
         return Err(SdkErrorCode::InvalidInput.numeric_code());
@@ -355,6 +542,15 @@ fn read_bytes<'a>(ptr: *const u8, len: usize, max_bytes: usize) -> Result<&'a [u
 fn write_verification_result(out: &mut CrVerificationResult, res: &VerificationResult) {
     out.status = res.status.numeric_code();
     out.reason = res.reason.map_or(0, SdkErrorCode::numeric_code);
+    out.mock = res.mock;
+}
+
+fn write_retention_result(out: &mut CrRetentionResult, res: &RetentionResult) {
+    out.status = res.status.numeric_code();
+    out.reason = res.reason.map_or(0, SdkErrorCode::numeric_code);
+    out.final_state = res
+        .state
+        .map_or_else(empty_buffer, |s| alloc_utf8_buffer(s.as_str().to_owned()));
     out.mock = res.mock;
 }
 
@@ -824,6 +1020,281 @@ pub unsafe extern "C" fn cr_lifecycle_apply_event(
     })
 }
 
+/// Evaluate the full P10 noncryptographic verification pipeline against a loaded [`CrPolicy`]
+/// and caller-supplied `seen_challenges`.
+///
+/// Enforces pre-allocation `max_input_bytes` and `max_list_length` limits, rejects embedded
+/// NUL bytes and invalid UTF-8 with `CR_ERR_INVALID_ENCODING`, validates `struct_size` on all
+/// versioned structs before dereferencing, and NEVER returns `CR_STATUS_VALID` (all-pass
+/// yields `CR_STATUS_CONTINUE`).
+///
+/// # Safety
+/// `handle`, `policy`, `input`, and `out_result` must be valid pointers with matching
+/// `struct_size`. Every non-empty slice pointer inside `input` and `seen_challenges` must
+/// remain valid and readable for the call duration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_evaluate_pipeline(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    input: *const CrPipelineInput,
+    seen_challenges: *const CrStr,
+    seen_count: usize,
+    out_result: *mut CrVerificationResult,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let pol = match unsafe { checked_handle_ref(policy) } {
+            Ok(p) => &p.inner,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        out.status = 0;
+        out.reason = 0;
+        out.mock = true;
+
+        let inp = match unsafe { checked_struct_ref(input) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+        let max_list = client.max_list_length();
+        let mut remaining_bytes = client.max_input_bytes();
+
+        if seen_count > max_list
+            || inp.critical_count > max_list
+            || inp.lifecycle_traces_count > max_list
+            || inp.ratings_len > max_list
+        {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        }
+
+        let critical_fields = match read_cr_str_array_budget(
+            inp.critical_fields,
+            inp.critical_count,
+            max_list,
+            &mut remaining_bytes,
+        ) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let policy_id = match read_cr_str_budget(inp.policy_id, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let domain_id = match read_cr_str_budget(inp.domain_id, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let suite_id = match read_cr_str_budget(inp.suite_id, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let audience_id = match read_cr_str_budget(inp.audience_id, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let challenge_id = match read_cr_str_budget(inp.challenge_id, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let seen = match read_cr_str_array_budget(
+            seen_challenges,
+            seen_count,
+            max_list,
+            &mut remaining_bytes,
+        ) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+        // SAFETY: `checked_struct_array` checks count <= max_list, alignment, bounds, and `struct_size`.
+        let trace_refs = match unsafe {
+            checked_struct_array(inp.lifecycle_traces, inp.lifecycle_traces_count, max_list)
+        } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let mut lifecycle_traces = Vec::with_capacity(trace_refs.len());
+        let mut unknown_machine = false;
+        for trace in trace_refs {
+            let machine_str = match read_cr_str_budget(trace.machine, &mut remaining_bytes) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            let events = match read_cr_str_array_budget(
+                trace.events,
+                trace.events_count,
+                max_list,
+                &mut remaining_bytes,
+            ) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            if let Some(machine) = LifecycleMachine::from_label(&machine_str) {
+                lifecycle_traces.push(PipelineLifecycleTrace { machine, events });
+            } else {
+                unknown_machine = true;
+            }
+        }
+
+        // SAFETY: `checked_slice` validates non-NULL (for len > 0), alignment, and `isize::MAX`.
+        let ratings_slice = match unsafe { checked_slice(inp.ratings, inp.ratings_len) } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+
+        if unknown_machine || seen.iter().any(String::is_empty) {
+            let res = VerificationResult {
+                status: VerifierStatus::Invalid,
+                reason: Some(SdkErrorCode::InvalidEncoding),
+                policy_id: Some(pol.policy_id().to_owned()),
+                checks_passed: Vec::new(),
+                mock: true,
+            };
+            write_verification_result(out, &res);
+            return CR_OK;
+        }
+
+        let sdk_input = PipelineInput {
+            version: VersionClaim {
+                major: inp.version_major,
+                minor: inp.version_minor,
+                critical_fields,
+            },
+            presented_binding: PresentedBindingInput {
+                policy_id,
+                domain_id,
+                suite_id,
+                audience_id,
+            },
+            presentation: FreshnessPresentation {
+                issued_at: inp.issued_at,
+                expires_at: inp.expires_at,
+                snapshot_time: inp.snapshot_time,
+                challenge_id,
+            },
+            now: inp.now,
+            lifecycle_traces,
+            ratings: ratings_slice.to_vec(),
+        };
+        let seen_refs: Vec<&str> = seen.iter().map(String::as_str).collect();
+        let store = SliceReplayStore(&seen_refs);
+
+        match evaluate_pipeline(client, pol, &sdk_input, &store) {
+            Ok(res) => {
+                // Non-overclaim defense-in-depth: P10 pipeline must never emit CR_STATUS_VALID.
+                if matches!(res.status, VerifierStatus::Valid) {
+                    return CR_ERR_INTERNAL_PANIC;
+                }
+                write_verification_result(out, &res);
+                CR_OK
+            }
+            Err(err) => err.code().numeric_code(),
+        }
+    })
+}
+
+/// Evaluate CR-COM-001 message expiry and evidence retention rules (`CR-COM-retention`).
+///
+/// On success, `out_result->final_state` is library-allocated (or `{ NULL, 0 }` when absent)
+/// and MUST be released via [`cr_free_buffer`]. Never emits `CR_STATUS_VALID`.
+///
+/// # Safety
+/// `handle`, `input`, and `out_result` must be valid pointers with matching `struct_size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_evaluate_retention(
+    handle: *const CrClient,
+    input: *const CrRetentionInput,
+    out_result: *mut CrRetentionResult,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let out = match unsafe { checked_struct_mut(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        out.status = 0;
+        out.reason = 0;
+        out.final_state = empty_buffer();
+        out.mock = true;
+
+        let inp = match unsafe { checked_struct_ref(input) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+        let mut remaining_bytes = client.max_input_bytes();
+        let record_class_str = match read_cr_str_budget(inp.record_class, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let action_str = match read_cr_str_budget(inp.requested_action, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+
+        let invalid_enc = RetentionResult {
+            status: VerifierStatus::Invalid,
+            reason: Some(SdkErrorCode::InvalidEncoding),
+            state: None,
+            mock: true,
+        };
+
+        let Some(record_class) = RecordClass::from_label(&record_class_str) else {
+            write_retention_result(out, &invalid_enc);
+            return CR_OK;
+        };
+        let Some(requested_action) = RetentionAction::from_label(&action_str) else {
+            write_retention_result(out, &invalid_enc);
+            return CR_OK;
+        };
+        let policy = match inp.policy_mode {
+            CR_EXPIRY_NO_EXPIRY => ExpiryPolicy::NoExpiry,
+            CR_EXPIRY_AFTER_SEND => ExpiryPolicy::AfterSend {
+                ttl: inp.policy_ttl,
+            },
+            CR_EXPIRY_AFTER_READ => ExpiryPolicy::AfterRead {
+                ttl: inp.policy_ttl,
+            },
+            _ => {
+                write_retention_result(out, &invalid_enc);
+                return CR_OK;
+            }
+        };
+
+        let sdk_input = RetentionInput {
+            record_class,
+            policy,
+            sent_at: inp.sent_at,
+            read_at: inp.has_read_at.then_some(inp.read_at),
+            now: inp.now,
+            requested_action,
+        };
+        match evaluate_retention(client, &sdk_input) {
+            Ok(res) => {
+                // Non-overclaim defense-in-depth: retention evaluation never emits CR_STATUS_VALID.
+                if matches!(res.status, VerifierStatus::Valid) {
+                    return CR_ERR_INTERNAL_PANIC;
+                }
+                write_retention_result(out, &res);
+                CR_OK
+            }
+            Err(err) => err.code().numeric_code(),
+        }
+    })
+}
+
 /// Verify a cryptographic presentation (**BLOCKED BY D3 AND D4 — ALWAYS FAILS CLOSED**).
 ///
 /// # Safety
@@ -1175,5 +1646,363 @@ mod tests {
             cr_policy_free(pol);
             cr_handle_free(client2);
         }
+    }
+
+    fn cr_str(bytes: &[u8]) -> CrStr {
+        CrStr {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    fn make_client_with_critical(max_input_bytes: i64, max_list_length: i64) -> *mut CrClient {
+        let known = [c"policy-id".as_ptr()];
+        let cfg = CrInitConfig {
+            struct_size: size_of::<CrInitConfig>(),
+            supported_major: 1,
+            max_input_bytes,
+            max_list_length,
+            known_critical_fields: known.as_ptr(),
+            known_critical_count: known.len(),
+            capabilities: ptr::null(),
+            capabilities_count: 0,
+        };
+        let mut handle: *mut CrClient = ptr::null_mut();
+        let rc = unsafe { cr_init(&cfg, &mut handle) };
+        assert_eq!(rc, CR_OK);
+        handle
+    }
+
+    #[test]
+    fn evaluate_pipeline_stages_security_invariants_and_non_overclaim() {
+        let client = make_client_with_critical(4096, 32);
+        let policy_json = br#"{"policy_id":"market-trade-v1","domain_id":"marketplace.trade","audience_id":"verifier-1","allowed_suites":["suite-a"],"threshold":90,"minimum_count":2,"max_snapshot_age":100,"protocol_major":1}"#;
+        let mut pol: *mut CrPolicy = ptr::null_mut();
+        assert_eq!(
+            unsafe { cr_policy_load(client, policy_json.as_ptr(), policy_json.len(), &mut pol) },
+            CR_OK
+        );
+
+        let crits = [cr_str(b"policy-id")];
+        let auth_events = [cr_str(b"issued"), cr_str(b"consumed")];
+        let traces = [CrLifecycleTrace {
+            struct_size: size_of::<CrLifecycleTrace>(),
+            machine: cr_str(b"authorization"),
+            events: auth_events.as_ptr(),
+            events_count: auth_events.len(),
+        }];
+        let ratings = [90_i64, 95_i64];
+        let seen = [cr_str(b"c-old")];
+
+        let base_input = CrPipelineInput {
+            struct_size: size_of::<CrPipelineInput>(),
+            version_major: 1,
+            version_minor: 0,
+            critical_fields: crits.as_ptr(),
+            critical_count: crits.len(),
+            policy_id: cr_str(b"market-trade-v1"),
+            domain_id: cr_str(b"marketplace.trade"),
+            suite_id: cr_str(b"suite-a"),
+            audience_id: cr_str(b"verifier-1"),
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: cr_str(b"c-new"),
+            now: 1500,
+            lifecycle_traces: traces.as_ptr(),
+            lifecycle_traces_count: traces.len(),
+            ratings: ratings.as_ptr(),
+            ratings_len: ratings.len(),
+        };
+
+        let mut vres = CrVerificationResult {
+            struct_size: size_of::<CrVerificationResult>(),
+            status: 0,
+            reason: 0,
+            mock: false,
+        };
+
+        // 1. All-pass yields CONTINUE (never VALID)
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &base_input,
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            CR_OK
+        );
+        assert_eq!(vres.status, VerifierStatus::Continue.numeric_code());
+        assert_ne!(vres.status, VerifierStatus::Valid.numeric_code());
+        assert_eq!(vres.reason, 0);
+        assert!(vres.mock);
+
+        // 2. Embedded NUL in policy_id, challenge_id, and seen_challenges rejected with INVALID_ENCODING
+        let mut nul_pol_in = CrPipelineInput {
+            policy_id: cr_str(b"market-trade-v1\0spoofed"),
+            ..base_input
+        };
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &nul_pol_in,
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+        assert_eq!(vres.status, 0);
+
+        nul_pol_in.policy_id = cr_str(b"market-trade-v1");
+        nul_pol_in.challenge_id = cr_str(b"c-old\0distinct");
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &nul_pol_in,
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+
+        let nul_seen = [cr_str(b"c-old\0x")];
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &base_input,
+                    nul_seen.as_ptr(),
+                    nul_seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+
+        // Invalid UTF-8 rejected with INVALID_ENCODING
+        let bad_utf8_in = CrPipelineInput {
+            audience_id: cr_str(&[0xff, 0xfe]),
+            ..base_input
+        };
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &bad_utf8_in,
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+
+        // 3. Undersized struct_size & misaligned pointer rejected without UB (input, trace, output)
+        let undersized: usize = size_of::<usize>();
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    (&undersized as *const usize).cast(),
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+        let bad_trace_in = CrPipelineInput {
+            lifecycle_traces: (&undersized as *const usize).cast(),
+            lifecycle_traces_count: 1,
+            ..base_input
+        };
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(
+                    client,
+                    pol,
+                    &bad_trace_in,
+                    seen.as_ptr(),
+                    seen.len(),
+                    &mut vres,
+                )
+            },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+
+        // 4. B15 undecided machine in trace fails closed with CAPABILITY_UNAVAILABLE
+        let snap_events = [cr_str(b"committed")];
+        let b15_trace = [CrLifecycleTrace {
+            struct_size: size_of::<CrLifecycleTrace>(),
+            machine: cr_str(b"snapshot"),
+            events: snap_events.as_ptr(),
+            events_count: snap_events.len(),
+        }];
+        let b15_in = CrPipelineInput {
+            lifecycle_traces: b15_trace.as_ptr(),
+            lifecycle_traces_count: 1,
+            ..base_input
+        };
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(client, pol, &b15_in, seen.as_ptr(), seen.len(), &mut vres)
+            },
+            SdkErrorCode::CapabilityUnavailable.numeric_code()
+        );
+
+        // 5. Pre-allocation max_input_bytes & max_list_length checks on tight client
+        let tight = make_client_with_critical(128, 2);
+        let dummy_byte = b'a';
+        let over_str_in = CrPipelineInput {
+            policy_id: CrStr {
+                data: &dummy_byte,
+                len: 129,
+            },
+            ..base_input
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_pipeline(tight, pol, &over_str_in, ptr::null(), 0, &mut vres) },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+        assert_eq!(
+            unsafe { cr_evaluate_pipeline(tight, pol, &base_input, seen.as_ptr(), 3, &mut vres) },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+        let over_ratings_in = CrPipelineInput {
+            ratings_len: 3,
+            ..base_input
+        };
+        assert_eq!(
+            unsafe {
+                cr_evaluate_pipeline(tight, pol, &over_ratings_in, ptr::null(), 0, &mut vres)
+            },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+
+        unsafe {
+            cr_handle_free(tight);
+            cr_policy_free(pol);
+            cr_handle_free(client);
+        }
+    }
+
+    #[test]
+    fn evaluate_retention_enforces_evidence_separation_and_ffi_safety() {
+        let client = make_client(256, 16);
+        let mut rres = CrRetentionResult {
+            struct_size: size_of::<CrRetentionResult>(),
+            status: 0,
+            reason: 0,
+            final_state: empty_buffer(),
+            mock: false,
+        };
+
+        // Conversational message AfterSend purge at boundary -> CONTINUE / "purged"
+        let conv_purge = CrRetentionInput {
+            struct_size: size_of::<CrRetentionInput>(),
+            record_class: cr_str(b"conversational_message"),
+            policy_mode: CR_EXPIRY_AFTER_SEND,
+            policy_ttl: 60,
+            sent_at: 1000,
+            has_read_at: false,
+            read_at: 0,
+            now: 1060,
+            requested_action: cr_str(b"purge"),
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_retention(client, &conv_purge, &mut rres) },
+            CR_OK
+        );
+        assert_eq!(rres.status, VerifierStatus::Continue.numeric_code());
+        assert_eq!(rres.reason, 0);
+        assert!(rres.mock);
+        assert!(!rres.final_state.data.is_null());
+        let state_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(
+                rres.final_state.data,
+                rres.final_state.len,
+            ))
+            .unwrap()
+        };
+        assert_eq!(state_str, "purged");
+        unsafe { cr_free_buffer(rres.final_state) };
+
+        // ReputationEvidence purge rejected with INVALID / POLICY_MISMATCH and NULL final_state
+        let ev_purge = CrRetentionInput {
+            struct_size: size_of::<CrRetentionInput>(),
+            record_class: cr_str(b"reputation_evidence"),
+            policy_mode: CR_EXPIRY_NO_EXPIRY,
+            policy_ttl: 0,
+            sent_at: 1000,
+            has_read_at: false,
+            read_at: 0,
+            now: 5000,
+            requested_action: cr_str(b"purge"),
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_retention(client, &ev_purge, &mut rres) },
+            CR_OK
+        );
+        assert_eq!(rres.status, VerifierStatus::Invalid.numeric_code());
+        assert_eq!(rres.reason, SdkErrorCode::PolicyMismatch.numeric_code());
+        assert!(rres.final_state.data.is_null());
+
+        // Embedded NUL & invalid UTF-8 rejected with INVALID_ENCODING
+        let nul_in = CrRetentionInput {
+            record_class: cr_str(b"conversational_message\0x"),
+            ..conv_purge
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_retention(client, &nul_in, &mut rres) },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+        assert!(rres.final_state.data.is_null());
+
+        let bad_utf8 = CrRetentionInput {
+            requested_action: cr_str(&[0xff]),
+            ..conv_purge
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_retention(client, &bad_utf8, &mut rres) },
+            SdkErrorCode::InvalidEncoding.numeric_code()
+        );
+
+        // Undersized struct_size & oversized input rejected without UB
+        let undersized: usize = size_of::<usize>();
+        assert_eq!(
+            unsafe {
+                cr_evaluate_retention(client, (&undersized as *const usize).cast(), &mut rres)
+            },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+        let dummy_byte = b'x';
+        let oversized = CrRetentionInput {
+            record_class: CrStr {
+                data: &dummy_byte,
+                len: 257,
+            },
+            ..conv_purge
+        };
+        assert_eq!(
+            unsafe { cr_evaluate_retention(client, &oversized, &mut rres) },
+            SdkErrorCode::InvalidInput.numeric_code()
+        );
+
+        unsafe { cr_handle_free(client) };
     }
 }

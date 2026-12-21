@@ -409,3 +409,328 @@ func TestConformanceMatchesAll144Fixtures(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluatePipelineStagesPrecedenceAndSecurity(t *testing.T) {
+	client, err := cr.Init(defaultConfig())
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	policy, err := client.LoadPolicy([]byte(samplePolicy))
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	defer func() { _ = policy.Close() }()
+
+	ratings := make([]int64, 20)
+	for i := range ratings {
+		ratings[i] = 90
+	}
+	base := cr.PipelineInput{
+		Version: cr.VersionClaim{
+			Major:          1,
+			Minor:          0,
+			CriticalFields: []string{"policy-id"},
+		},
+		PresentedBinding: cr.PresentedBinding{
+			PolicyID:   "market-trade-v1",
+			DomainID:   "marketplace.trade",
+			SuiteID:    "suite-a",
+			AudienceID: "verifier-1",
+		},
+		Presentation: cr.FreshnessPresentation{
+			IssuedAt:     1000,
+			ExpiresAt:    2000,
+			SnapshotTime: 1450,
+			ChallengeID:  "c-new",
+		},
+		Now: 1500,
+		LifecycleTraces: []cr.PipelineLifecycleTrace{
+			{Machine: cr.MachineAuthorization, Events: []string{"issued", "consumed"}},
+			{Machine: cr.MachineContribution, Events: []string{"validated", "included"}},
+		},
+		Ratings: ratings,
+	}
+
+	// 1. All-pass yields StatusContinue (never StatusValid) and never authorizes a claim
+	okRes, err := client.EvaluatePipeline(policy, base, []string{"c-old"})
+	if err != nil {
+		t.Fatalf("EvaluatePipeline pass: %v", err)
+	}
+	if okRes.Status != cr.StatusContinue || okRes.Reason != nil || !okRes.Mock || okRes.AuthorizesClaim() {
+		t.Fatalf("unexpected pipeline pass result: %+v", okRes)
+	}
+
+	// 2. Version failure precedes policy/freshness/lifecycle/arithmetic
+	badVer := base
+	badVer.Version.Major = 2
+	badVer.PresentedBinding.AudienceID = "wrong-aud"
+	badVer.Now = 2500
+	rVer, err := client.EvaluatePipeline(policy, badVer, []string{"c-old"})
+	if err != nil || rVer.Status != cr.StatusUnsupported || rVer.Reason == nil || *rVer.Reason != cr.CodeUnsupportedVersion {
+		t.Fatalf("expected UNSUPPORTED/UNSUPPORTED_VERSION, got res=%+v err=%v", rVer, err)
+	}
+
+	// 3. Policy binding failure precedes freshness
+	badSuite := base
+	badSuite.PresentedBinding.SuiteID = "suite-x"
+	badSuite.Now = 2500
+	rSuite, err := client.EvaluatePipeline(policy, badSuite, []string{"c-old"})
+	if err != nil || rSuite.Status != cr.StatusUnsupported || rSuite.Reason == nil || *rSuite.Reason != cr.CodeUnsupportedSuite {
+		t.Fatalf("expected UNSUPPORTED/UNSUPPORTED_SUITE, got res=%+v err=%v", rSuite, err)
+	}
+
+	// 4. Freshness replay failure precedes lifecycle/arithmetic
+	replayed := base
+	replayed.Presentation.ChallengeID = "c-old"
+	replayed.Ratings = make([]int64, 20)
+	rRep, err := client.EvaluatePipeline(policy, replayed, []string{"c-old"})
+	if err != nil || rRep.Status != cr.StatusInvalid || rRep.Reason == nil || *rRep.Reason != cr.CodeReplayedChallenge {
+		t.Fatalf("expected INVALID/REPLAYED_CHALLENGE, got res=%+v err=%v", rRep, err)
+	}
+
+	// 5. Lifecycle duplicate authorization precedes arithmetic
+	dupLC := base
+	dupLC.LifecycleTraces = []cr.PipelineLifecycleTrace{
+		{Machine: cr.MachineAuthorization, Events: []string{"issued", "consumed", "consumed"}},
+	}
+	dupLC.Ratings = make([]int64, 20)
+	rLC, err := client.EvaluatePipeline(policy, dupLC, []string{"c-old"})
+	if err != nil || rLC.Status != cr.StatusInvalid || rLC.Reason == nil || *rLC.Reason != cr.CodeDuplicateAuthorization {
+		t.Fatalf("expected INVALID/DUPLICATE_AUTHORIZATION, got res=%+v err=%v", rLC, err)
+	}
+
+	// B15 undecided machine in pipeline trace fails closed with ErrCapabilityUnavailable
+	b15In := base
+	b15In.LifecycleTraces = []cr.PipelineLifecycleTrace{
+		{Machine: cr.MachineSnapshot, Events: []string{"committed"}},
+	}
+	_, err = client.EvaluatePipeline(policy, b15In, []string{"c-old"})
+	var sdkErr *cr.SDKError
+	if !errors.Is(err, cr.ErrCapabilityUnavailable) || !errors.As(err, &sdkErr) ||
+		sdkErr.Code != cr.CodeCapabilityUnavailable || len(sdkErr.BlockedBy) != 1 || sdkErr.BlockedBy[0] != "B15" {
+		t.Fatalf("expected CAPABILITY_UNAVAILABLE blocked by B15, got %v", err)
+	}
+
+	// 6. Arithmetic failure surfaces when earlier gates pass
+	lowRatings := make([]int64, 20)
+	copy(lowRatings, ratings)
+	lowRatings[19] = 89
+	lowArith := base
+	lowArith.Ratings = lowRatings
+	rArith, err := client.EvaluatePipeline(policy, lowArith, []string{"c-old"})
+	if err != nil || rArith.Status != cr.StatusInvalid || rArith.Reason == nil || *rArith.Reason != cr.CodePolicyMismatch {
+		t.Fatalf("expected INVALID/POLICY_MISMATCH, got res=%+v err=%v", rArith, err)
+	}
+
+	// Unsafe integer maps to INVALID / INVALID_ENCODING
+	unsafeIn := base
+	unsafeIn.Now = cr.MaxSafeInt + 1
+	rUnsafe, err := client.EvaluatePipeline(policy, unsafeIn, nil)
+	if err != nil || rUnsafe.Status != cr.StatusInvalid || rUnsafe.Reason == nil || *rUnsafe.Reason != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID/INVALID_ENCODING on unsafe int, got res=%+v err=%v", rUnsafe, err)
+	}
+
+	// AUD-006: embedded NUL and invalid UTF-8 rejected with CodeInvalidEncoding
+	nulPol := base
+	nulPol.PresentedBinding.PolicyID = "market-trade-v1\x00spoof"
+	_, err = client.EvaluatePipeline(policy, nulPol, nil)
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL policy_id, got %v", err)
+	}
+
+	_, err = client.EvaluatePipeline(policy, base, []string{"c-old\x00extra"})
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL seen_challenges, got %v", err)
+	}
+
+	badUTF8 := base
+	badUTF8.Version.CriticalFields = []string{"bad-\xff-utf8"}
+	_, err = client.EvaluatePipeline(policy, badUTF8, nil)
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for invalid UTF-8 critical field, got %v", err)
+	}
+
+	// AUD-007: MaxListLength enforced on seenChallenges & ratings
+	tightCfg := defaultConfig()
+	tightCfg.Limits.MaxListLength = 2
+	tightClient, err := cr.Init(tightCfg)
+	if err != nil {
+		t.Fatalf("Init tight: %v", err)
+	}
+	defer func() { _ = tightClient.Close() }()
+
+	smallIn := base
+	smallIn.Version.CriticalFields = nil
+	smallIn.LifecycleTraces = nil
+	smallIn.Ratings = []int64{90, 95}
+	_, err = tightClient.EvaluatePipeline(policy, smallIn, []string{"c-1", "c-2", "c-3"})
+	if !errors.Is(err, cr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when seenChallenges exceeds maxListLength, got %v", err)
+	}
+}
+
+func TestEvaluateRetentionAndEvidencePreservation(t *testing.T) {
+	client, err := cr.Init(defaultConfig())
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Conversational AfterSend before boundary -> retained, early purge rejected
+	before, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterSend, TTL: 60},
+		SentAt:          1000,
+		Now:             1059,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateRetention before: %v", err)
+	}
+	if before.Status != cr.StatusContinue || before.Reason != nil || !before.Mock || before.AuthorizesClaim() ||
+		before.State == nil || *before.State != cr.RetentionStateRetained {
+		t.Fatalf("unexpected before result: %+v", before)
+	}
+
+	earlyPurge, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterSend, TTL: 60},
+		SentAt:          1000,
+		Now:             1059,
+		RequestedAction: cr.RetentionActionPurge,
+	})
+	if err != nil || earlyPurge.Status != cr.StatusInvalid || earlyPurge.Reason == nil ||
+		*earlyPurge.Reason != cr.CodeInvalidTransition || earlyPurge.State != nil {
+		t.Fatalf("unexpected earlyPurge result: res=%+v err=%v", earlyPurge, err)
+	}
+
+	// AfterSend at boundary -> eligible & purged
+	eligible, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterSend, TTL: 60},
+		SentAt:          1000,
+		Now:             1060,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil || eligible.Status != cr.StatusContinue || eligible.State == nil ||
+		*eligible.State != cr.RetentionStateExpiredPurgeEligible {
+		t.Fatalf("unexpected eligible result: res=%+v err=%v", eligible, err)
+	}
+
+	purged, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterSend, TTL: 60},
+		SentAt:          1000,
+		Now:             1060,
+		RequestedAction: cr.RetentionActionPurge,
+	})
+	if err != nil || purged.Status != cr.StatusContinue || purged.State == nil ||
+		*purged.State != cr.RetentionStatePurged {
+		t.Fatalf("unexpected purged result: res=%+v err=%v", purged, err)
+	}
+
+	// AfterRead: unread stays retained, read + ttl purges
+	arUnread, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterRead, TTL: 30},
+		SentAt:          1000,
+		ReadAt:          nil,
+		Now:             5000,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil || arUnread.Status != cr.StatusContinue || arUnread.State == nil ||
+		*arUnread.State != cr.RetentionStateRetained {
+		t.Fatalf("unexpected arUnread result: res=%+v err=%v", arUnread, err)
+	}
+
+	readTick := int64(1020)
+	arPurge, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterRead, TTL: 30},
+		SentAt:          1000,
+		ReadAt:          &readTick,
+		Now:             1050,
+		RequestedAction: cr.RetentionActionPurge,
+	})
+	if err != nil || arPurge.Status != cr.StatusContinue || arPurge.State == nil ||
+		*arPurge.State != cr.RetentionStatePurged {
+		t.Fatalf("unexpected arPurge result: res=%+v err=%v", arPurge, err)
+	}
+
+	// ReputationEvidence: NoExpiry evaluate retained; expiry policy or purge -> INVALID / POLICY_MISMATCH
+	evEval, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassReputationEvidence,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry},
+		SentAt:          1000,
+		Now:             5000,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil || evEval.Status != cr.StatusContinue || evEval.State == nil ||
+		*evEval.State != cr.RetentionStateRetained {
+		t.Fatalf("unexpected evEval result: res=%+v err=%v", evEval, err)
+	}
+
+	evExpiry, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassReputationEvidence,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeAfterRead, TTL: 30},
+		SentAt:          1000,
+		ReadAt:          &readTick,
+		Now:             5000,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil || evExpiry.Status != cr.StatusInvalid || evExpiry.Reason == nil ||
+		*evExpiry.Reason != cr.CodePolicyMismatch || evExpiry.State != nil {
+		t.Fatalf("unexpected evExpiry result: res=%+v err=%v", evExpiry, err)
+	}
+
+	evPurge, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassReputationEvidence,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry},
+		SentAt:          1000,
+		Now:             5000,
+		RequestedAction: cr.RetentionActionPurge,
+	})
+	if err != nil || evPurge.Status != cr.StatusInvalid || evPurge.Reason == nil ||
+		*evPurge.Reason != cr.CodePolicyMismatch || evPurge.State != nil {
+		t.Fatalf("unexpected evPurge result: res=%+v err=%v", evPurge, err)
+	}
+
+	// Unsafe int -> INVALID / INVALID_ENCODING
+	unsafeRet, err := client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry},
+		SentAt:          cr.MaxSafeInt + 1,
+		Now:             cr.MaxSafeInt + 1,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if err != nil || unsafeRet.Status != cr.StatusInvalid || unsafeRet.Reason == nil ||
+		*unsafeRet.Reason != cr.CodeInvalidEncoding {
+		t.Fatalf("unexpected unsafeRet result: res=%+v err=%v", unsafeRet, err)
+	}
+
+	// AUD-006: embedded NUL & invalid UTF-8 rejected with CodeInvalidEncoding
+	var sdkErr *cr.SDKError
+	_, err = client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClass("conversational_message\x00x"),
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry},
+		SentAt:          1000,
+		Now:             1000,
+		RequestedAction: cr.RetentionActionEvaluate,
+	})
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for NUL record_class, got %v", err)
+	}
+
+	_, err = client.EvaluateRetention(cr.RetentionInput{
+		RecordClass:     cr.RecordClassConversationalMessage,
+		Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry},
+		SentAt:          1000,
+		Now:             1000,
+		RequestedAction: cr.RetentionAction("evaluate-\xff"),
+	})
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
+		t.Fatalf("expected INVALID_ENCODING for invalid UTF-8 action, got %v", err)
+	}
+}

@@ -34,6 +34,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -50,6 +51,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -202,7 +204,7 @@ class ChecksOnTemplates(unittest.TestCase):
         self.assert_violation(RUST_WF, "      - \"tests/**\"\n", "", "tests/**")
 
     def test_sdk_app_and_consumer_paths_required_for_each_trigger(self):
-        for path in ("sdk/**", "apps/**", "examples/**"):
+        for path in ("sdk/**", "apps/**", "examples/**", "experimental/**"):
             line = f'      - "{path}"\n'
             for trigger, offset in (("push", RUST_WF.index(line)), ("pull_request", RUST_WF.rindex(line))):
                 with self.subTest(path=path, trigger=trigger):
@@ -256,6 +258,15 @@ class ChecksOnTemplates(unittest.TestCase):
 class RealAndCliTests(unittest.TestCase):
     def test_real_workflows_pass(self):
         self.assertEqual(cw.check_dir(os.path.join(ROOT, ".github", "workflows")), [])
+
+    def test_real_rust_ci_includes_native_sdks_and_experimental_comms(self):
+        wf_path = os.path.join(ROOT, ".github", "workflows", "rust-ci.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            doc = cw.parse_subset(f.read())
+        self.assertIn("experimental/**", doc["on"]["push"]["paths"])
+        self.assertIn("experimental/**", doc["on"]["pull_request"]["paths"])
+        self.assertIn("native-sdks", doc["jobs"])
+        self.assertIn("experimental-comms", doc["jobs"])
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:

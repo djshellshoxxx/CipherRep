@@ -347,11 +347,59 @@ pub struct VaultCompartment {
     evidence: EvidenceLedger,
 }
 
+/// Decrypted conversational vault record prepared exclusively for encrypted snapshot export.
+///
+/// Full-capacity zeroizes plaintext on drop via [`PlaintextBuf`].
+pub(crate) struct DecryptedVaultRecord {
+    pub(crate) id: MessageId,
+    pub(crate) retention: RetentionPolicy,
+    pub(crate) sent_at: u64,
+    pub(crate) read_at: Option<u64>,
+    pub(crate) padding_block_size: Option<usize>,
+    pub(crate) plaintext: PlaintextBuf,
+}
+
+impl Zeroize for DecryptedVaultRecord {
+    fn zeroize(&mut self) {
+        self.plaintext.zeroize();
+    }
+}
+
+impl Drop for DecryptedVaultRecord {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for DecryptedVaultRecord {}
+
+/// Borrowed message record slice decoded directly from an authenticated snapshot [`PlaintextBuf`]
+/// for re-sealing into [`VaultCompartment`] without intermediate unzeroized heap copies.
+pub(crate) struct RestoredMessageInput<'a> {
+    pub(crate) id: MessageId,
+    pub(crate) retention: RetentionPolicy,
+    pub(crate) sent_at: u64,
+    pub(crate) read_at: Option<u64>,
+    pub(crate) padding_block_size: Option<usize>,
+    pub(crate) plaintext: &'a [u8],
+}
+
 impl VaultCompartment {
     /// Constructs a new vault compartment with a purpose-specific master storage key.
     ///
     /// Rejects all-zero keys fail-closed.
     pub fn new(storage_master_key: SecretKey) -> Result<Self, CommsError> {
+        Self::new_with_evidence(storage_master_key, EvidenceLedger::default())
+    }
+
+    /// Constructs a vault compartment pairing a purpose-specific master storage key with an
+    /// independently maintained or restored [`EvidenceLedger`].
+    ///
+    /// Rejects all-zero storage keys fail-closed.
+    pub fn new_with_evidence(
+        storage_master_key: SecretKey,
+        evidence: EvidenceLedger,
+    ) -> Result<Self, CommsError> {
         if storage_master_key.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
@@ -359,7 +407,7 @@ impl VaultCompartment {
             storage_master_key,
             storage_counter: 0,
             messages: BTreeMap::new(),
-            evidence: EvidenceLedger::default(),
+            evidence,
         })
     }
 
@@ -546,6 +594,158 @@ impl VaultCompartment {
     #[must_use]
     pub fn evidence_ledger(&self) -> &EvidenceLedger {
         &self.evidence
+    }
+
+    /// Decrypts all stored conversational messages into zeroizing [`DecryptedVaultRecord`]s
+    /// exclusively for authenticated encrypted snapshot export.
+    pub(crate) fn export_decrypted_records(&self) -> Result<Vec<DecryptedVaultRecord>, CommsError> {
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        let mut records = Vec::with_capacity(self.messages.len());
+        for entry in self.messages.values() {
+            let aad = vault_message_aad(
+                entry.id,
+                entry.sent_at,
+                entry.retention,
+                entry.padding_block_size,
+            )?;
+            let plaintext = match entry.padding_block_size {
+                Some(bs) => open_padded(
+                    suite,
+                    &entry.per_message_key,
+                    entry.nonce.as_slice(),
+                    entry.ciphertext.as_slice(),
+                    &aad,
+                    bs,
+                )?,
+                None => aead_decrypt(
+                    suite,
+                    &entry.per_message_key,
+                    entry.nonce.as_slice(),
+                    entry.ciphertext.as_slice(),
+                    &aad,
+                )?,
+            };
+            records.push(DecryptedVaultRecord {
+                id: entry.id,
+                retention: entry.retention,
+                sent_at: entry.sent_at,
+                read_at: entry.read_at,
+                padding_block_size: entry.padding_block_size,
+                plaintext,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Seals a single restored message into a heap-pinned `Box<StoredMessage>` entry.
+    pub(crate) fn store_restored_message(
+        &mut self,
+        input: &RestoredMessageInput<'_>,
+    ) -> Result<(), CommsError> {
+        if let Some(read_ts) = input.read_at
+            && read_ts < input.sent_at
+        {
+            return Err(CommsError::InvalidSnapshot);
+        }
+        self.store_message(
+            input.id,
+            input.plaintext,
+            input.retention,
+            input.sent_at,
+            input.padding_block_size,
+        )?;
+        if let Some(entry) = self.messages.get_mut(&input.id) {
+            entry.read_at = input.read_at;
+        }
+        Ok(())
+    }
+
+    /// Transactionally replaces ONLY conversational messages from restored snapshot inputs,
+    /// advancing `storage_counter` monotonically to prevent per-message key/nonce reuse,
+    /// zeroizing superseded entries, immediately running `purge_expired(restore_now)`, and
+    /// leaving `self.evidence` completely untouched.
+    pub(crate) fn replace_messages_transactionally(
+        &mut self,
+        inputs: &[RestoredMessageInput<'_>],
+        restore_now: u64,
+    ) -> Result<PurgeReport, CommsError> {
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        let mut trial_counter = self.storage_counter;
+        let mut new_messages: BTreeMap<MessageId, Box<StoredMessage>> = BTreeMap::new();
+
+        for input in inputs {
+            input.retention.validate()?;
+            if let Some(bs) = input.padding_block_size {
+                validate_block_size(bs)?;
+            }
+            if let Some(read_ts) = input.read_at
+                && read_ts < input.sent_at
+            {
+                return Err(CommsError::InvalidSnapshot);
+            }
+            if new_messages.contains_key(&input.id) {
+                return Err(CommsError::InvalidSnapshot);
+            }
+            let next_counter = trial_counter
+                .checked_add(1)
+                .ok_or(CommsError::CounterOverflow)?;
+            let (per_message_key, nonce) = derive_storage_entry_key_and_nonce(
+                &self.storage_master_key,
+                input.id,
+                trial_counter,
+            )?;
+            let aad = vault_message_aad(
+                input.id,
+                input.sent_at,
+                input.retention,
+                input.padding_block_size,
+            )?;
+            let ct = match input.padding_block_size {
+                Some(bs) => seal_padded(
+                    suite,
+                    &per_message_key,
+                    nonce.as_slice(),
+                    input.plaintext,
+                    &aad,
+                    bs,
+                )?,
+                None => aead_encrypt(
+                    suite,
+                    &per_message_key,
+                    nonce.as_slice(),
+                    input.plaintext,
+                    &aad,
+                )?,
+            };
+            trial_counter = next_counter;
+            new_messages.insert(
+                input.id,
+                Box::new(StoredMessage {
+                    id: input.id,
+                    retention: input.retention,
+                    sent_at: input.sent_at,
+                    read_at: input.read_at,
+                    padding_block_size: input.padding_block_size,
+                    per_message_key,
+                    nonce,
+                    ciphertext: Zeroizing::new(ct),
+                }),
+            );
+        }
+
+        for entry in self.messages.values_mut() {
+            entry.zeroize();
+        }
+        self.messages = new_messages;
+        self.storage_counter = trial_counter;
+        Ok(self.purge_expired(restore_now))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn message_entry_ptr(&self, id: &MessageId) -> Option<usize> {
+        self.messages
+            .get(id)
+            .map(|boxed| core::ptr::from_ref(boxed.as_ref()) as usize)
     }
 }
 

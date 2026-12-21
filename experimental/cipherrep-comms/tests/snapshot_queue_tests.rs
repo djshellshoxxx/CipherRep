@@ -1,0 +1,1067 @@
+//! Comprehensive TDD tests for encrypted compartment snapshots, expiry across restart,
+//! backup rollback detection, bounded ciphertext-only offline queues, and clock uncertainty
+//! (`snapshot.rs`, `queue.rs`, `CR-COM-001`).
+
+mod common;
+
+use cipherrep_comms::CommsError;
+use cipherrep_comms::aead::{DEFAULT_PADDING_BLOCK_SIZE, SecretKey};
+use cipherrep_comms::queue::{OfflineQueue, QueuedEnvelope, QueuedPayload};
+use cipherrep_comms::ratchet::{FsSession, RatchetKeyPair, StaticPskSession};
+use cipherrep_comms::retention::{
+    EvidenceId, EvidenceLedger, MessageId, ReputationEvidenceRecord, RetentionPolicy,
+    VaultCompartment,
+};
+use cipherrep_comms::snapshot::{
+    EVIDENCE_SNAPSHOT_DOMAIN, EncryptedEvidenceSnapshot, EncryptedVaultSnapshot,
+    EvidenceRestoreReport, VAULT_SNAPSHOT_DOMAIN, VaultRestoreReport,
+};
+use cipherrep_comms::suite::{CommSuite, PLAINTEXT_WIRE_ID, PROTOCOL_VERSION, SuitePolicy};
+use common::DeterministicTestRng;
+
+fn sample_evidence(id_byte: u8, recorded_at: u64) -> ReputationEvidenceRecord {
+    ReputationEvidenceRecord {
+        evidence_id: EvidenceId([id_byte; 16]),
+        recorded_at,
+        domain_id: format!("marketplace.rating.v0.{id_byte}"),
+        payload_digest: [id_byte.wrapping_add(0x11); 32],
+        opaque_payload: vec![0xCA, 0xFE, 0xBA, id_byte],
+    }
+}
+
+fn establish_fs_pair(
+    suite: CommSuite,
+    seed: u8,
+) -> Result<
+    (
+        FsSession,
+        FsSession,
+        DeterministicTestRng,
+        DeterministicTestRng,
+    ),
+    CommsError,
+> {
+    let mut alice_rng = DeterministicTestRng::from_seed([seed; 32]);
+    let mut bob_rng = DeterministicTestRng::from_seed([seed.wrapping_add(1); 32]);
+
+    let alice_init = RatchetKeyPair::generate(&mut alice_rng);
+    let bob_init = RatchetKeyPair::generate(&mut bob_rng);
+    let shared_a = alice_init.diffie_hellman_checked(&bob_init.public_bytes())?;
+    let shared_b = bob_init.diffie_hellman_checked(&alice_init.public_bytes())?;
+    assert_eq!(shared_a, shared_b);
+
+    let bob_ratchet = RatchetKeyPair::generate(&mut bob_rng);
+    let bob_pub = bob_ratchet.public_bytes();
+
+    let conv = b"conv-qual-snapshot-queue".to_vec();
+    let alice = FsSession::init_initiator(
+        suite,
+        conv.clone(),
+        b"alice".to_vec(),
+        &shared_a,
+        bob_pub,
+        &mut alice_rng,
+    )?;
+    let bob = FsSession::init_responder(suite, conv, b"bob".to_vec(), &shared_b, bob_ratchet)?;
+    Ok((alice, bob, alice_rng, bob_rng))
+}
+
+#[test]
+fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserves_evidence()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x21u8; 32]);
+    let backup_key = SecretKey::from_bytes([0xA1u8; 32]);
+    let storage_key_v1 = SecretKey::from_bytes([0x11u8; 32]);
+    let storage_key_v2 = SecretKey::from_bytes([0x22u8; 32]);
+
+    let ev1 = sample_evidence(1, 900);
+    let ev2 = sample_evidence(2, 950);
+    let ev3 = sample_evidence(3, 1_000);
+
+    let id_send_exp = MessageId([0x01u8; 16]);
+    let id_send_live = MessageId([0x02u8; 16]);
+    let id_read_exp = MessageId([0x03u8; 16]);
+    let id_read_unread = MessageId([0x04u8; 16]);
+    let id_read_live = MessageId([0x05u8; 16]);
+    let id_no_expiry = MessageId([0x06u8; 16]);
+
+    let (vault_bytes, evidence_bytes) = {
+        let mut vault = VaultCompartment::new(storage_key_v1)?;
+        vault.record_evidence(ev1.clone())?;
+        vault.record_evidence(ev2.clone())?;
+        vault.record_evidence(ev3.clone())?;
+
+        vault.store_message(
+            id_send_exp,
+            b"after-send-expired-while-offline",
+            RetentionPolicy::AfterSend { ttl_secs: 60 },
+            1_000,
+            None,
+        )?;
+        vault.store_message(
+            id_send_live,
+            b"after-send-still-live-after-restart",
+            RetentionPolicy::AfterSend { ttl_secs: 300 },
+            1_000,
+            Some(DEFAULT_PADDING_BLOCK_SIZE),
+        )?;
+        vault.store_message(
+            id_read_exp,
+            b"after-read-expired-while-offline",
+            RetentionPolicy::AfterRead { ttl_secs: 30 },
+            1_000,
+            None,
+        )?;
+        vault.mark_read(&id_read_exp, 1_020)?; // expires at 1_050
+
+        vault.store_message(
+            id_read_unread,
+            b"after-read-never-opened-yet",
+            RetentionPolicy::AfterRead { ttl_secs: 30 },
+            1_000,
+            Some(64),
+        )?;
+        vault.store_message(
+            id_read_live,
+            b"after-read-timer-persists-across-restart",
+            RetentionPolicy::AfterRead { ttl_secs: 100 },
+            1_000,
+            None,
+        )?;
+        vault.mark_read(&id_read_live, 1_020)?; // expires at 1_120
+
+        vault.store_message(
+            id_no_expiry,
+            b"permanent-conversational-note",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            Some(64),
+        )?;
+
+        let vault_snap = vault.export_snapshot(
+            &backup_key,
+            1,
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            &mut rng,
+        )?;
+        let evidence_snap = vault.evidence_ledger().export_snapshot(
+            &backup_key,
+            1,
+            CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+            &mut rng,
+        )?;
+        assert_eq!(vault_snap.record_count, 6);
+        assert_eq!(evidence_snap.record_count, 3);
+
+        (vault_snap.to_bytes()?, evidence_snap.to_bytes()?)
+    }; // Original `vault` dropped and zeroized here (simulated process restart).
+
+    let parsed_vault_snap = EncryptedVaultSnapshot::from_bytes(&vault_bytes)?;
+    let parsed_evidence_snap = EncryptedEvidenceSnapshot::from_bytes(&evidence_bytes)?;
+
+    // Restart occurs at restore_now = 1_100:
+    // - id_send_exp (1_000 + 60 = 1_060) and id_read_exp (1_020 + 30 = 1_050) MUST be purged BEFORE return!
+    let (mut restored_vault, vault_report) = VaultCompartment::import_snapshot(
+        &parsed_vault_snap,
+        &backup_key,
+        storage_key_v2,
+        1,
+        1_100,
+    )?;
+    assert_eq!(
+        vault_report,
+        VaultRestoreReport {
+            generation: 1,
+            restored_count: 4,
+            purged_on_restore: 2,
+        }
+    );
+    assert_eq!(restored_vault.message_count(), 4);
+
+    // Expired messages cannot be decrypted after restart.
+    assert!(!restored_vault.contains_message(&id_send_exp));
+    assert!(!restored_vault.contains_message(&id_read_exp));
+    assert_eq!(
+        restored_vault.read_message(&id_send_exp, 1_100),
+        Err(CommsError::MessageNotFound)
+    );
+    assert_eq!(
+        restored_vault.read_message(&id_read_exp, 1_100),
+        Err(CommsError::MessageNotFound)
+    );
+
+    // Non-expired messages decrypt cleanly under the newly rotated storage key.
+    assert_eq!(
+        restored_vault
+            .read_message(&id_send_live, 1_100)?
+            .as_slice(),
+        b"after-send-still-live-after-restart"
+    );
+    assert_eq!(
+        restored_vault
+            .read_message(&id_read_unread, 1_100)?
+            .as_slice(),
+        b"after-read-never-opened-yet"
+    );
+    assert_eq!(
+        restored_vault
+            .read_message(&id_read_live, 1_119)?
+            .as_slice(),
+        b"after-read-timer-persists-across-restart"
+    );
+    assert_eq!(
+        restored_vault
+            .read_message(&id_no_expiry, 1_100)?
+            .as_slice(),
+        b"permanent-conversational-note"
+    );
+
+    // Latched first-read timestamp (1_020) persisted across restart -> expires at 1_120!
+    assert_eq!(
+        restored_vault.read_message(&id_read_live, 1_120),
+        Err(CommsError::MessageExpired)
+    );
+
+    // Unread AfterRead message stays readable far later until first read, then expires on schedule.
+    assert_eq!(
+        restored_vault
+            .read_message(&id_read_unread, 5_000)?
+            .as_slice(),
+        b"after-read-never-opened-yet"
+    );
+    restored_vault.mark_read(&id_read_unread, 5_000)?;
+    assert_eq!(
+        restored_vault
+            .read_message(&id_read_unread, 5_029)?
+            .as_slice(),
+        b"after-read-never-opened-yet"
+    );
+    assert_eq!(
+        restored_vault.read_message(&id_read_unread, 5_030),
+        Err(CommsError::MessageExpired)
+    );
+
+    // Independently restore EvidenceLedger and verify 100% bit-exact preservation.
+    let (restored_evidence, ev_report) =
+        EvidenceLedger::import_snapshot(&parsed_evidence_snap, &backup_key, 1, 3)?;
+    assert_eq!(
+        ev_report,
+        EvidenceRestoreReport {
+            generation: 1,
+            restored_count: 3,
+        }
+    );
+    assert_eq!(restored_evidence.len(), 3);
+    assert_eq!(restored_evidence.get(&ev1.evidence_id), Some(&ev1));
+    assert_eq!(restored_evidence.get(&ev2.evidence_id), Some(&ev2));
+    assert_eq!(restored_evidence.get(&ev3.evidence_id), Some(&ev3));
+
+    // Empty vault and empty evidence snapshots also roundtrip cleanly.
+    let empty_vault = VaultCompartment::new(SecretKey::from_bytes([0x33u8; 32]))?;
+    let empty_v_snap = empty_vault.export_snapshot(
+        &backup_key,
+        0,
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        &mut rng,
+    )?;
+    let (empty_v_restored, empty_v_report) = VaultCompartment::import_snapshot(
+        &EncryptedVaultSnapshot::from_bytes(&empty_v_snap.to_bytes()?)?,
+        &backup_key,
+        SecretKey::from_bytes([0x44u8; 32]),
+        0,
+        0,
+    )?;
+    assert_eq!(empty_v_restored.message_count(), 0);
+    assert_eq!(
+        empty_v_report,
+        VaultRestoreReport {
+            generation: 0,
+            restored_count: 0,
+            purged_on_restore: 0,
+        }
+    );
+
+    let empty_ledger = EvidenceLedger::default();
+    let empty_e_snap = empty_ledger.export_snapshot(
+        &backup_key,
+        0,
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        &mut rng,
+    )?;
+    let (empty_e_restored, empty_e_report) = EvidenceLedger::import_snapshot(
+        &EncryptedEvidenceSnapshot::from_bytes(&empty_e_snap.to_bytes()?)?,
+        &backup_key,
+        0,
+        0,
+    )?;
+    assert!(empty_e_restored.is_empty());
+    assert_eq!(
+        empty_e_report,
+        EvidenceRestoreReport {
+            generation: 0,
+            restored_count: 0,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn restoring_older_or_purged_vault_snapshot_never_deletes_or_modifies_evidence()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x44u8; 32]);
+    let backup_key = SecretKey::from_bytes([0xB2u8; 32]);
+    let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+    let ev1 = sample_evidence(10, 1_000);
+    let ev2 = sample_evidence(11, 1_010);
+    let ev3 = sample_evidence(12, 1_020);
+    let ev4 = sample_evidence(13, 1_030);
+
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]))?;
+    vault.record_evidence(ev1.clone())?;
+    vault.record_evidence(ev2.clone())?;
+
+    let m1 = MessageId([0xA1u8; 16]);
+    let m2 = MessageId([0xA2u8; 16]);
+    vault.store_message(
+        m1,
+        b"gen1-msg-1",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_000,
+        None,
+    )?;
+    vault.store_message(m2, b"gen1-msg-2", RetentionPolicy::NoExpiry, 1_000, None)?;
+    let snap_gen1 = vault.export_snapshot(&backup_key, 1, suite, &mut rng)?;
+
+    // Record more immutable evidence, purge expired m1, and export gen2 snapshot.
+    vault.record_evidence(ev3.clone())?;
+    vault.record_evidence(ev4.clone())?;
+    let purge = vault.purge_expired(1_060);
+    assert_eq!(purge.purged_messages, 1);
+    assert_eq!(purge.untouched_evidence_records, 4);
+    let snap_gen2 = vault.export_snapshot(&backup_key, 2, suite, &mut rng)?;
+
+    // Restoring gen2 snapshot (1 message) leaves all 4 evidence records completely untouched.
+    let rep2 = vault.restore_messages_from_snapshot(&snap_gen2, &backup_key, 2, 1_070)?;
+    assert_eq!(rep2.restored_count, 1);
+    assert_eq!(rep2.purged_on_restore, 0);
+    assert_eq!(vault.evidence_ledger().len(), 4);
+
+    // Restoring older gen1 snapshot (when caller explicitly allows min_gen = 1) restores gen1
+    // messages (purging expired m1 at 1_070) and STILL leaves ALL 4 evidence records intact!
+    let rep1 = vault.restore_messages_from_snapshot(&snap_gen1, &backup_key, 1, 1_070)?;
+    assert_eq!(rep1.restored_count, 1);
+    assert_eq!(rep1.purged_on_restore, 1);
+    assert_eq!(vault.evidence_ledger().len(), 4);
+    for ev in [&ev1, &ev2, &ev3, &ev4] {
+        assert_eq!(vault.evidence_ledger().get(&ev.evidence_id), Some(ev));
+    }
+
+    // Failed restore (rollback rejected) is transactional: preserves both messages and evidence!
+    assert_eq!(
+        vault.restore_messages_from_snapshot(&snap_gen1, &backup_key, 2, 1_070),
+        Err(CommsError::SnapshotRollbackRejected)
+    );
+    assert_eq!(vault.read_message(&m2, 1_070)?.as_slice(), b"gen1-msg-2");
+    assert_eq!(vault.evidence_ledger().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn snapshot_rollback_protection_and_evidence_monotonicity_fail_closed() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x66u8; 32]);
+    let backup_key = SecretKey::from_bytes([0xC3u8; 32]);
+    let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+    // 1. Vault rollback rejection.
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x77u8; 32]))?;
+    vault.store_message(
+        MessageId([0x10u8; 16]),
+        b"state-gen-5",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    let v_snap_gen5 = vault.export_snapshot(&backup_key, 5, suite, &mut rng)?;
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &v_snap_gen5,
+            &backup_key,
+            SecretKey::from_bytes([0x88u8; 32]),
+            6,
+            1_010,
+        )
+        .err(),
+        Some(CommsError::SnapshotRollbackRejected)
+    );
+
+    // 2. Evidence rollback rejection + record-count truncation rejection.
+    let ev1 = sample_evidence(21, 1_000);
+    let ev2 = sample_evidence(22, 1_010);
+    let ev3 = sample_evidence(23, 1_020);
+
+    let mut ledger_small = EvidenceLedger::default();
+    ledger_small.append(ev1.clone())?;
+    let ev_snap_gen3_1rec = ledger_small.export_snapshot(&backup_key, 3, suite, &mut rng)?;
+    // Higher generation (10) but TRUNCATED to 1 record!
+    let ev_snap_gen10_truncated = ledger_small.export_snapshot(&backup_key, 10, suite, &mut rng)?;
+
+    let mut ledger_full = EvidenceLedger::default();
+    ledger_full.append(ev1.clone())?;
+    ledger_full.append(ev2.clone())?;
+    let ev_snap_gen5_2rec = ledger_full.export_snapshot(&backup_key, 5, suite, &mut rng)?;
+
+    // Rollback generation rejected.
+    assert_eq!(
+        EvidenceLedger::import_snapshot(&ev_snap_gen3_1rec, &backup_key, 4, 1).err(),
+        Some(CommsError::SnapshotRollbackRejected)
+    );
+    // Truncated record count rejected even when generation >= min_accepted_generation!
+    assert_eq!(
+        EvidenceLedger::import_snapshot(&ev_snap_gen10_truncated, &backup_key, 5, 2).err(),
+        Some(CommsError::EvidenceImmutabilityViolation)
+    );
+
+    // 3. Monotonic restore on live EvidenceLedger rejects both missing and tampered prior records!
+    let mut forged_same_count = EvidenceLedger::default();
+    forged_same_count.append(ev1.clone())?;
+    let mut altered_ev2 = ev2.clone();
+    altered_ev2.opaque_payload = vec![0x00, 0x00, 0x00, 0x00];
+    forged_same_count.append(altered_ev2)?;
+    let ev_snap_gen11_altered =
+        forged_same_count.export_snapshot(&backup_key, 11, suite, &mut rng)?;
+
+    assert_eq!(
+        ledger_full.restore_monotonic_from_snapshot(&ev_snap_gen11_altered, &backup_key, 5),
+        Err(CommsError::EvidenceImmutabilityViolation)
+    );
+    // Original ledger_full was NOT modified!
+    assert_eq!(ledger_full.get(&ev2.evidence_id), Some(&ev2));
+
+    // Strict superset snapshot at generation 12 succeeds!
+    let mut ledger_superset = EvidenceLedger::default();
+    ledger_superset.append(ev1.clone())?;
+    ledger_superset.append(ev2.clone())?;
+    ledger_superset.append(ev3.clone())?;
+    let ev_snap_gen12_superset =
+        ledger_superset.export_snapshot(&backup_key, 12, suite, &mut rng)?;
+
+    let report =
+        ledger_full.restore_monotonic_from_snapshot(&ev_snap_gen12_superset, &backup_key, 5)?;
+    assert_eq!(
+        report,
+        EvidenceRestoreReport {
+            generation: 12,
+            restored_count: 3,
+        }
+    );
+    assert_eq!(ledger_full.len(), 3);
+    assert_eq!(ledger_full.get(&ev3.evidence_id), Some(&ev3));
+
+    // And the earlier gen 5 snapshot is now rejected as a rollback!
+    assert_eq!(
+        ledger_full.restore_monotonic_from_snapshot(&ev_snap_gen5_2rec, &backup_key, 12),
+        Err(CommsError::SnapshotRollbackRejected)
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Result<(), CommsError>
+{
+    let mut rng = DeterministicTestRng::from_seed([0x88u8; 32]);
+    let backup_key = SecretKey::from_bytes([0xD4u8; 32]);
+    let wrong_key = SecretKey::from_bytes([0xD5u8; 32]);
+    let zero_key = SecretKey::from_bytes([0u8; 32]);
+    let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x99u8; 32]))?;
+    vault.store_message(
+        MessageId([0x33u8; 16]),
+        b"top-secret-vault-payload",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    vault.record_evidence(sample_evidence(0x44, 1_000))?;
+
+    let vault_snap = vault.export_snapshot(&backup_key, 7, suite, &mut rng)?;
+    let evidence_snap = vault
+        .evidence_ledger()
+        .export_snapshot(&backup_key, 7, suite, &mut rng)?;
+
+    let vault_bytes = vault_snap.to_bytes()?;
+    let evidence_bytes = evidence_snap.to_bytes()?;
+
+    // 1. Wire-level cross-compartment domain mismatch.
+    assert_eq!(
+        EncryptedVaultSnapshot::from_bytes(&evidence_bytes),
+        Err(CommsError::SnapshotDomainMismatch)
+    );
+    assert_eq!(
+        EncryptedEvidenceSnapshot::from_bytes(&vault_bytes),
+        Err(CommsError::SnapshotDomainMismatch)
+    );
+
+    // 2. Struct-level domain field mismatch.
+    let mut wrong_domain_v = vault_snap.clone();
+    wrong_domain_v.domain = EVIDENCE_SNAPSHOT_DOMAIN.to_string();
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &wrong_domain_v,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::SnapshotDomainMismatch)
+    );
+
+    // 3. Cryptographic domain separation (even if domain string is forged to match target!).
+    let forged_vault_from_evidence = EncryptedVaultSnapshot {
+        domain: VAULT_SNAPSHOT_DOMAIN.to_string(),
+        protocol_version: evidence_snap.protocol_version,
+        suite: evidence_snap.suite,
+        generation: evidence_snap.generation,
+        record_count: evidence_snap.record_count,
+        nonce: evidence_snap.nonce,
+        ciphertext: evidence_snap.ciphertext.clone(),
+    };
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &forged_vault_from_evidence,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    let forged_evidence_from_vault = EncryptedEvidenceSnapshot {
+        domain: EVIDENCE_SNAPSHOT_DOMAIN.to_string(),
+        protocol_version: vault_snap.protocol_version,
+        suite: vault_snap.suite,
+        generation: vault_snap.generation,
+        record_count: vault_snap.record_count,
+        nonce: vault_snap.nonce,
+        ciphertext: vault_snap.ciphertext.clone(),
+    };
+    assert_eq!(
+        EvidenceLedger::import_snapshot(&forged_evidence_from_vault, &backup_key, 1, 0).err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    // 4. Tampered ciphertext, generation (trying to bypass rollback!), suite, record_count, nonce, wrong key.
+    let mut bad_ct = vault_snap.clone();
+    if let Some(first) = bad_ct.ciphertext.first_mut() {
+        *first ^= 0x01;
+    }
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bad_ct,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    let mut bumped_gen = vault_snap.clone();
+    bumped_gen.generation = 999;
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bumped_gen,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            999,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    let mut bad_suite = vault_snap.clone();
+    bad_suite.suite = CommSuite::Aes256GcmX25519HkdfSha256V0Exp;
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bad_suite,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    let mut bad_count = vault_snap.clone();
+    bad_count.record_count = 2;
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bad_count,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    let mut bad_nonce = vault_snap.clone();
+    if let Some(first) = bad_nonce.nonce.first_mut() {
+        *first ^= 0x80;
+    }
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bad_nonce,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &vault_snap,
+            &wrong_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::AuthenticationFailed)
+    );
+
+    // 5. All-zero keys & unsupported protocol version.
+    assert_eq!(
+        vault.export_snapshot(&zero_key, 8, suite, &mut rng),
+        Err(CommsError::WeakOrLowOrderKey)
+    );
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &vault_snap,
+            &backup_key,
+            SecretKey::from_bytes([0u8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::WeakOrLowOrderKey)
+    );
+
+    let mut bad_ver = vault_snap.clone();
+    bad_ver.protocol_version = PROTOCOL_VERSION + 1;
+    assert_eq!(
+        VaultCompartment::import_snapshot(
+            &bad_ver,
+            &backup_key,
+            SecretKey::from_bytes([0xAAu8; 32]),
+            1,
+            1_000,
+        )
+        .err(),
+        Some(CommsError::UnsupportedProtocolVersion)
+    );
+
+    // 6. Wire truncation, trailing garbage, and plaintext suite wire ID injection.
+    if let Some(truncated) = vault_bytes.get(..vault_bytes.len().saturating_sub(1)) {
+        assert_eq!(
+            EncryptedVaultSnapshot::from_bytes(truncated),
+            Err(CommsError::InvalidSnapshot)
+        );
+    }
+    let mut with_trailing = vault_bytes.clone();
+    with_trailing.push(0x00);
+    assert_eq!(
+        EncryptedVaultSnapshot::from_bytes(&with_trailing),
+        Err(CommsError::InvalidSnapshot)
+    );
+
+    // Patch suite_wire_id offset: 2 (domain_len) + domain.len() + 2 (protocol_version).
+    let mut plaintext_suite_bytes = vault_bytes;
+    let suite_offset = 2 + VAULT_SNAPSHOT_DOMAIN.len() + 2;
+    if let Some(suite_slot) = plaintext_suite_bytes.get_mut(suite_offset..suite_offset + 2) {
+        suite_slot.copy_from_slice(&PLAINTEXT_WIRE_ID.to_be_bytes());
+    }
+    assert_eq!(
+        EncryptedVaultSnapshot::from_bytes(&plaintext_suite_bytes),
+        Err(CommsError::PlaintextFallbackForbidden)
+    );
+
+    // 7. Redacted Debug never dumps ciphertext bytes or plaintext.
+    let v_dbg = format!("{vault_snap:?}");
+    let e_dbg = format!("{evidence_snap:?}");
+    assert!(v_dbg.contains("REDACTED"));
+    assert!(e_dbg.contains("REDACTED"));
+    assert!(!v_dbg.contains("top-secret-vault-payload"));
+    Ok(())
+}
+
+#[test]
+fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_fs_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 0x30)?;
+
+    // Zero-capacity queue always fails closed with QueueFull.
+    let mut zero_q = OfflineQueue::new(0);
+    let m_zero = alice.encrypt(b"cannot-fit", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    assert_eq!(
+        zero_q.enqueue_ratchet(MessageId([0xF0u8; 16]), m_zero.clone(), 1_000),
+        Err(CommsError::QueueFull)
+    );
+    // Deliver m_zero directly so Bob stays in sync before main queue test.
+    assert_eq!(bob.decrypt(&m_zero)?.as_slice(), b"cannot-fit");
+
+    // Bounded queue of capacity 3.
+    let mut queue = OfflineQueue::new(3);
+    assert_eq!(queue.max_queue_len(), 3);
+    assert!(queue.is_empty());
+
+    let m1 = alice.encrypt(
+        b"ephemeral-short-after-send",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        Some(64),
+        &mut a_rng,
+    )?;
+    let m2 = alice.encrypt(
+        b"unread-after-read-must-survive-queue",
+        RetentionPolicy::AfterRead { ttl_secs: 10 },
+        None,
+        &mut a_rng,
+    )?;
+    let m3 = alice.encrypt(
+        b"no-expiry-must-survive-queue",
+        RetentionPolicy::NoExpiry,
+        Some(128),
+        &mut a_rng,
+    )?;
+    let m4 = alice.encrypt(
+        b"fourth-message-waits-for-slot",
+        RetentionPolicy::AfterSend { ttl_secs: 500 },
+        None,
+        &mut a_rng,
+    )?;
+
+    let id1 = MessageId([1u8; 16]);
+    let id2 = MessageId([2u8; 16]);
+    let id3 = MessageId([3u8; 16]);
+    let id4 = MessageId([4u8; 16]);
+
+    // Mismatched retention metadata vs authenticated header fails closed!
+    assert_eq!(
+        queue.enqueue(QueuedEnvelope {
+            id: id1,
+            payload: QueuedPayload::Ratchet(m1.clone()),
+            retention: RetentionPolicy::NoExpiry,
+            sent_at: 1_000,
+        }),
+        Err(CommsError::InvalidRetentionPolicy)
+    );
+
+    queue.enqueue_ratchet(id1, m1.clone(), 1_000)?;
+    // Duplicate ID rejected immediately.
+    assert_eq!(
+        queue.enqueue_ratchet(id1, m1.clone(), 1_000),
+        Err(CommsError::DuplicateMessageId)
+    );
+
+    queue.enqueue_ratchet(id2, m2, 1_000)?;
+    queue.enqueue_ratchet(id3, m3, 1_000)?;
+    assert_eq!(queue.len(), 3);
+
+    // Queue full rejects new message, while duplicate ID still reports DuplicateMessageId.
+    assert_eq!(
+        queue.enqueue_ratchet(id4, m4.clone(), 1_000),
+        Err(CommsError::QueueFull)
+    );
+    assert_eq!(
+        queue.enqueue_ratchet(id2, m1, 1_000),
+        Err(CommsError::DuplicateMessageId)
+    );
+
+    // Redacted Debug never dumps raw ciphertext bytes or plaintext.
+    let q_dbg = format!("{queue:?}");
+    assert!(q_dbg.contains("REDACTED"));
+    assert!(!q_dbg.contains("ephemeral-short-after-send"));
+
+    // At t = 1_060: m1 (AfterSend 60) expires while peer is offline!
+    // prune_expired drops ONLY m1 BEFORE transmission; unread AfterRead (m2) and NoExpiry (m3) survive!
+    let pruned = queue.prune_expired(1_060);
+    assert_eq!(pruned, 1);
+    assert_eq!(queue.len(), 2);
+    assert!(!queue.contains(&id1));
+    assert!(queue.contains(&id2));
+    assert!(queue.contains(&id3));
+
+    // Slot freed by pruning allows enqueuing m4!
+    queue.enqueue_ratchet(id4, m4, 1_060)?;
+    assert_eq!(queue.len(), 3);
+
+    // Enqueue and test automatic skip-on-pop: advance to t = 1_600 so m4 expires too if popped then.
+    // First pop at t = 1_100 delivers id2, id3, id4 in strict FIFO order!
+    let env2 = queue
+        .pop_next_deliverable(1_100)
+        .ok_or(CommsError::MessageNotFound)?;
+    assert_eq!(env2.id, id2);
+    let env2_dbg = format!("{env2:?}");
+    assert!(env2_dbg.contains("REDACTED"));
+
+    let env3 = queue
+        .pop_next_deliverable(1_100)
+        .ok_or(CommsError::MessageNotFound)?;
+    assert_eq!(env3.id, id3);
+
+    // Advance past m4's expiry (1_060 + 500 = 1_560): pop_next_deliverable skips expired m4 automatically!
+    assert!(queue.pop_next_deliverable(1_560).is_none());
+    assert!(queue.is_empty());
+
+    // Deliver env2 and env3 into live FsSession Bob (even though m1 was skipped/pruned before delivery!).
+    if let QueuedPayload::Ratchet(ref msg2) = env2.payload {
+        assert_eq!(
+            bob.decrypt(msg2)?.as_slice(),
+            b"unread-after-read-must-survive-queue"
+        );
+        // Replay on re-delivery MUST fail closed!
+        assert_eq!(bob.decrypt(msg2), Err(CommsError::ReplayDetected));
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+
+    if let QueuedPayload::Ratchet(ref msg3) = env3.payload {
+        assert_eq!(
+            bob.decrypt(msg3)?.as_slice(),
+            b"no-expiry-must-survive-queue"
+        );
+        assert_eq!(bob.decrypt(msg3), Err(CommsError::ReplayDetected));
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+
+    // Also verify StaticPskMessage works cleanly through OfflineQueue!
+    let psk_policy = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let psk_a = SecretKey::from_bytes([0x7Au8; 32]);
+    let psk_b = SecretKey::from_bytes([0x7Au8; 32]);
+    let mut s_alice =
+        StaticPskSession::new(&psk_policy, b"psk-conv".to_vec(), b"alice".to_vec(), psk_a)?;
+    let mut s_bob =
+        StaticPskSession::new(&psk_policy, b"psk-conv".to_vec(), b"bob".to_vec(), psk_b)?;
+
+    let psk_exp = s_alice.encrypt(
+        b"psk-expired",
+        RetentionPolicy::AfterSend { ttl_secs: 15 },
+        None,
+    )?;
+    let psk_live = s_alice.encrypt(b"psk-delivered", RetentionPolicy::NoExpiry, Some(64))?;
+
+    queue.enqueue_static_psk(MessageId([0xB1u8; 16]), psk_exp, 2_000)?;
+    queue.enqueue_static_psk(MessageId([0xB2u8; 16]), psk_live, 2_000)?;
+
+    // Pop at t = 2_015 skips expired psk_exp automatically and returns psk_live!
+    let delivered_psk = queue
+        .pop_next_deliverable(2_015)
+        .ok_or(CommsError::MessageNotFound)?;
+    assert_eq!(delivered_psk.id, MessageId([0xB2u8; 16]));
+    if let QueuedPayload::StaticPsk(ref msg) = delivered_psk.payload {
+        assert_eq!(s_bob.decrypt(msg)?.as_slice(), b"psk-delivered");
+        assert_eq!(s_bob.decrypt(msg), Err(CommsError::ReplayDetected));
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+    Ok(())
+}
+
+#[test]
+fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> Result<(), CommsError>
+{
+    let mut rng = DeterministicTestRng::from_seed([0x9Cu8; 32]);
+    let backup_key = SecretKey::from_bytes([0xE1u8; 32]);
+    let suite = CommSuite::Aes256GcmX25519HkdfSha256V0Exp;
+
+    // 1. Backward wall-clock jump across restart & u64::MAX boundary in VaultCompartment snapshots.
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xE2u8; 32]))?;
+    let id_normal = MessageId([0x51u8; 16]);
+    let id_read = MessageId([0x52u8; 16]);
+    let id_max_live = MessageId([0x53u8; 16]);
+    let id_max_exact = MessageId([0x54u8; 16]);
+    let id_max_sent = MessageId([0x55u8; 16]);
+
+    vault.store_message(
+        id_normal,
+        b"normal-after-send",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        10_000,
+        None,
+    )?;
+    vault.store_message(
+        id_read,
+        b"normal-after-read",
+        RetentionPolicy::AfterRead { ttl_secs: 30 },
+        10_000,
+        None,
+    )?;
+    // Non-monotonic mark_read (now < sent_at) fails closed BEFORE export!
+    assert_eq!(
+        vault.mark_read(&id_read, 9_999),
+        Err(CommsError::InvalidRetentionPolicy)
+    );
+    vault.mark_read(&id_read, 10_010)?; // expires at 10_040
+
+    vault.store_message(
+        id_max_live,
+        b"u64-max-minus-5-survives",
+        RetentionPolicy::AfterSend { ttl_secs: 10 },
+        u64::MAX - 5,
+        None,
+    )?;
+    vault.store_message(
+        id_max_exact,
+        b"u64-max-minus-10-expires",
+        RetentionPolicy::AfterSend { ttl_secs: 10 },
+        u64::MAX - 10,
+        None,
+    )?;
+    vault.store_message(
+        id_max_sent,
+        b"u64-max-sent-survives",
+        RetentionPolicy::AfterSend { ttl_secs: 1 },
+        u64::MAX,
+        None,
+    )?;
+
+    let snap = vault.export_snapshot(&backup_key, 1, suite, &mut rng)?;
+
+    // Backward wall-clock jump: restore_now = 500 (< sent_at = 10_000 and < read_at = 10_010).
+    // Must NOT underflow or prematurely purge any message!
+    let (mut restored_back, rep_back) = VaultCompartment::import_snapshot(
+        &snap,
+        &backup_key,
+        SecretKey::from_bytes([0xE3u8; 32]),
+        1,
+        500,
+    )?;
+    assert_eq!(rep_back.restored_count, 5);
+    assert_eq!(rep_back.purged_on_restore, 0);
+
+    // Non-monotonic mark_read STILL fails closed AFTER restore!
+    assert_eq!(
+        restored_back.mark_read(&id_normal, 9_999),
+        Err(CommsError::InvalidRetentionPolicy)
+    );
+    // Once clock recovers to 10_040, id_read expires cleanly while id_normal survives until 10_060!
+    assert_eq!(
+        restored_back.read_message(&id_read, 10_040),
+        Err(CommsError::MessageExpired)
+    );
+    assert_eq!(
+        restored_back.read_message(&id_normal, 10_059)?.as_slice(),
+        b"normal-after-send"
+    );
+    assert_eq!(
+        restored_back.read_message(&id_normal, 10_060),
+        Err(CommsError::MessageExpired)
+    );
+
+    // Restore at restore_now = u64::MAX:
+    // - id_normal, id_read, id_max_exact expire (3 purged)
+    // - id_max_live (elapsed 5 < 10) and id_max_sent (elapsed 0 < 1) MUST survive (2 restored)!
+    let (mut restored_max, rep_max) = VaultCompartment::import_snapshot(
+        &snap,
+        &backup_key,
+        SecretKey::from_bytes([0xE4u8; 32]),
+        1,
+        u64::MAX,
+    )?;
+    assert_eq!(rep_max.purged_on_restore, 3);
+    assert_eq!(rep_max.restored_count, 2);
+    assert_eq!(
+        restored_max
+            .read_message(&id_max_live, u64::MAX)?
+            .as_slice(),
+        b"u64-max-minus-5-survives"
+    );
+    assert_eq!(
+        restored_max
+            .read_message(&id_max_sent, u64::MAX)?
+            .as_slice(),
+        b"u64-max-sent-survives"
+    );
+
+    // 2. OfflineQueue backward wall-clock jump & u64::MAX boundaries + clock-independent FsSession ratcheting.
+    let (mut alice, mut bob, mut a_rng, mut b_rng) = establish_fs_pair(suite, 0x50)?;
+    let mut queue = OfflineQueue::new(8);
+
+    let q_live = alice.encrypt(
+        b"queue-u64-max-live",
+        RetentionPolicy::AfterSend { ttl_secs: 10 },
+        None,
+        &mut a_rng,
+    )?;
+    let q_exp = alice.encrypt(
+        b"queue-u64-max-exp",
+        RetentionPolicy::AfterSend { ttl_secs: 10 },
+        None,
+        &mut a_rng,
+    )?;
+    let q_back = alice.encrypt(
+        b"queue-backward-clock-ok",
+        RetentionPolicy::AfterSend { ttl_secs: 5 },
+        None,
+        &mut a_rng,
+    )?;
+
+    queue.enqueue_ratchet(MessageId([0x61u8; 16]), q_live, u64::MAX - 5)?;
+    queue.enqueue_ratchet(MessageId([0x62u8; 16]), q_exp, u64::MAX - 10)?;
+    queue.enqueue_ratchet(MessageId([0x63u8; 16]), q_back, 10_000)?;
+
+    // Backward wall-clock jump (now = 0) prunes NOTHING.
+    assert_eq!(queue.prune_expired(0), 0);
+    assert_eq!(queue.len(), 3);
+
+    // At now = u64::MAX: q_exp and q_back expire (2 pruned), q_live survives (1 left)!
+    assert_eq!(queue.prune_expired(u64::MAX), 2);
+    assert_eq!(queue.len(), 1);
+    let survivor = queue
+        .pop_next_deliverable(u64::MAX)
+        .ok_or(CommsError::MessageNotFound)?;
+    if let QueuedPayload::Ratchet(ref msg) = survivor.payload {
+        assert_eq!(bob.decrypt(msg)?.as_slice(), b"queue-u64-max-live");
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+
+    // Prove FsSession DH ratcheting and bidirectional messaging operate 100% independently of wall clock.
+    for epoch_round in 0u64..4 {
+        let reply = bob.encrypt(
+            format!("bob-clock-free-{epoch_round}").as_bytes(),
+            RetentionPolicy::AfterSend { ttl_secs: 1 },
+            Some(32),
+            &mut b_rng,
+        )?;
+        assert_eq!(
+            alice.decrypt(&reply)?.as_slice(),
+            format!("bob-clock-free-{epoch_round}").as_bytes()
+        );
+        let follow = alice.encrypt(
+            format!("alice-clock-free-{epoch_round}").as_bytes(),
+            RetentionPolicy::AfterRead { ttl_secs: 1 },
+            Some(64),
+            &mut a_rng,
+        )?;
+        assert_eq!(
+            bob.decrypt(&follow)?.as_slice(),
+            format!("alice-clock-free-{epoch_round}").as_bytes()
+        );
+    }
+    Ok(())
+}

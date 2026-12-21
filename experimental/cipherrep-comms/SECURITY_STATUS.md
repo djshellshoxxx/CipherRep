@@ -81,11 +81,27 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
 
 - `VaultCompartment::purge_expired(now)` zeroizes and removes **only** the per-message key, nonce,
   and ciphertext held inside the current in-process `VaultCompartment` instance.
-- Local purging **cannot** guarantee:
+- `VaultCompartment::export_snapshot` / `import_snapshot` and `EvidenceLedger::export_snapshot` /
+  `import_snapshot` encrypt each compartment under separate HKDF-SHA256 keys derived from
+  `(backup_key, generation, suite, domain_label)` using `XChaCha20-Poly1305` (192-bit random nonce
+  to avoid 96-bit random-nonce collision bounds across stateless exports) with distinct domain
+  labels (`cipherrep.exp.comms.v0.vault-snapshot` vs. `cipherrep.exp.comms.v0.evidence-snapshot`),
+  rollback detection (`generation < min_accepted_generation` -> `SnapshotRollbackRejected`),
+  append-only evidence monotonicity checks, exact-sized zero-reallocation `PlaintextBuf`
+  serialization, and immediate `purge_expired(restore_now)` execution on vault restore before
+  returning to callers.
+- `OfflineQueue` operates strictly inside the transport compartment (holding only encrypted
+  `RatchetMessage` / `StaticPskMessage` wire envelopes, never plaintext or decryption keys),
+  enforces bounded capacity (`QueueFull`) and deduplication (`DuplicateMessageId`), and prunes and
+  wipes expired `AfterSend` ciphertexts before transmission while preserving unread `AfterRead` and
+  `NoExpiry` envelopes.
+- Local purging, restart purge-on-restore, and pre-send queue pruning **cannot** guarantee:
   - deletion on remote peer devices or intermediaries;
   - removal from OS swap/pagefiles, hibernation images, or kernel crash/core dumps;
   - physical erasure from SSD wear-leveling blocks, copy-on-write filesystems, or filesystem journals;
-  - removal from third-party device backups, cloud sync snapshots, screenshots, or manual transcription.
+  - removal from third-party device backups, cloud sync snapshots, screenshots, or manual transcription;
+  - enforcement of monotonic `min_accepted_generation` without caller-persisted monotonic state
+    (e.g., trusted hardware counter or durable state store outside the restored backup blob).
 - Callers must never present expiring messaging as guaranteed remote deletion or forensic-grade physical destruction.
 
 ## 5. Metadata Leakage & Padding Limits
@@ -109,7 +125,7 @@ Padding does **not** conceal:
 - message timing, cadence, or burst volume;
 - sender/recipient network metadata or conversation participation;
 - coarse message size classes across block boundaries;
-- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `retention`, `padding_block_size`), which are authenticated in AAD rather than hidden.
+- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `retention`, `padding_block_size`) and snapshot envelope metadata (`domain`, `protocol_version`, `suite`, `generation`, `record_count`, `nonce`), which are authenticated in AAD rather than hidden.
 
 ## 6. Research-Only OTP Disclaimer (`experimental-otp-research`)
 
@@ -122,11 +138,19 @@ deployment due to the extreme key-distribution and zero-reuse failure modes inhe
 
 ## 7. Known Gaps & Promotion Criteria
 
+An in-tree deterministic SplitMix64 fuzz/stress qualification suite (`tests/fuzz_comms.rs`,
+22,000+ iterations across snapshot wire parsing/mutations, padding validation, and interleaved
+`FsSession` / `OfflineQueue` / `VaultCompartment` / restart / `EvidenceLedger` invariants across
+both `XChaCha20-Poly1305` and `AES-256-GCM`) and targeted qualification tests
+(`tests/snapshot_queue_tests.rs`) exercise expiry across restart, backup rollback detection,
+offline queues, and clock uncertainty. The crate remains strictly `experimental-unqualified`.
+
 Before any portion of this experimental crate could be considered for promotion out of
 `experimental/`:
 
 1. Formal resolution of owner gate `D3` (and related `D4`/`D5` wire/privacy decisions) via accepted ADRs.
 2. Independent external cryptographic design and implementation audit.
 3. Cross-language normative wire encoding and interoperability test vectors (`M3`).
-4. Fuzzing (e.g., `cargo-fuzz` / libFuzzer) over header parsing, padding, and ratchet state transitions.
+4. Continuous coverage-guided fuzzing (e.g., `cargo-fuzz` / libFuzzer) over wire parsing, padding,
+   snapshot decoding, and ratchet state transitions.
 5. Runtime statistical timing evaluation (e.g., `dudect`) on target deployment architectures.

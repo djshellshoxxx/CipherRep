@@ -38,6 +38,10 @@ pub mod hkdf_labels {
     pub const STATIC_PSK_MESSAGE_KEY: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-key";
     /// Non-forward-secret static PSK deterministic nonce derivation.
     pub const STATIC_PSK_MESSAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-nonce";
+    /// Purpose-specific encrypted conversational vault backup snapshot key derivation.
+    pub const VAULT_SNAPSHOT: &[u8] = b"cipherrep.exp.comms.v0.vault-snapshot";
+    /// Purpose-specific encrypted immutable evidence ledger backup snapshot key derivation.
+    pub const EVIDENCE_SNAPSHOT: &[u8] = b"cipherrep.exp.comms.v0.evidence-snapshot";
     /// Research-only OTP per-message HMAC-SHA256 key derivation.
     #[cfg(feature = "experimental-otp-research")]
     pub const OTP_MAC_KEY: &[u8] = b"cipherrep.exp.comms.v0.otp-mac-key";

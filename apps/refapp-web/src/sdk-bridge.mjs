@@ -9,6 +9,7 @@ export const MOCK_BANNER = "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY.
 export const MOCK_SCHEMA = "refapp-mock-v0";
 export const SdkError = sdk.CipherRepError;
 export const loadWasm = sdk.loadWasm;
+export const parseStrictIJson = sdk.parseStrictIJson;
 
 const INITIAL_STATES = Object.freeze({ authorization: "created", contribution: "submitted", snapshot: "collecting", presentation: "requested" });
 const policyClientMap = new WeakMap();
@@ -202,12 +203,33 @@ export const validateCredential = validate_credential;
 export function evaluatePipeline(handle, policyHandle, input, seenChallenges = [], { fixture_id = null } = {}) {
   const res = sdk.evaluatePipeline(handle, policyHandle, input, seenChallenges);
   const cont = res.status === "CONTINUE";
-  return buildMockEnvelope({ fixture_id, policyId: res.policyId, status: res.status, reason: res.reason, checksPassed: res.checksPassed, authorizesClaim: res.authorizesClaim, blocked: cont, blockedBy: cont ? ["D3", "D4"] : [], gate_pending: cont ? ["D3", "D4"] : null });
+  return buildMockEnvelope({
+    fixture_id,
+    policyId: res.policyId,
+    pipeline_gate: cont ? "CONTINUE" : "INVALID",
+    status: cont ? null : res.status,
+    reason: res.reason,
+    checksPassed: res.checksPassed,
+    authorizesClaim: res.authorizesClaim,
+    blocked: cont,
+    blockedBy: cont ? ["D3", "D4"] : [],
+    gate_pending: cont ? ["D3", "D4"] : null,
+  });
 }
 
 export function evaluateRetention(handle, input, { fixture_id = null } = {}) {
   const res = sdk.evaluateRetention(handle, input);
-  return buildMockEnvelope({ fixture_id, contract: "CR-COM-001", recordClass: input?.recordClass ?? null, requestedAction: input?.requestedAction ?? null, status: res.status, reason: res.reason, state: res.state });
+  const cont = res.status === "CONTINUE";
+  return buildMockEnvelope({
+    fixture_id,
+    contract: "CR-COM-001",
+    recordClass: input?.recordClass ?? null,
+    requestedAction: input?.requestedAction ?? null,
+    lifecycle_gate: cont ? "CONTINUE" : "INVALID",
+    status: null,
+    reason: res.reason,
+    state: res.state,
+  });
 }
 
 export function evaluate_retention({ now, messages = [], evidenceRecords = [] }) {
@@ -234,5 +256,136 @@ export function evaluate_retention({ now, messages = [], evidenceRecords = [] })
   } finally { handle_release(handle); }
 }
 
-export const conformanceRun = (handle, profile, fixtureJson) => buildMockEnvelope({ ...sdk.conformanceRun(handle, profile, fixtureJson) });
+function mapConformanceEnvelope(profile, raw) {
+  const fixtureId = raw.fixtureId ?? null;
+  const reason = raw.reason ?? null;
+  const finalState = raw.finalState ?? null;
+
+  if (profile === "R0-arithmetic") {
+    if (raw.status === "VALID") {
+      return buildMockEnvelope({
+        fixture_id: fixtureId,
+        profile,
+        arithmetic_gate: "PASS",
+        status: null,
+        reason: null,
+        checksPassed: ["mock_r0_arithmetic"],
+        authorizesClaim: false,
+      });
+    }
+    return buildMockEnvelope({
+      fixture_id: fixtureId,
+      profile,
+      arithmetic_gate: "FAIL",
+      status: raw.status,
+      reason,
+      authorizesClaim: false,
+    });
+  }
+
+  if (profile === "P05-lifecycle" || profile === "CR-COM-retention") {
+    if (raw.status === "CONTINUE") {
+      return buildMockEnvelope({
+        fixture_id: fixtureId,
+        profile,
+        lifecycle_gate: "CONTINUE",
+        status: null,
+        reason: null,
+        final_state: finalState,
+      });
+    }
+    return buildMockEnvelope({
+      fixture_id: fixtureId,
+      profile,
+      lifecycle_gate: "INVALID",
+      status: null,
+      reason,
+      final_state: null,
+    });
+  }
+
+  if (profile === "P10-pipeline") {
+    if (raw.status === "CONTINUE") {
+      return buildMockEnvelope({
+        fixture_id: fixtureId,
+        profile,
+        pipeline_gate: "CONTINUE",
+        status: null,
+        reason: null,
+        gate_pending: ["D3", "D4"],
+        blocked: true,
+        blockedBy: ["D3", "D4"],
+        authorizesClaim: false,
+      });
+    }
+    return buildMockEnvelope({
+      fixture_id: fixtureId,
+      profile,
+      pipeline_gate: "INVALID",
+      status: raw.status,
+      reason,
+      authorizesClaim: false,
+    });
+  }
+
+  if (profile === "P11-diversity-confidence") {
+    if (raw.status === "CONTINUE") {
+      return buildMockEnvelope({
+        fixture_id: fixtureId,
+        profile,
+        diversity_gate: "CONTINUE",
+        status: null,
+        reason: null,
+        gate_pending: ["D1", "D3", "D4"],
+        blocked: true,
+        blockedBy: ["D1", "D3", "D4"],
+        authorizesClaim: false,
+      });
+    }
+    return buildMockEnvelope({
+      fixture_id: fixtureId,
+      profile,
+      diversity_gate: "INVALID",
+      status: raw.status,
+      reason,
+      authorizesClaim: false,
+    });
+  }
+
+  if (
+    profile === "P06-version-gate" ||
+    profile === "P02-policy-binding" ||
+    profile === "P02-freshness"
+  ) {
+    if (raw.status === "CONTINUE") {
+      return buildMockEnvelope({
+        fixture_id: fixtureId,
+        profile,
+        gate: "CONTINUE",
+        status: null,
+        reason: null,
+      });
+    }
+    return buildMockEnvelope({
+      fixture_id: fixtureId,
+      profile,
+      gate: "INVALID",
+      status: raw.status,
+      reason,
+    });
+  }
+
+  throw new SdkError("INVALID_INPUT", "INVALID_INPUT", `Unsupported profile: ${profile}`);
+}
+
+export const conformanceRun = (handle, profile, fixtureJson) => {
+  const raw = sdk.conformanceRun(handle, profile, fixtureJson);
+  const env = mapConformanceEnvelope(profile, raw);
+  Object.defineProperties(env, {
+    rawStatus: { value: raw.status ?? null, enumerable: false },
+    rawReason: { value: raw.reason ?? null, enumerable: false },
+    rawFinalState: { value: raw.finalState ?? null, enumerable: false },
+  });
+  return env;
+};
 export const conformance_run = (handle, request, scenarioEvaluator) => buildMockEnvelope({ fixtureSet: request.fixtureSet, target: request.target || "wasm-typescript", results: scenarioEvaluator(handle) });

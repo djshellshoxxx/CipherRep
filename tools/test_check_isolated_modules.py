@@ -129,6 +129,58 @@ class CheckIsolatedModulesTests(unittest.TestCase):
         missing_root = self._run_cli("--root", "/nonexistent/cipherrep-repo")
         self.assertEqual(missing_root.returncode, 2)
 
+    def test_w4_aud_014_target_cfg_dependencies_fail_closed(self) -> None:
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            with self.subTest(section=section):
+                repo = self._make_temp_repo(include_optional=True)
+                toml_p = repo / "crates" / "cipherrep-types" / "Cargo.toml"
+                toml_p.write_text(
+                    toml_p.read_text(encoding="utf-8")
+                    + f"\n[target.'cfg(unix)'.{section}]\ncipherrep-reputation = {{ path = \"../cipherrep-reputation\" }}\n",
+                    encoding="utf-8",
+                )
+                proc = self._run_cli("--root", str(repo), "--targets", "cipherrep-types")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("undeclared workspace crate", proc.stderr)
+
+    def test_w4_aud_014_multiline_members_manifest_succeeds(self) -> None:
+        repo = self._make_temp_repo()
+        root_toml = repo / "Cargo.toml"
+        src = root_toml.read_text(encoding="utf-8")
+        # Reformat members = [...] across multiple lines
+        lines = [
+            "members = [",
+            '  "crates/cipherrep-types",',
+            '  "crates/cipherrep-reputation",',
+            '  "crates/cipherrep-verifier",',
+            '  "crates/cipherrep-lifecycle",',
+            '  "crates/cipherrep-sdk",',
+            "]",
+        ]
+        import re
+
+        updated, count = re.subn(
+            r"(?ms)^members\s*=\s*\[.*?\]\s*$",
+            "\n".join(lines),
+            src,
+            count=1,
+        )
+        self.assertEqual(count, 1)
+        root_toml.write_text(updated, encoding="utf-8")
+        proc = self._run_cli("--root", str(repo), "--targets", "cipherrep-types")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PASS [cipherrep-types]", proc.stdout)
+
+    def test_w4_aud_014_symlink_inside_crate_fails_closed(self) -> None:
+        repo = self._make_temp_repo()
+        outside = repo / "secret-outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        link = repo / "crates" / "cipherrep-types" / "src" / "leaked.txt"
+        link.symlink_to(outside)
+        proc = self._run_cli("--root", str(repo), "--targets", "cipherrep-types")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -229,7 +229,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
       return JSON.parse(panel.querySelector('.json-preview').textContent);
     });
   })()`);
-  assert.equal(pipelineRuns[0].status, "CONTINUE");
+  assert.equal(pipelineRuns[0].pipeline_gate, "CONTINUE");
+  assert.equal(pipelineRuns[0].status, null);
   for (const blocked of pipelineRuns.slice(1, 3)) {
     assert.equal(blocked.status, "INDETERMINATE");
     assert.equal(blocked.reason, "CAPABILITY_UNAVAILABLE");
@@ -290,7 +291,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
   assert.equal(confState.actualCell, "VALID / null / null");
   assert.equal(confState.rawFixture.fixture_id, "arithmetic-spec-pass-1800-of-20");
   assert.equal(confState.wasmResult.mode, "MOCK");
-  assert.equal(confState.wasmResult.status, "VALID");
+  assert.equal(confState.wasmResult.arithmetic_gate, "PASS");
+  assert.equal(confState.wasmResult.status, null);
 
   // Run Filtered Suite in Rust/WASM on P05-lifecycle (22 fixtures)
   await evaluate(`(() => {

@@ -19,7 +19,7 @@ Rule codes:
   N1 external package in the graph not listed (name+version) in THIRD-PARTY-NOTICES.md
   N2 notices class (runtime|dev-only) differs from graph class
   S1 R7 #[path = "..."] containing .. or absolute path, or include!/include_str!/include_bytes! escaping crate root (strict on src/**/*.rs; #[cfg(test)] fixture reads in tests/ ignored)
-  S2 R12 contract/domain src/**/*.rs (excluding #[cfg(test)], comments, and literals) referencing ambient capabilities (std::net, std::fs, std::env, std::process, std::time::SystemTime, std::time::Instant, SystemTime::now, println!, eprintln!, print!, eprint!, dbg!)
+  S2 R12 contract/domain src/**/*.rs (excluding #[cfg(test)], comments, and literals) referencing ambient capabilities (std::net, std::fs, std::env, std::process, std::thread, std::os, std::io::{stdin,stdout,stderr}, std::time::SystemTime, std::time::Instant, SystemTime::now, use std as, extern crate std, Path filesystem probing, println!, eprintln!, print!, eprint!, dbg!)
 
 Usage: check_module_boundaries.py [--metadata-json FILE] [--layers FILE] [--notices FILE] [--source-root DIR] [--skip-source-scan]
 Exit: 0 pass; 1 violations; 2 setup error (cargo metadata failed, unreadable input).
@@ -42,7 +42,16 @@ ALLOWED = {
     "tooling": frozenset({"contract", "domain", "adapter", "composition"}),
 }
 RUNTIME_KINDS = frozenset({"normal", "build"})
-AMBIENT_STD_MODULES = frozenset({"net", "fs", "env", "process"})
+AMBIENT_STD_MODULES = frozenset({"net", "fs", "env", "process", "thread", "os"})
+AMBIENT_IO_ITEMS = frozenset({"stdin", "stdout", "stderr"})
+AMBIENT_PATH_METHODS = frozenset({
+    "exists",
+    "try_exists",
+    "metadata",
+    "symlink_metadata",
+    "read_dir",
+    "canonicalize",
+})
 AMBIENT_TIME_TYPES = frozenset({"SystemTime", "Instant"})
 AMBIENT_MACROS = frozenset({"println", "eprintln", "print", "eprint", "dbg"})
 INCLUDE_MACROS = frozenset({"include", "include_str", "include_bytes"})
@@ -401,10 +410,10 @@ def tokenize_rust(text):
             i += 1
             continue
 
-        # Raw identifier r#ident
+        # Raw identifier r#ident (normalize to ident)
         if text[i:i + 2] == "r#" and i + 2 < n and (text[i + 2].isalpha() or text[i + 2] == "_"):
-            start = i
             i += 2
+            start = i
             while i < n and (text[i].isalnum() or text[i] == "_"):
                 i += 1
             tokens.append(("IDENT", text[start:i], line))
@@ -429,11 +438,11 @@ def tokenize_rust(text):
 
 
 def decode_rust_string(raw):
-    """Extract the string value from a tokenized Rust string literal."""
+    """Extract the string value from a tokenized Rust string literal, failing closed on bad escapes."""
     s = raw
     if s.startswith(("br", "cr")):
         s = s[1:]
-    elif s.startswith(("b\"", "c\"")):
+    elif s.startswith(('b"', 'c"')):
         s = s[1:]
     if s.startswith("r"):
         idx = 1
@@ -444,15 +453,50 @@ def decode_rust_string(raw):
     inner = s[1:-1]
     out = []
     i = 0
-    escapes = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t", "0": "\0", "/": "/"}
+    escapes = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "r": "\r", "t": "\t", "0": "\0"}
     while i < len(inner):
-        if inner[i] == "\\" and i + 1 < len(inner):
-            nxt = inner[i + 1]
-            out.append(escapes.get(nxt, nxt))
-            i += 2
-        else:
+        if inner[i] != "\\":
             out.append(inner[i])
             i += 1
+            continue
+        if i + 1 >= len(inner):
+            raise ValueError(f"trailing backslash in Rust string literal: {raw!r}")
+        nxt = inner[i + 1]
+        if nxt in escapes:
+            out.append(escapes[nxt])
+            i += 2
+        elif nxt == "\n":
+            i += 2
+            while i < len(inner) and inner[i] in (" ", "\t"):
+                i += 1
+        elif nxt == "\r" and i + 2 < len(inner) and inner[i + 2] == "\n":
+            i += 3
+            while i < len(inner) and inner[i] in (" ", "\t"):
+                i += 1
+        elif nxt == "x":
+            if i + 3 >= len(inner):
+                raise ValueError(f"truncated \\x escape in Rust string literal: {raw!r}")
+            hex_part = inner[i + 2 : i + 4]
+            if not all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                raise ValueError(f"invalid \\x escape {hex_part!r} in Rust string literal: {raw!r}")
+            out.append(chr(int(hex_part, 16)))
+            i += 4
+        elif nxt == "u":
+            if i + 2 >= len(inner) or inner[i + 2] != "{":
+                raise ValueError(f"malformed \\u escape in Rust string literal: {raw!r}")
+            close = inner.find("}", i + 3)
+            if close == -1:
+                raise ValueError(f"unterminated \\u{{...}} escape in Rust string literal: {raw!r}")
+            hex_part = inner[i + 3 : close]
+            if not (1 <= len(hex_part) <= 6) or not all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                raise ValueError(f"invalid \\u{{...}} escape {hex_part!r} in Rust string literal: {raw!r}")
+            cp = int(hex_part, 16)
+            if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                raise ValueError(f"invalid Unicode scalar value U+{cp:X} in Rust string literal: {raw!r}")
+            out.append(chr(cp))
+            i = close + 1
+        else:
+            raise ValueError(f"unsupported escape \\{nxt} in Rust string literal: {raw!r}")
     return "".join(out)
 
 
@@ -468,18 +512,71 @@ def _find_matching(tokens, open_idx, open_ch, close_ch):
     return len(tokens) - 1
 
 
+def _eval_cfg_when_test_false(tokens):
+    """Evaluate cfg predicate tokens with `test = False` (sound 3-valued logic)."""
+    pos = 0
+    n = len(tokens)
+
+    def parse_expr():
+        nonlocal pos
+        if pos >= n:
+            return None
+        kind, text, _ = tokens[pos]
+        if kind != "IDENT":
+            return None
+        pos += 1
+        if pos < n and tokens[pos][:2] == ("PUNCT", "("):
+            pos += 1
+            args = []
+            while pos < n and tokens[pos][:2] != ("PUNCT", ")"):
+                args.append(parse_expr())
+                if pos < n and tokens[pos][:2] == ("PUNCT", ","):
+                    pos += 1
+                elif pos < n and tokens[pos][:2] != ("PUNCT", ")"):
+                    return None
+            if pos < n and tokens[pos][:2] == ("PUNCT", ")"):
+                pos += 1
+            if text == "all":
+                if False in args:
+                    return False
+                return True if all(a is True for a in args) else None
+            if text == "any":
+                if True in args:
+                    return True
+                return False if all(a is False for a in args) else None
+            if text == "not":
+                if len(args) != 1 or args[0] is None:
+                    return None
+                return not args[0]
+            return None
+        # key = "value" or bare ident
+        if pos < n and tokens[pos][:2] == ("PUNCT", "="):
+            pos += 1
+            if pos < n:
+                pos += 1
+            return None
+        if text == "test":
+            return False
+        return None
+
+    val = parse_expr()
+    if pos != n:
+        return None
+    return val
+
+
 def _is_cfg_test(inner_tokens):
     texts = [t[1] for t in inner_tokens]
     if texts == ["cfg", "(", "test", ")"]:
         return True
-    return (
-        len(texts) >= 4
-        and texts[0] == "cfg"
-        and texts[1] == "("
-        and texts[-1] == ")"
-        and "test" in texts[2:-1]
-        and "not" not in texts[2:-1]
-    )
+    if not (len(texts) >= 6 and texts[0] == "cfg" and texts[1] == "(" and texts[-1] == ")"):
+        return False
+    body = inner_tokens[2:-1]
+    if not (body[0][:2] == ("IDENT", "all") and body[1][:2] == ("PUNCT", "(") and body[-1][:2] == ("PUNCT", ")")):
+        return False
+    if not any(t[:2] == ("IDENT", "test") for t in body):
+        return False
+    return _eval_cfg_when_test_false(body) is False
 
 
 def mark_cfg_test_tokens(tokens):
@@ -572,7 +669,11 @@ def _scan_s1_file(cname, crate_dir, rs_path, tokens, in_cfg_test):
                         and tokens[j + 2][0] == "STRING"
                         and (j == bracket_idx + 1 or tokens[j - 1][:2] not in (("PUNCT", "::"), ("PUNCT", ".")))
                     ):
-                        val = decode_rust_string(tokens[j + 2][1])
+                        try:
+                            val = decode_rust_string(tokens[j + 2][1])
+                        except ValueError as exc:
+                            v.append(("S1", f"{cname}: {rel}:{tokens[j][2]}: undecodable #[path] literal ({exc})"))
+                            continue
                         bad, reason = _is_escaping_path(val, rs_path, crate_dir)
                         if bad:
                             v.append(("S1", f"{cname}: {rel}:{tokens[j][2]}: forbidden #[path = {val!r}] ({reason})"))
@@ -598,7 +699,12 @@ def _scan_s1_file(cname, crate_dir, rs_path, tokens, in_cfg_test):
             macro = tokens[i][1]
             line = tokens[i][2]
             if len(inner) == 1 and inner[0][0] == "STRING":
-                val = decode_rust_string(inner[0][1])
+                try:
+                    val = decode_rust_string(inner[0][1])
+                except ValueError as exc:
+                    v.append(("S1", f"{cname}: {rel}:{line}: {macro}! undecodable path literal ({exc})"))
+                    i = end_idx + 1
+                    continue
                 if not val or val.startswith(("/", "\\")) or (len(val) >= 2 and val[1] == ":" and val[0].isalpha()):
                     v.append(("S1", f"{cname}: {rel}:{line}: {macro}!({val!r}) uses empty/absolute path"))
                 else:
@@ -639,6 +745,21 @@ def _scan_std_group(cname, layer, rel, group_tokens, base_line):
             v.append(("S2", f"{cname} ({layer}): {rel}:{l0}: forbidden ambient capability std::{t0}"))
         elif (k0, t0) == ("PUNCT", "*"):
             v.append(("S2", f"{cname} ({layer}): {rel}:{l0}: forbidden wildcard import std::*"))
+        elif (k0, t0) == ("IDENT", "self"):
+            v.append(("S2", f"{cname} ({layer}): {rel}:{l0}: forbidden std::self alias"))
+        elif (k0, t0) == ("IDENT", "io"):
+            if len(item) == 1 or (len(item) >= 2 and item[1][:2] == ("IDENT", "as")):
+                v.append(("S2", f"{cname} ({layer}): {rel}:{l0}: forbidden std::io import"))
+            elif len(item) >= 3 and item[1][:2] == ("PUNCT", "::"):
+                k2, t2, l2 = item[2]
+                if k2 == "IDENT" and t2 in AMBIENT_IO_ITEMS:
+                    v.append(("S2", f"{cname} ({layer}): {rel}:{l2}: forbidden ambient I/O capability std::io::{t2}"))
+                elif (k2, t2) == ("PUNCT", "*"):
+                    v.append(("S2", f"{cname} ({layer}): {rel}:{l2}: forbidden wildcard import std::io::*"))
+                elif (k2, t2) == ("PUNCT", "{"):
+                    for tk, tt, tl in item[3:]:
+                        if (tk == "IDENT" and tt in AMBIENT_IO_ITEMS) or (tk, tt) == ("PUNCT", "*"):
+                            v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden ambient I/O capability std::io::{tt}"))
         elif (k0, t0) == ("IDENT", "time"):
             if len(item) == 1 or (len(item) >= 2 and item[1][:2] == ("IDENT", "as")):
                 v.append(("S2", f"{cname} ({layer}): {rel}:{l0}: forbidden std::time import"))
@@ -672,6 +793,21 @@ def _scan_s2_file(cname, layer, crate_dir, rs_path, tokens, in_cfg_test):
             v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden capability macro {text}!"))
             i += 2
             continue
+        # extern crate std [as ...]
+        if (
+            (kind, text) == ("IDENT", "extern")
+            and i + 2 < n
+            and code[i + 1][:2] == ("IDENT", "crate")
+            and code[i + 2][:2] == ("IDENT", "std")
+        ):
+            v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden extern crate std"))
+            i += 3
+            continue
+        # use std as <alias> (or bare std as <alias>)
+        if (kind, text) == ("IDENT", "std") and i + 1 < n and code[i + 1][:2] == ("IDENT", "as"):
+            v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden std module alias"))
+            i += 2
+            continue
         # Bare SystemTime::now(...)
         if (
             (kind, text) == ("IDENT", "SystemTime")
@@ -680,6 +816,27 @@ def _scan_s2_file(cname, layer, crate_dir, rs_path, tokens, in_cfg_test):
             and code[i + 2][:2] == ("IDENT", "now")
         ):
             v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden clock capability SystemTime::now"))
+            i += 3
+            continue
+        # Path::exists / Path::metadata / Path::read_dir / Path::canonicalize / .exists() / etc.
+        if (
+            (kind, text) == ("IDENT", "Path")
+            and i + 2 < n
+            and code[i + 1][:2] == ("PUNCT", "::")
+            and code[i + 2][0] == "IDENT"
+            and code[i + 2][1] in AMBIENT_PATH_METHODS
+        ):
+            v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden filesystem probe Path::{code[i + 2][1]}"))
+            i += 3
+            continue
+        if (
+            (kind, text) == ("PUNCT", ".")
+            and i + 2 < n
+            and code[i + 1][0] == "IDENT"
+            and code[i + 1][1] in AMBIENT_PATH_METHODS
+            and code[i + 2][:2] == ("PUNCT", "(")
+        ):
+            v.append(("S2", f"{cname} ({layer}): {rel}:{line}: forbidden filesystem probe .{code[i + 1][1]}()"))
             i += 3
             continue
         # std::... paths
@@ -698,6 +855,28 @@ def _scan_s2_file(cname, layer, crate_dir, rs_path, tokens, in_cfg_test):
                 v.extend(_scan_std_group(cname, layer, rel, code[i + 3 : end_g], nl))
                 i = end_g + 1
                 continue
+            if (nk, nt) == ("IDENT", "io"):
+                if i + 4 < n and code[i + 3][:2] == ("PUNCT", "::"):
+                    tk, tt, tl = code[i + 4]
+                    if tk == "IDENT" and tt in AMBIENT_IO_ITEMS:
+                        v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden ambient I/O capability std::io::{tt}"))
+                        i += 5
+                        continue
+                    if (tk, tt) == ("PUNCT", "*"):
+                        v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden wildcard import std::io::*"))
+                        i += 5
+                        continue
+                    if (tk, tt) == ("PUNCT", "{"):
+                        end_g = _find_matching(code, i + 4, "{", "}")
+                        for gk, gt, gl in code[i + 5 : end_g]:
+                            if (gk == "IDENT" and gt in AMBIENT_IO_ITEMS) or (gk, gt) == ("PUNCT", "*"):
+                                v.append(("S2", f"{cname} ({layer}): {rel}:{gl}: forbidden ambient I/O capability std::io::{gt}"))
+                        i = end_g + 1
+                        continue
+                elif i + 3 < n and code[i + 3][:2] in (("PUNCT", ";"), ("IDENT", "as")):
+                    v.append(("S2", f"{cname} ({layer}): {rel}:{nl}: forbidden std::io import"))
+                    i += 4
+                    continue
             if (nk, nt) == ("IDENT", "time"):
                 if i + 4 < n and code[i + 3][:2] == ("PUNCT", "::"):
                     tk, tt, tl = code[i + 4]

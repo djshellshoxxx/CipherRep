@@ -107,6 +107,43 @@ def _run_cargo(cmd: list[str], cwd: Path, label: str) -> subprocess.CompletedPro
     return proc
 
 
+def _check_dep_table(
+    root: Path,
+    target: str,
+    cname: str,
+    manifest_path: Path,
+    section_label: str,
+    deps: object,
+    allowed: set[str],
+) -> None:
+    if not isinstance(deps, dict):
+        return
+    for dep_name, spec in deps.items():
+        pkg_name = spec.get("package", dep_name) if isinstance(spec, dict) else dep_name
+        if pkg_name in FORBIDDEN_OPTIONAL_CRATES:
+            raise IsolationFailure(
+                f"{target}: {cname} [{section_label}] depends on forbidden optional crate {pkg_name!r}"
+            )
+        if pkg_name.startswith("cipherrep-") and pkg_name not in allowed:
+            raise IsolationFailure(
+                f"{target}: {cname} [{section_label}] depends on undeclared workspace crate {pkg_name!r} "
+                f"(allowed closure: {sorted(allowed)})"
+            )
+        if isinstance(spec, dict) and "path" in spec:
+            dep_path = (manifest_path.parent / spec["path"]).resolve()
+            expected_parent = (root / "crates").resolve()
+            if not dep_path.is_relative_to(expected_parent):
+                raise IsolationFailure(
+                    f"{target}: {cname} [{section_label}] path dep {dep_name!r} escapes crates/: {spec['path']}"
+                )
+            dep_dir_name = dep_path.relative_to(expected_parent).parts[0]
+            if dep_dir_name not in allowed:
+                raise IsolationFailure(
+                    f"{target}: {cname} [{section_label}] path dep {dep_name!r} points to {dep_dir_name!r} "
+                    f"outside closure {sorted(allowed)}"
+                )
+
+
 def _check_declared_dependencies(root: Path, target: str, closure: tuple[str, ...]) -> None:
     allowed = set(closure)
     for cname in closure:
@@ -119,33 +156,23 @@ def _check_declared_dependencies(root: Path, target: str, closure: tuple[str, ..
             raise IsolationFailure(f"{cname}: unreadable/invalid Cargo.toml: {exc}") from exc
 
         for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-            deps = doc.get(section) or {}
-            if not isinstance(deps, dict):
-                continue
-            for dep_name, spec in deps.items():
-                pkg_name = spec.get("package", dep_name) if isinstance(spec, dict) else dep_name
-                if pkg_name in FORBIDDEN_OPTIONAL_CRATES:
-                    raise IsolationFailure(
-                        f"{target}: {cname} [{section}] depends on forbidden optional crate {pkg_name!r}"
+            _check_dep_table(root, target, cname, manifest_path, section, doc.get(section), allowed)
+
+        target_table = doc.get("target") or {}
+        if isinstance(target_table, dict):
+            for cfg_key, cfg_doc in target_table.items():
+                if not isinstance(cfg_doc, dict):
+                    continue
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    _check_dep_table(
+                        root,
+                        target,
+                        cname,
+                        manifest_path,
+                        f"target.{cfg_key}.{section}",
+                        cfg_doc.get(section),
+                        allowed,
                     )
-                if pkg_name.startswith("cipherrep-") and pkg_name not in allowed:
-                    raise IsolationFailure(
-                        f"{target}: {cname} [{section}] depends on undeclared workspace crate {pkg_name!r} "
-                        f"(allowed closure: {sorted(allowed)})"
-                    )
-                if isinstance(spec, dict) and "path" in spec:
-                    dep_path = (manifest_path.parent / spec["path"]).resolve()
-                    expected_parent = (root / "crates").resolve()
-                    if not dep_path.is_relative_to(expected_parent):
-                        raise IsolationFailure(
-                            f"{target}: {cname} [{section}] path dep {dep_name!r} escapes crates/: {spec['path']}"
-                        )
-                    dep_dir_name = dep_path.relative_to(expected_parent).parts[0]
-                    if dep_dir_name not in allowed:
-                        raise IsolationFailure(
-                            f"{target}: {cname} [{section}] path dep {dep_name!r} points to {dep_dir_name!r} "
-                            f"outside closure {sorted(allowed)}"
-                        )
 
 
 def _slice_cargo_lock(lock_text: str, closure: tuple[str, ...]) -> str:
@@ -202,7 +229,7 @@ def _slice_cargo_lock(lock_text: str, closure: tuple[str, ...]) -> str:
 def _build_isolated_manifest(root_toml_text: str, closure: tuple[str, ...]) -> str:
     members_lit = ", ".join(f'"crates/{c}"' for c in closure)
     rewritten, count = re.subn(
-        r"(?m)^members\s*=\s*\[.*?\]\s*$",
+        r'(?ms)^members\s*=\s*\[(?:[^\[\]]|"[^"]*"|\'[^\']*\')*\](?=[ \t]*(?:#[^\n]*)?$)',
         f"members = [{members_lit}]",
         root_toml_text,
         count=1,
@@ -255,7 +282,24 @@ def verify_target(root: Path, target: str) -> dict[str, object]:
             src_crate = root / "crates" / cname
             if not src_crate.is_dir():
                 raise SetupError(f"missing crate directory {src_crate}")
-            shutil.copytree(src_crate, crates_dir / cname, ignore=shutil.ignore_patterns("target"))
+            if src_crate.is_symlink():
+                raise IsolationFailure(f"{target}: crate directory {src_crate} is a symlink (forbidden)")
+            for dirpath, dirnames, filenames in os.walk(src_crate, followlinks=False):
+                if "target" in dirnames:
+                    dirnames.remove("target")
+                dp = Path(dirpath)
+                for entry in (*dirnames, *filenames):
+                    p = dp / entry
+                    if p.is_symlink():
+                        raise IsolationFailure(
+                            f"{target}: forbidden symlink inside crate {cname}: {p.relative_to(src_crate)}"
+                        )
+            shutil.copytree(
+                src_crate,
+                crates_dir / cname,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("target"),
+            )
 
         # Confirm workspace members inside isolated temp dir equal exact closure and omit optional crates.
         meta_proc = _run_cargo(

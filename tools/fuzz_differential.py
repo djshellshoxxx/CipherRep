@@ -15,7 +15,8 @@ randomized valid, boundary, and adversarial malformed fixture files across ALL 8
 Runs Python (`tools/check_fixtures.py --list`), Node (`tools/check_fixtures.mjs --list`),
 and Rust (`cipherrep-conformance --json`) over the generated corpus and asserts:
   1. 100% exact 3-way `(status, reason, final_state)` agreement on every case.
-  2. Non-overclaim invariant: `P10-pipeline`, `CR-COM-retention`, and `P11-diversity-confidence` NEVER emit `VALID`.
+  2. Non-overclaim invariant: all 7 non-R0 profiles (`profile != R0-arithmetic`) NEVER emit `VALID`.
+  3. Raw lexical strict I-JSON rejections (`-0`, duplicate keys, lone surrogates, `1e0`) and `__proto__`/`constructor` keys agree 3-way.
   3. Zero parse errors, missing cases, or evaluator errors.
 
 On ANY divergence, prints the exact minimal reproducer JSON and exits 1 (fail closed).
@@ -76,9 +77,12 @@ def _rand_ident(rng: random.Random) -> str:
         "alpha ",
         "caf\u00e9",
         "cafe\u0301",
+        "__proto__",
+        "constructor",
+        "toString",
         "x",
     )
-    if rng.random() < 0.7:
+    if rng.random() < 0.75:
         return rng.choice(pool)
     length = rng.randint(1, 12)
     return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789-_.") for _ in range(length))
@@ -594,7 +598,7 @@ def _gen_p11_diversity(rng: random.Random) -> dict:
     contribs: object = rng.choice([[item], [], _rand_bad_val(rng)])
     inp: dict = {"policy": policy, "contributions": contribs}
     if rng.random() < 0.15:
-        inp["extra_top"] = 1
+        inp[rng.choice(["extra_top", "__proto__", "constructor"])] = 1
     elif rng.random() < 0.15:
         inp.pop(rng.choice(list(inp.keys())))
     return inp
@@ -711,7 +715,7 @@ def verify_agreement(
         present = [v for v in verdicts.values() if v is not None]
         if len(set(present)) > 1:
             reasons.append("3-way evaluator disagreement")
-        if profile in ("P10-pipeline", "CR-COM-retention", "P11-diversity-confidence"):
+        if profile != "R0-arithmetic":
             for n, v in verdicts.items():
                 if v is not None and v[0] == "VALID":
                     reasons.append(f"non-overclaim violation: {profile} emitted VALID in {n}")
@@ -735,6 +739,174 @@ def verify_agreement(
     return divergences
 
 
+def generate_lexical_ijson_cases(seed: int) -> list[tuple[str, bytes]]:
+    """Generate deterministic raw-byte strict I-JSON adversarial cases."""
+    rng = random.Random(seed ^ 0x5A5A5A5A)
+    cases: list[tuple[str, bytes]] = [
+        (
+            "neg-zero-r0",
+            b'{"fixture_version":"0.1","fixture_id":"lex-neg-zero","profile":"R0-arithmetic",'
+            b'"kind":"arithmetic-mock","input":{"ratings":[90],"threshold":-0,"minimum_count":1},'
+            b'"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}\n',
+        ),
+        (
+            "dup-key-top",
+            b'{"fixture_version":"0.1","fixture_id":"lex-dup-top","profile":"R0-arithmetic",'
+            b'"profile":"P06-version-gate","kind":"arithmetic-mock",'
+            b'"input":{"ratings":[90],"threshold":90,"minimum_count":1},'
+            b'"expected":{"status":"VALID"}}\n',
+        ),
+        (
+            "dup-key-nested",
+            b'{"fixture_version":"0.1","fixture_id":"lex-dup-nested","profile":"R0-arithmetic",'
+            b'"kind":"arithmetic-mock",'
+            b'"input":{"ratings":[90],"threshold":90,"threshold":0,"minimum_count":1},'
+            b'"expected":{"status":"VALID"}}\n',
+        ),
+        (
+            "lone-surrogate-high",
+            b'{"fixture_version":"0.1","fixture_id":"lex-surr-hi","profile":"P02-policy-binding",'
+            b'"kind":"policy-binding-mock",'
+            b'"input":{"verifier":{"policy_id":"\\uD800","domain_id":"d","audience_id":"a","allowed_suites":["s"]},'
+            b'"presentation":{"policy_id":"p","domain_id":"d","suite_id":"s","audience_id":"a"}},'
+            b'"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}\n',
+        ),
+        (
+            "lone-surrogate-low",
+            b'{"fixture_version":"0.1","fixture_id":"lex-surr-lo","profile":"P02-freshness",'
+            b'"kind":"freshness-mock",'
+            b'"input":{"now":10,"verifier":{"max_snapshot_age":5,"seen_challenges":["\\uDFFF"]},'
+            b'"presentation":{"issued_at":0,"expires_at":20,"snapshot_time":5,"challenge_id":"c"}},'
+            b'"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}\n',
+        ),
+        (
+            "exp-int-r0",
+            b'{"fixture_version":"0.1","fixture_id":"lex-exp-int","profile":"R0-arithmetic",'
+            b'"kind":"arithmetic-mock","input":{"ratings":[90],"threshold":1e0,"minimum_count":1},'
+            b'"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}\n',
+        ),
+        (
+            "frac-int-r0",
+            b'{"fixture_version":"0.1","fixture_id":"lex-frac-int","profile":"R0-arithmetic",'
+            b'"kind":"arithmetic-mock","input":{"ratings":[90.0],"threshold":90,"minimum_count":1},'
+            b'"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}\n',
+        ),
+    ]
+    # Add seeded randomized lexical mutations across profiles
+    mutations = [
+        ("neg-zero", '"threshold":-0'),
+        ("exp-int", '"threshold":1e2'),
+        ("dup-key-nested", '"threshold":90,"threshold":10'),
+        ("lone-surrogate", '"extra":"\\uD801"'),
+    ]
+    for i in range(4):
+        tag, frag = rng.choice(mutations)
+        payload = (
+            f'{{"fixture_version":"0.1","fixture_id":"lex-rand-{i}","profile":"R0-arithmetic",'
+            f'"kind":"arithmetic-mock","input":{{"ratings":[90],{frag},"minimum_count":1}},'
+            f'"expected":{{"status":"VALID"}}}}\n'
+        ).encode("utf-8")
+        cases.append((f"{tag}-rand-{i}", payload))
+    return cases
+
+
+def verify_lexical_ijson(seed: int = DEFAULT_SEED, rust_bin: str | None = None) -> list[dict[str, object]]:
+    """Assert Python, Node, and Rust all reject raw lexical strict I-JSON mutations."""
+    node = shutil.which("node")
+    if not node:
+        raise SetupError("node not found on PATH")
+    cases = generate_lexical_ijson_cases(seed)
+    divergences: list[dict[str, object]] = []
+
+    with tempfile.TemporaryDirectory(prefix="cipherrep-lex-fuzz-") as td:
+        lex_dir = Path(td)
+        files: list[tuple[str, Path, bytes]] = []
+        for idx, (label, raw_bytes) in enumerate(cases):
+            p = lex_dir / f"{idx:02d}-{label}.json"
+            p.write_bytes(raw_bytes)
+            files.append((label, p, raw_bytes))
+
+        file_args = [str(p) for _, p, _ in files]
+        py_cmd = [sys.executable, "-I", str(TOOLS / "check_fixtures.py"), "--parse-only", *file_args]
+        nd_cmd = [node, str(TOOLS / "check_fixtures.mjs"), "--parse-only", *file_args]
+        rust_cmd = (
+            [rust_bin, "--fixtures", str(lex_dir), "--json"]
+            if rust_bin
+            else [
+                "cargo",
+                "run",
+                "-q",
+                "--locked",
+                "--offline",
+                "-p",
+                "cipherrep-conformance",
+                "--",
+                "--fixtures",
+                str(lex_dir),
+                "--json",
+            ]
+        )
+
+        for name, cmd in (("python", py_cmd), ("node", nd_cmd)):
+            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+            if proc.returncode == 0:
+                divergences.append({
+                    "fixture_id": f"(lexical-{name})",
+                    "reason": f"{name} --parse-only exited 0 on invalid strict I-JSON batch",
+                    "verdicts": {name: proc.stdout.strip()},
+                    "reproducer": None,
+                })
+                continue
+            lines = proc.stdout.splitlines()
+            for label, p, raw_bytes in files:
+                prefix = f"{p}:"
+                if not any(ln.startswith(prefix) and "invalid JSON" in ln for ln in lines):
+                    divergences.append({
+                        "fixture_id": label,
+                        "reason": f"{name} accepted invalid strict I-JSON mutation",
+                        "verdicts": {name: "ACCEPTED"},
+                        "reproducer": raw_bytes.decode("utf-8", errors="replace"),
+                    })
+
+        rproc = subprocess.run(rust_cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+        if rproc.returncode != 1:
+            divergences.append({
+                "fixture_id": "(lexical-rust)",
+                "reason": f"rust conformance expected exit 1 on invalid strict I-JSON batch, got {rproc.returncode}",
+                "verdicts": {"rust": rproc.stderr.strip()[-300:]},
+                "reproducer": None,
+            })
+        else:
+            rlines = [ln for ln in rproc.stdout.splitlines() if ln.strip()]
+            if len(rlines) != len(files):
+                divergences.append({
+                    "fixture_id": "(lexical-rust)",
+                    "reason": f"rust emitted {len(rlines)} JSON lines for {len(files)} lexical cases",
+                    "verdicts": {},
+                    "reproducer": None,
+                })
+            for (label, _, raw_bytes), rline in zip(files, rlines):
+                try:
+                    robj = json.loads(rline)
+                except ValueError:
+                    robj = {}
+                st = robj.get("status")
+                rsn = robj.get("reason")
+                is_numeric_lex = label.startswith(("neg-zero", "exp-int", "frac-int"))
+                rejected_cleanly = (st is None) or (
+                    is_numeric_lex and st == "INVALID" and rsn == "INVALID_ENCODING"
+                )
+                if not rejected_cleanly:
+                    divergences.append({
+                        "fixture_id": label,
+                        "reason": f"rust did not reject invalid strict I-JSON mutation (status={st}, reason={rsn})",
+                        "verdicts": {"rust": robj},
+                        "reproducer": raw_bytes.decode("utf-8", errors="replace"),
+                    })
+
+    return divergences
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Cross-language differential fuzzer (Python/Node/Rust).")
     ap.add_argument("--cases", type=int, default=DEFAULT_CASES, help=f"number of fuzz cases (default: {DEFAULT_CASES})")
@@ -751,6 +923,7 @@ def main(argv: list[str] | None = None) -> int:
             corpus = generate_corpus(Path(td), args.cases, args.seed)
             outputs, parse_errors = run_evaluators(Path(td), rust_bin=args.rust_bin)
             divergences = verify_agreement(corpus, outputs, parse_errors)
+        divergences.extend(verify_lexical_ijson(args.seed, rust_bin=args.rust_bin))
     except SetupError as exc:
         print(f"fuzz_differential.py: {exc}", file=sys.stderr)
         return 2
@@ -770,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     breakdown = ", ".join(f"{p}={counts[p]}" for p in PROFILES)
-    print(f"PASS: {args.cases}/{args.cases} differential fuzz cases agree 3-way (python==node==rust; seed={args.seed}; {breakdown})")
+    print(f"PASS: {args.cases}/{args.cases} differential fuzz cases agree 3-way (python==node==rust; + lexical I-JSON mutations; seed={args.seed}; {breakdown})")
     return 0
 
 

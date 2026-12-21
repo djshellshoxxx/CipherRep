@@ -190,20 +190,22 @@ jobs:
           python-version: "3.12"
       - name: Build cipherrep-ffi shared library
         run: cargo build -p cipherrep-ffi --locked --jobs 2
-      - name: Compile and run C11 ABI harness
+      - name: Compile and run C11 ABI harness (standard + ASan/UBSan)
         run: |
           gcc --version
           gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi"
           "$RUNNER_TEMP/test_c_abi"
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi_asan"
+          "$RUNNER_TEMP/test_c_abi_asan"
       - name: Python SDK unit and 166-fixture conformance tests
         run: |
-          CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -m unittest discover -s sdk/python/cipherrep -v
+          CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -I -m unittest discover -s sdk/python/cipherrep -v
       - name: Go SDK vet and tests
         working-directory: sdk/go/cipherrep
         run: |
           go version
           CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" go vet ./...
-          CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" go test -count=1 -v ./...
+          CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" GODEBUG=cgocheck=2 go test -race -count=1 -v ./...
 
   experimental-comms:
     runs-on: ubuntu-latest

@@ -426,6 +426,107 @@ class SourceScanS1AndS2Tests(unittest.TestCase):
         rc, out = self._run_ws(ws)
         self.assertEqual(rc, 0, out)
 
+    def test_w4_aud_009_cfg_any_and_not_are_not_exempted_while_cfg_all_test_is_exempt(self):
+        bad_cases = [
+            ("cipherrep-reputation", "#[cfg(any(test, all()))]\npub fn leak() { let _ = std::fs::read_to_string(\"a\"); }\n", "FAIL S2"),
+            ("cipherrep-reputation", "#[cfg(any(test, unix))]\npub fn leak() { let _ = std::env::var(\"SECRET\"); }\n", "FAIL S2"),
+            ("cipherrep-reputation", "#[cfg(not(test))]\npub fn leak() { println!(\"prod\"); }\n", "FAIL S2"),
+            ("cipherrep-reputation", "#[cfg(all(not(test), unix))]\npub fn leak() { println!(\"prod\"); }\n", "FAIL S2"),
+        ]
+        for cname, src, expected in bad_cases:
+            with self.subTest(src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / cname / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(expected, out)
+
+        # cfg(any(test, all())) in tests/ must NOT exempt S1 escaping include_str!
+        ws = self._make_ws_tree()
+        tests_dir = ws / "crates" / "cipherrep-conformance" / "tests"
+        tests_dir.mkdir(parents=True, exist_ok=True)
+        (tests_dir / "integration.rs").write_text(
+            '#[cfg(any(test, all()))]\nconst S: &str = include_str!("../../secret.txt");\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL S1", out)
+
+        # cfg(all(unix, test)) IS strictly test-only and should remain allowed
+        ws_ok = self._make_ws_tree()
+        (ws_ok / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(
+            '#[cfg(all(unix, test))]\nmod t { fn f() { let _ = std::fs::read("x"); } }\n',
+            encoding="utf-8",
+        )
+        rc_ok, out_ok = self._run_ws(ws_ok)
+        self.assertEqual(rc_ok, 0, out_ok)
+
+    def test_w4_aud_009_raw_identifiers_are_caught_in_s1_and_s2(self):
+        s2_cases = [
+            "pub fn f() { let _ = std::r#fs::read_to_string(\"a\"); }\n",
+            "pub fn f() { let _ = r#std::env::var(\"SECRET\"); }\n",
+            "pub fn f() { r#println!(\"ambient\"); }\n",
+        ]
+        for src in s2_cases:
+            with self.subTest(src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S2", out)
+
+        s1_cases = [
+            '#[r#path = "../secret.rs"]\nmod s;\n',
+            'const S: &str = r#include_str!("../../secret.txt");\n',
+        ]
+        for src in s1_cases:
+            with self.subTest(src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S1", out)
+
+    def test_w4_aud_009_hex_unicode_and_unknown_escapes_caught_in_s1(self):
+        s1_cases = [
+            '#[path = "\\x2e\\x2e/secret.rs"]\nmod s;\n',
+            '#[path = "\\u{2e}\\u{2e}/secret.rs"]\nmod s;\n',
+            'const S: &str = include_str!("\\x2e\\x2e/\\x2e\\x2e/secret.txt");\n',
+            'const S: &str = include_str!("\\u{2e}\\u{2e}/\\u{2e}\\u{2e}/secret.txt");\n',
+            '#[path = "\\q/secret.rs"]\nmod s;\n',
+            'const S: &str = include_str!("\\z/secret.txt");\n',
+        ]
+        for src in s1_cases:
+            with self.subTest(src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S1", out)
+
+    def test_w4_aud_009_std_aliasing_extern_crate_and_ambient_modules_caught_in_s2(self):
+        cases = [
+            ("cipherrep-reputation", "use std as s;\npub fn f() { let _ = s::fs::read_to_string(\"a\"); }\n"),
+            ("cipherrep-reputation", "extern crate std;\npub fn f() {}\n"),
+            ("cipherrep-reputation", "extern crate std as s;\npub fn f() {}\n"),
+            ("cipherrep-reputation", "use std::io::stdout;\npub fn f() { let _ = stdout(); }\n"),
+            ("cipherrep-reputation", "use std::io::{stdin, stderr};\npub fn f() { let _ = (stdin(), stderr()); }\n"),
+            ("cipherrep-reputation", "pub fn f() { let _ = std::thread::spawn(|| {}); }\n"),
+            ("cipherrep-reputation", "use std::os;\npub fn f() {}\n"),
+            ("cipherrep-types", "use std::path::Path;\npub fn f() -> bool { Path::new(\"/etc/passwd\").exists() }\n"),
+            ("cipherrep-types", "pub fn f(p: &std::path::Path) { let _ = p.metadata(); }\n"),
+            ("cipherrep-types", "pub fn f(p: &std::path::Path) { let _ = p.read_dir(); }\n"),
+            ("cipherrep-types", "pub fn f(p: &std::path::Path) { let _ = p.canonicalize(); }\n"),
+        ]
+        for cname, src in cases:
+            with self.subTest(cname=cname, src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / cname / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S2", out)
+
 
 if __name__ == "__main__":
     unittest.main()

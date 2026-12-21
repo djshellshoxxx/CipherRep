@@ -12,7 +12,10 @@ use cipherrep_lifecycle::{
     Authorization, Contribution, ExpiryPolicy, Machine, RecordClass, RetentionAction,
     evaluate_retention, parse_events, replay,
 };
-use cipherrep_reputation::{MOCK_MAX_N, SCALE_MAX, SCALE_MIN, evaluate};
+use cipherrep_reputation::{
+    DiversityContribution, DiversityPolicy, MOCK_MAX_N, Provenance, SCALE_MAX, SCALE_MIN, evaluate,
+    evaluate_diversity,
+};
 use cipherrep_types::{Outcome, Status};
 use cipherrep_verifier::{
     ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
@@ -436,4 +439,83 @@ pub fn cr_com_retention(input: Option<&Json>) -> Option<(Outcome, Option<&'stati
         requested_action,
     );
     Some((result.outcome, result.state.map(|s| s.as_str())))
+}
+
+/// P11 relationship-diversity and native-issuance confidence profile adapter (PROVISIONAL).
+///
+/// Decodes `{policy, contributions}` strictly and delegates to [`evaluate_diversity`].
+/// Never emits `Status::Valid`; passing evaluations yield `Status::Continue`.
+#[must_use]
+pub fn p11_diversity_confidence(input: Option<&Json>) -> Option<Outcome> {
+    let input = input?;
+    if !only_keys(input, &["policy", "contributions"]) {
+        return None;
+    }
+    let pol_obj = input.get("policy")?;
+    if !only_keys(
+        pol_obj,
+        &[
+            "min_unique_counterparties",
+            "repeat_k",
+            "min_repeat_counterparties",
+            "per_counterparty_cap",
+            "min_saturated_depth",
+            "min_total_ratings",
+        ],
+    ) {
+        return None;
+    }
+    let Json::Int(min_unique_counterparties) = pol_obj.get("min_unique_counterparties")? else {
+        return None;
+    };
+    let Json::Int(repeat_k) = pol_obj.get("repeat_k")? else {
+        return None;
+    };
+    let Json::Int(min_repeat_counterparties) = pol_obj.get("min_repeat_counterparties")? else {
+        return None;
+    };
+    let Json::Int(per_counterparty_cap) = pol_obj.get("per_counterparty_cap")? else {
+        return None;
+    };
+    let Json::Int(min_saturated_depth) = pol_obj.get("min_saturated_depth")? else {
+        return None;
+    };
+    let Json::Int(min_total_ratings) = pol_obj.get("min_total_ratings")? else {
+        return None;
+    };
+    let policy = DiversityPolicy {
+        min_unique_counterparties: *min_unique_counterparties,
+        repeat_k: *repeat_k,
+        min_repeat_counterparties: *min_repeat_counterparties,
+        per_counterparty_cap: *per_counterparty_cap,
+        min_saturated_depth: *min_saturated_depth,
+        min_total_ratings: *min_total_ratings,
+    };
+
+    let Json::Array(items) = input.get("contributions")? else {
+        return None;
+    };
+    let mut contributions = Vec::with_capacity(items.len());
+    for item in items {
+        if !only_keys(item, &["counterparty_id", "rating", "provenance"]) {
+            return None;
+        }
+        let Json::Str(counterparty_id) = item.get("counterparty_id")? else {
+            return None;
+        };
+        let Json::Int(rating) = item.get("rating")? else {
+            return None;
+        };
+        let Json::Str(prov_str) = item.get("provenance")? else {
+            return None;
+        };
+        let provenance = Provenance::parse_label(prov_str.as_str())?;
+        contributions.push(DiversityContribution {
+            counterparty_id: counterparty_id.as_str(),
+            rating: *rating,
+            provenance,
+        });
+    }
+
+    Some(evaluate_diversity(&contributions, &policy).outcome)
 }

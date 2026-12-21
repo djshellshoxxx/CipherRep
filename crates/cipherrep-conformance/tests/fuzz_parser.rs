@@ -10,7 +10,7 @@ use std::path::Path;
 use cipherrep_conformance::json::{Json, MAX_SAFE_MAGNITUDE, parse_strict};
 use cipherrep_conformance::profiles::{
     cr_com_retention, p02_freshness, p02_policy_binding, p05_lifecycle, p06_version_gate,
-    p10_pipeline, r0_arithmetic,
+    p10_pipeline, p11_diversity_confidence, r0_arithmetic,
 };
 use cipherrep_lifecycle::{
     AuthEvent, Authorization, ContribEvent, Contribution, ExpiryPolicy, RecordClass,
@@ -275,6 +275,7 @@ fn parser_rejects_every_strict_prefix_of_checked_in_fixtures() {
     let sample_paths = [
         dir.join("pipeline/pipe-all-gates-pass-continue.json"),
         dir.join("retention/ret-conv-after-send-at-boundary-eligible.json"),
+        dir.join("diversity/div-exact-boundaries-continue.json"),
         dir.join("arithmetic/arithmetic-spec-pass-1800-of-20.json"),
         dir.join("freshness/fresh-within-bounds.json"),
         dir.join("policy/policy-exact-match.json"),
@@ -458,6 +459,9 @@ fn fuzz_random_mutations_and_adapter_totality() {
                     state.is_some(),
                     "cr_com_retention state/status mismatch on {s}"
                 );
+            }
+            if let Some(o) = p11_diversity_confidence(Some(&doc)) {
+                assert_non_valid_gate("p11_diversity_confidence", o, &s);
             }
         }
     }
@@ -718,5 +722,59 @@ fn stress_p10_pipeline_precedence_and_non_overclaim_across_4000_cases() {
         };
 
         assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn fuzz_p11_diversity_adapter_totality_and_non_overclaim() {
+    let mut rng = SplitMix64(0xD17E_0006);
+    let provenances = [
+        "native", "imported", "legacy", "external", "wrapped", "unknown", "Native", "",
+    ];
+    let cps = [
+        "cp-1",
+        "cp-2",
+        "Alice",
+        "alice",
+        "__proto__",
+        "constructor",
+        "",
+    ];
+
+    for _ in 0..2000 {
+        let u_min = rng.i64_range(6) - 1;
+        let repeat_k = rng.i64_range(5);
+        let r_min = rng.i64_range(5) - 1;
+        let cap = rng.i64_range(5) - 1;
+        let d_min = rng.i64_range(10) - 1;
+        let t_min = rng.i64_range(10) - 1;
+        let count = rng.usize_below(12);
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            let cp = cps[rng.usize_below(cps.len())];
+            let rating = rng.i64_range(110) - 5;
+            let prov = provenances[rng.usize_below(provenances.len())];
+            items.push(format!(
+                r#"{{"counterparty_id":"{cp}","rating":{rating},"provenance":"{prov}"}}"#
+            ));
+        }
+        let extra = if rng.usize_below(10) == 0 {
+            r#","extra":1"#
+        } else {
+            ""
+        };
+        let doc_str = format!(
+            r#"{{"policy":{{"min_unique_counterparties":{u_min},"repeat_k":{repeat_k},"min_repeat_counterparties":{r_min},"per_counterparty_cap":{cap},"min_saturated_depth":{d_min},"min_total_ratings":{t_min}}},"contributions":[{}]{extra}}}"#,
+            items.join(",")
+        );
+        let parsed = parse_strict(&doc_str).unwrap();
+        let outcome = p11_diversity_confidence(Some(&parsed))
+            .unwrap_or_else(|| Outcome::invalid(Reason::InvalidEncoding));
+        assert_ne!(outcome.status, Status::Valid);
+        assert_eq!(
+            outcome.status == Status::Continue,
+            outcome.reason.is_none(),
+            "malformed outcome {outcome:?} on {doc_str}"
+        );
     }
 }

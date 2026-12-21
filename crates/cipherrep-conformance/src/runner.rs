@@ -29,6 +29,8 @@ pub const P05_PROFILE: &str = "P05-lifecycle";
 pub const P10_PIPELINE_PROFILE: &str = "P10-pipeline";
 /// Profile name for the CR-COM-001 message expiry and evidence retention profile.
 pub const CR_COM_RETENTION_PROFILE: &str = "CR-COM-retention";
+/// Profile name for the P11 relationship-diversity and native-issuance confidence profile.
+pub const P11_DIVERSITY_PROFILE: &str = "P11-diversity-confidence";
 /// All profiles this runner can evaluate. Any other profile is an unknown or mistyped
 /// profile and is always a finding (fail closed).
 pub const KNOWN_PROFILES: &[&str] = &[
@@ -39,6 +41,7 @@ pub const KNOWN_PROFILES: &[&str] = &[
     P05_PROFILE,
     P10_PIPELINE_PROFILE,
     CR_COM_RETENTION_PROFILE,
+    P11_DIVERSITY_PROFILE,
 ];
 
 /// Required fixture `kind` for a profile this runner evaluates.
@@ -51,6 +54,7 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         P05_PROFILE => Some("lifecycle-mock"),
         P10_PIPELINE_PROFILE => Some("pipeline-mock"),
         CR_COM_RETENTION_PROFILE => Some("retention-mock"),
+        P11_DIVERSITY_PROFILE => Some("diversity-mock"),
         _ => None,
     }
 }
@@ -343,6 +347,7 @@ fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
         P02_FRESHNESS_PROFILE => profiles::p02_freshness(input).map(|o| (o, None)),
         P10_PIPELINE_PROFILE => profiles::p10_pipeline(input).map(|o| (o, None)),
         CR_COM_RETENTION_PROFILE => profiles::cr_com_retention(input),
+        P11_DIVERSITY_PROFILE => profiles::p11_diversity_confidence(input).map(|o| (o, None)),
         _ => None,
     };
     let (outcome, final_state) =

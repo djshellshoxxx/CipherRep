@@ -1,0 +1,84 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-cap-saturation-blocks-depth",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 3,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 1,
+      "per_counterparty_cap": 3,
+      "min_saturated_depth": 6,
+      "min_total_ratings": 10
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-heavy",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-2",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-3",
+        "rating": 90,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:28",
+  "notes": "Per-counterparty cap=3 saturates cp-heavy (10 ratings -> 3), yielding D=5 < d_min=6 despite T=12 >= 10. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

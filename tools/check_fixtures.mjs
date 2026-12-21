@@ -365,6 +365,80 @@ function retention(inp) {
   return ["INVALID", "INVALID_TRANSITION", null];
 }
 
+const DIVERSITY_PROVENANCES = new Set(["native", "imported", "legacy", "external", "wrapped"]);
+const DIVERSITY_POLICY_KEYS = [
+  "min_unique_counterparties",
+  "repeat_k",
+  "min_repeat_counterparties",
+  "per_counterparty_cap",
+  "min_saturated_depth",
+  "min_total_ratings",
+];
+
+function diversity(inp) {
+  if (!onlyKeys(inp, ["policy", "contributions"])) return ["INVALID", "INVALID_ENCODING"];
+  const { policy: pol, contributions: contribs } = inp;
+  if (!onlyKeys(pol, DIVERSITY_POLICY_KEYS) || Object.keys(pol).length !== DIVERSITY_POLICY_KEYS.length) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  const {
+    min_unique_counterparties: uMin,
+    repeat_k: repeatK,
+    min_repeat_counterparties: rMin,
+    per_counterparty_cap: cap,
+    min_saturated_depth: dMin,
+    min_total_ratings: tMin,
+  } = pol;
+  if (!(isInt(uMin) && uMin >= 1
+        && isInt(repeatK) && repeatK >= 2
+        && isInt(rMin) && rMin >= 0
+        && isInt(cap) && cap >= 1
+        && isInt(dMin) && dMin >= 1
+        && isInt(tMin) && tMin >= 1)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!Array.isArray(contribs) || contribs.length > 2 ** 32 - 1) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  // Pass 1: validate ALL contribution encodings BEFORE native-provenance eligibility checks.
+  for (const item of contribs) {
+    if (!onlyKeys(item, ["counterparty_id", "rating", "provenance"]) || Object.keys(item).length !== 3) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    const { counterparty_id: cp, rating, provenance } = item;
+    if (!nonEmptyStr(cp) || !isInt(rating) || rating < 0 || rating > 100) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    if (typeof provenance !== "string" || !DIVERSITY_PROVENANCES.has(provenance)) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+  }
+
+  // Pass 2: native-issuance eligibility check (spec/native-issuance-policy.md).
+  for (const item of contribs) {
+    if (item.provenance !== "native") return ["INVALID", "INVALID_ELIGIBILITY"];
+  }
+
+  // Pass 3: exact opaque counterparty aggregation using Map (safe for arbitrary string keys).
+  const counts = new Map();
+  for (const item of contribs) {
+    counts.set(item.counterparty_id, (counts.get(item.counterparty_id) ?? 0) + 1);
+  }
+  const u = counts.size;
+  const t = contribs.length;
+  let rk = 0;
+  let d = 0;
+  for (const cnt of counts.values()) {
+    if (cnt >= repeatK) rk++;
+    d += cnt < cap ? cnt : cap;
+  }
+
+  // Pass 4: threshold evaluation (all-pass returns CONTINUE, never VALID).
+  if (u >= uMin && rk >= rMin && d >= dMin && t >= tMin) return ["CONTINUE", null];
+  return ["INVALID", "POLICY_MISMATCH"];
+}
+
 const evaluators = {
   "R0-arithmetic": r0,
   "P06-version-gate": gate,
@@ -373,6 +447,7 @@ const evaluators = {
   "P02-freshness": freshness,
   "P10-pipeline": pipeline,
   "CR-COM-retention": retention,
+  "P11-diversity-confidence": diversity,
 };
 
 function* walk(dir) {

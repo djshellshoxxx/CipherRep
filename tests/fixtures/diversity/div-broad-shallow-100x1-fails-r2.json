@@ -1,0 +1,524 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-broad-shallow-100x1-fails-r2",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 20,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 5,
+      "per_counterparty_cap": 5,
+      "min_saturated_depth": 20,
+      "min_total_ratings": 20
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-001",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-002",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-003",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-004",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-005",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-006",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-007",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-008",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-009",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-010",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-011",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-012",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-013",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-014",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-015",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-016",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-017",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-018",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-019",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-020",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-021",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-022",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-023",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-024",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-025",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-026",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-027",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-028",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-029",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-030",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-031",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-032",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-033",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-034",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-035",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-036",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-037",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-038",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-039",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-040",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-041",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-042",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-043",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-044",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-045",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-046",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-047",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-048",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-049",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-050",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-051",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-052",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-053",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-054",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-055",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-056",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-057",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-058",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-059",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-060",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-061",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-062",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-063",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-064",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-065",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-066",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-067",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-068",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-069",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-070",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-071",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-072",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-073",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-074",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-075",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-076",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-077",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-078",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-079",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-080",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-081",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-082",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-083",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-084",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-085",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-086",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-087",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-088",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-089",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-090",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-091",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-092",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-093",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-094",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-095",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-096",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-097",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-098",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-099",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-100",
+        "rating": 90,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:18",
+  "notes": "Reference pattern 100 counterparties x 1 native rating (U=100, R_2=0, D=100, T=100) fails r_min=5. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

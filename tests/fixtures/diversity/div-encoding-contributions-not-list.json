@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-encoding-contributions-not-list",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 1,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 0,
+      "per_counterparty_cap": 1,
+      "min_saturated_depth": 1,
+      "min_total_ratings": 1
+    },
+    "contributions": "not-a-list"
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/verifier-outcomes.md:24",
+  "notes": "Non-list contributions field violates array input shape -> INVALID_ENCODING. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

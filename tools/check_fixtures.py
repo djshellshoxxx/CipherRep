@@ -397,6 +397,76 @@ def evaluate_retention(inp):
     return "INVALID", "INVALID_TRANSITION", None
 
 
+DIVERSITY_PROVENANCES = frozenset({"native", "imported", "legacy", "external", "wrapped"})
+DIVERSITY_POLICY_KEYS = frozenset({
+    "min_unique_counterparties",
+    "repeat_k",
+    "min_repeat_counterparties",
+    "per_counterparty_cap",
+    "min_saturated_depth",
+    "min_total_ratings",
+})
+
+
+def evaluate_diversity(inp):
+    """P11 relationship-diversity and native-issuance confidence evaluator (mock, PROVISIONAL).
+
+    Candidate integer metrics only (never calibrated fraud probabilities, never proves
+    non-collusion, and all-pass returns CONTINUE, never VALID).
+    """
+    if not _only_keys(inp, {"policy", "contributions"}):
+        return "INVALID", "INVALID_ENCODING"
+    pol = inp.get("policy")
+    contribs = inp.get("contributions")
+    if not _only_keys(pol, DIVERSITY_POLICY_KEYS) or len(pol) != len(DIVERSITY_POLICY_KEYS):
+        return "INVALID", "INVALID_ENCODING"
+    u_min = pol.get("min_unique_counterparties")
+    repeat_k = pol.get("repeat_k")
+    r_min = pol.get("min_repeat_counterparties")
+    cap = pol.get("per_counterparty_cap")
+    d_min = pol.get("min_saturated_depth")
+    t_min = pol.get("min_total_ratings")
+    if not (is_int(u_min) and u_min >= 1
+            and is_int(repeat_k) and repeat_k >= 2
+            and is_int(r_min) and r_min >= 0
+            and is_int(cap) and cap >= 1
+            and is_int(d_min) and d_min >= 1
+            and is_int(t_min) and t_min >= 1):
+        return "INVALID", "INVALID_ENCODING"
+    if not isinstance(contribs, list) or len(contribs) > MAX_N:
+        return "INVALID", "INVALID_ENCODING"
+
+    # Pass 1: validate ALL contribution encodings BEFORE native-provenance eligibility checks.
+    for item in contribs:
+        if not _only_keys(item, {"counterparty_id", "rating", "provenance"}) or len(item) != 3:
+            return "INVALID", "INVALID_ENCODING"
+        cp, rating, prov = item.get("counterparty_id"), item.get("rating"), item.get("provenance")
+        if not _ident(cp) or not (is_int(rating) and 0 <= rating <= 100):
+            return "INVALID", "INVALID_ENCODING"
+        if not isinstance(prov, str) or prov not in DIVERSITY_PROVENANCES:
+            return "INVALID", "INVALID_ENCODING"
+
+    # Pass 2: native-issuance eligibility check (spec/native-issuance-policy.md).
+    for item in contribs:
+        if item["provenance"] != "native":
+            return "INVALID", "INVALID_ELIGIBILITY"
+
+    # Pass 3: exact opaque counterparty aggregation (no case folding/trimming/normalization).
+    counts = {}
+    for item in contribs:
+        cp = item["counterparty_id"]
+        counts[cp] = counts.get(cp, 0) + 1
+    u = len(counts)
+    t = len(contribs)
+    r_k = sum(1 for cnt in counts.values() if cnt >= repeat_k)
+    d = sum(min(cnt, cap) for cnt in counts.values())
+
+    # Pass 4: threshold evaluation (all-pass returns CONTINUE, never VALID).
+    if u >= u_min and r_k >= r_min and d >= d_min and t >= t_min:
+        return "CONTINUE", None
+    return "INVALID", "POLICY_MISMATCH"
+
+
 # Reason -> outcome mapping that the spec states (spec/verifier-outcomes.md:7,8,19-24 and
 # tests/README.md:9). Each reason here may only appear with the given status.
 REASON_STATUS = {
@@ -404,6 +474,7 @@ REASON_STATUS = {
     "UNSUPPORTED_SUITE": "UNSUPPORTED",
     "EXPIRED_PRESENTATION": "STALE", "STALE_SNAPSHOT": "STALE",
     "AUDIENCE_MISMATCH": "INVALID", "POLICY_MISMATCH": "INVALID", "INVALID_ENCODING": "INVALID",
+    "INVALID_ELIGIBILITY": "INVALID",
     "INVALID_TRANSITION": "INVALID", "NOT_YET_VALID": "INVALID", "REPLAYED_CHALLENGE": "INVALID",
 }
 SPEC_REF_RE = re.compile(r"^spec/([a-z0-9-]+\.md):([0-9]+)(?:-([0-9]+))?$")
@@ -439,6 +510,7 @@ EVALUATORS = {
     "P02-freshness": evaluate_freshness,
     "P10-pipeline": evaluate_pipeline,
     "CR-COM-retention": evaluate_retention,
+    "P11-diversity-confidence": evaluate_diversity,
 }
 KIND_FOR_PROFILE = {
     "R0-arithmetic": "arithmetic-mock",
@@ -448,6 +520,7 @@ KIND_FOR_PROFILE = {
     "P02-freshness": "freshness-mock",
     "P10-pipeline": "pipeline-mock",
     "CR-COM-retention": "retention-mock",
+    "P11-diversity-confidence": "diversity-mock",
 }
 
 
@@ -582,10 +655,12 @@ def main(argv):
             continue
         if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in (
             "version-gate-mock", "lifecycle-mock", "policy-binding-mock",
-            "freshness-mock", "pipeline-mock", "retention-mock",
+            "freshness-mock", "pipeline-mock", "retention-mock", "diversity-mock",
         ):
             errors.append(f"{rel}: CONTINUE only allowed for gate-style mock fixtures")
-        if doc["expected"]["status"] == "VALID" and doc["kind"] in ("pipeline-mock", "retention-mock"):
+        if doc["expected"]["status"] == "VALID" and doc["kind"] in (
+            "pipeline-mock", "retention-mock", "diversity-mock",
+        ):
             errors.append(f"{rel}: {doc['kind']} must never expect VALID (noncryptographic gate pipeline uses CONTINUE)")
         res = EVALUATORS[doc["profile"]](doc["input"])
         status, reason = res[0], res[1]

@@ -850,6 +850,14 @@ def _mut_ret_flip_terminal(doc):
     m["terminal"] = []
 
 
+def _mut_div_loosen_repeat_k(doc):
+    doc["properties"]["policy"]["properties"]["repeat_k"]["minimum"] = 1  # repeat_k=1 INVALID_ENCODING would pass
+
+
+def _mut_div_tighten_rating_min(doc):
+    doc["properties"]["contributions"]["items"]["properties"]["rating"]["minimum"] = 1  # rating=0 well-formed rejected
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -898,6 +906,9 @@ SELFTEST_CASES = [
     ("retention-wellformed-order-broken", lambda b: _mutate_json(b, "tests/fixtures/retention/ret-conv-after-send-at-boundary-eligible.json", _mut_ret_now_before_sent), True),
     ("retention-ttl-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/CR-COM-retention.input.schema.json", _mut_ret_loosen_ttl), True),
     ("retention-machine-flip-terminal", lambda b: _mutate_json(b, "spec/schemas/registry/state-machines.v0.json", _mut_ret_flip_terminal), True),
+    # regression (P11-diversity-confidence): schema bounds guard repeat_k >= 2 and zero/unfavorable rating eligibility
+    ("diversity-repeat-k-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_loosen_repeat_k), True),
+    ("diversity-zero-rating-tightened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_tighten_rating_min), True),
 ]
 
 

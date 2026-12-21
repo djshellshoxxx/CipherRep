@@ -1,0 +1,43 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-opaque-counterparty-case-distinct",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 2,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 2,
+      "per_counterparty_cap": 2,
+      "min_saturated_depth": 4,
+      "min_total_ratings": 4
+    },
+    "contributions": [
+      {
+        "counterparty_id": "Alice",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "Alice",
+        "rating": 85,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "alice",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "alice",
+        "rating": 80,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/identifiers-and-policy.md:13",
+  "notes": "Opaque counterparty_id comparison is exact with no case folding: 'Alice' and 'alice' count as U=2 distinct counterparties. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

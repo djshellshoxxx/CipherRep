@@ -18,11 +18,13 @@ pub mod retention;
 pub mod snapshot;
 pub mod suite;
 
-pub use aead::{AadContext, PlaintextBuf, SecretKey};
+pub use aead::{AadContext, IntoBoxedSecretKey, PlaintextBuf, SecretKey};
 pub use error::CommsError;
 #[cfg(feature = "experimental-otp-research")]
 pub use otp::{OtpCiphertext, OtpPad};
-pub use queue::{DEFAULT_MAX_QUEUE_LEN, OfflineQueue, QueuedEnvelope, QueuedPayload};
+pub use queue::{
+    DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_LEN, OfflineQueue, QueuedEnvelope, QueuedPayload,
+};
 pub use ratchet::{
     FsSession, MAX_SKIPPED_KEYS, RatchetHeader, RatchetKeyPair, RatchetMessage, StaticPskMessage,
     StaticPskSession,

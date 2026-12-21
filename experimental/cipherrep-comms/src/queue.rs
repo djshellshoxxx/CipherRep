@@ -14,20 +14,24 @@
 use core::fmt;
 use std::collections::{BTreeSet, VecDeque};
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::aead::{MAX_PADDING_BLOCK_SIZE, MAX_PLAINTEXT_LEN};
 use crate::error::CommsError;
 use crate::ratchet::{RatchetMessage, StaticPskMessage};
 use crate::retention::{MessageId, RetentionPolicy};
 use crate::suite::{CommSuite, PROTOCOL_VERSION};
 
-/// Default bounded capacity for [`OfflineQueue`] (DoS protection).
+/// Default bounded capacity for [`OfflineQueue`] (maximum queued envelopes; DoS protection).
 pub const DEFAULT_MAX_QUEUE_LEN: usize = 1_024;
+/// Default bounded aggregate ciphertext byte budget for [`OfflineQueue`] (64 MiB; DoS protection).
+pub const DEFAULT_MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Ciphertext-only encrypted wire payload stored inside [`OfflineQueue`].
 ///
-/// Strictly excludes plaintext payloads and cryptographic keys.
-#[derive(Clone, PartialEq, Eq)]
+/// Strictly excludes plaintext payloads and cryptographic keys. Intentionally omits `Clone`
+/// and wipes full ciphertext buffer capacity automatically on [`Drop`] (`W4-AUD-010`).
+#[derive(PartialEq, Eq)]
 pub enum QueuedPayload {
     /// Forward-secret ratcheted ciphertext envelope produced by [`crate::FsSession`].
     Ratchet(RatchetMessage),
@@ -63,6 +67,15 @@ impl QueuedPayload {
         }
     }
 
+    /// Returns the sending timestamp authenticated in the envelope's AEAD AAD.
+    #[must_use]
+    pub fn sent_at(&self) -> u64 {
+        match self {
+            Self::Ratchet(msg) => msg.header.sent_at,
+            Self::StaticPsk(msg) => msg.sent_at,
+        }
+    }
+
     /// Returns the encrypted ciphertext byte length (including authentication tag).
     #[must_use]
     pub fn ciphertext_len(&self) -> usize {
@@ -89,8 +102,15 @@ impl QueuedPayload {
                 }
             }
         }
-        if self.ciphertext_len() < suite.tag_len() {
+        let ct_len = self.ciphertext_len();
+        if ct_len < suite.tag_len() {
             return Err(CommsError::InvalidHeader);
+        }
+        let max_ct_len = MAX_PLAINTEXT_LEN
+            .saturating_add(MAX_PADDING_BLOCK_SIZE)
+            .saturating_add(suite.tag_len());
+        if ct_len > max_ct_len {
+            return Err(CommsError::PlaintextTooLarge);
         }
         self.retention().validate()?;
         Ok(())
@@ -111,6 +131,14 @@ impl QueuedPayload {
     }
 }
 
+impl Drop for QueuedPayload {
+    fn drop(&mut self) {
+        self.wipe_ciphertext();
+    }
+}
+
+impl ZeroizeOnDrop for QueuedPayload {}
+
 impl fmt::Debug for QueuedPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -120,6 +148,7 @@ impl fmt::Debug for QueuedPayload {
                 .field("epoch", &msg.header.epoch)
                 .field("counter", &msg.header.counter)
                 .field("retention", &msg.header.retention)
+                .field("sent_at", &msg.header.sent_at)
                 .field("ciphertext_len", &msg.ciphertext.len())
                 .field("ciphertext", &"[REDACTED]")
                 .finish(),
@@ -128,6 +157,7 @@ impl fmt::Debug for QueuedPayload {
                 .field("suite", &msg.suite)
                 .field("counter", &msg.counter)
                 .field("retention", &msg.retention)
+                .field("sent_at", &msg.sent_at)
                 .field("ciphertext_len", &msg.ciphertext.len())
                 .field("ciphertext", &"[REDACTED]")
                 .finish(),
@@ -136,7 +166,10 @@ impl fmt::Debug for QueuedPayload {
 }
 
 /// Single ciphertext-only envelope queued for offline peer delivery.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// Intentionally omits `Clone` and automatically wipes its ciphertext buffer on [`Drop`]
+/// (including rejected and popped envelopes, `W4-AUD-010`).
+#[derive(PartialEq, Eq)]
 pub struct QueuedEnvelope {
     /// Unique message identifier used for queue deduplication.
     pub id: MessageId,
@@ -144,7 +177,8 @@ pub struct QueuedEnvelope {
     pub payload: QueuedPayload,
     /// Retention policy (must match `payload.retention()`).
     pub retention: RetentionPolicy,
-    /// Sending timestamp (Unix epoch seconds) used for pre-delivery `AfterSend` expiry checks.
+    /// Sending timestamp (Unix epoch seconds, must match `payload.sent_at()`) used for
+    /// pre-delivery `AfterSend` expiry checks.
     pub sent_at: u64,
 }
 
@@ -165,6 +199,14 @@ impl QueuedEnvelope {
     }
 }
 
+impl Drop for QueuedEnvelope {
+    fn drop(&mut self) {
+        self.wipe_ciphertext();
+    }
+}
+
+impl ZeroizeOnDrop for QueuedEnvelope {}
+
 impl fmt::Debug for QueuedEnvelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueuedEnvelope")
@@ -181,22 +223,34 @@ impl fmt::Debug for QueuedEnvelope {
 /// Guarantees:
 /// - Never holds plaintext bytes or decryption keys.
 /// - Rejects duplicate [`MessageId`]s with [`CommsError::DuplicateMessageId`].
-/// - Enforces bounded `max_queue_len` DoS cap with [`CommsError::QueueFull`].
+/// - Enforces per-envelope ciphertext size caps ([`CommsError::PlaintextTooLarge`]),
+///   bounded `max_queue_len`, and aggregate `max_total_bytes` DoS caps ([`CommsError::QueueFull`]).
 /// - Prunes expired [`RetentionPolicy::AfterSend`] envelopes prior to transmission via
 ///   [`OfflineQueue::prune_expired`] and automatically inside [`OfflineQueue::pop_next_deliverable`].
 pub struct OfflineQueue {
     max_queue_len: usize,
+    max_total_bytes: usize,
+    current_total_bytes: usize,
     entries: VecDeque<QueuedEnvelope>,
     active_ids: BTreeSet<MessageId>,
 }
 
 impl OfflineQueue {
     /// Constructs a bounded ciphertext-only offline queue holding at most `max_queue_len`
-    /// envelopes simultaneously.
+    /// envelopes simultaneously and at most [`DEFAULT_MAX_QUEUE_BYTES`] aggregate ciphertext bytes.
     #[must_use]
     pub fn new(max_queue_len: usize) -> Self {
+        Self::with_limits(max_queue_len, DEFAULT_MAX_QUEUE_BYTES)
+    }
+
+    /// Constructs a bounded ciphertext-only offline queue enforcing both an envelope-count cap
+    /// (`max_queue_len`) and an aggregate ciphertext byte cap (`max_total_bytes`).
+    #[must_use]
+    pub fn with_limits(max_queue_len: usize, max_total_bytes: usize) -> Self {
         Self {
             max_queue_len,
+            max_total_bytes,
+            current_total_bytes: 0,
             entries: VecDeque::new(),
             active_ids: BTreeSet::new(),
         }
@@ -204,14 +258,20 @@ impl OfflineQueue {
 
     /// Enqueues a ciphertext-only [`QueuedEnvelope`] fail-closed.
     ///
-    /// Validates envelope metadata, ensures `envelope.retention == envelope.payload.retention()`,
-    /// rejects duplicate [`MessageId`]s with [`CommsError::DuplicateMessageId`], and enforces
-    /// `max_queue_len` with [`CommsError::QueueFull`].
+    /// Validates envelope metadata (including per-envelope ciphertext size cap), ensures
+    /// `envelope.retention == envelope.payload.retention()` and
+    /// `envelope.sent_at == envelope.payload.sent_at()` (`W4-AUD-002`), rejects duplicate
+    /// [`MessageId`]s with [`CommsError::DuplicateMessageId`], and enforces both
+    /// `max_queue_len` and `max_total_bytes` with [`CommsError::QueueFull`]. Rejected
+    /// envelopes are wiped automatically via [`QueuedEnvelope`]'s [`Drop`] implementation.
     pub fn enqueue(&mut self, envelope: QueuedEnvelope) -> Result<(), CommsError> {
         envelope.retention.validate()?;
         envelope.payload.validate_envelope_metadata()?;
         if envelope.retention != envelope.payload.retention() {
             return Err(CommsError::InvalidRetentionPolicy);
+        }
+        if envelope.sent_at != envelope.payload.sent_at() {
+            return Err(CommsError::InvalidHeader);
         }
         if self.active_ids.contains(&envelope.id) {
             return Err(CommsError::DuplicateMessageId);
@@ -219,7 +279,16 @@ impl OfflineQueue {
         if self.entries.len() >= self.max_queue_len {
             return Err(CommsError::QueueFull);
         }
+        let ct_len = envelope.payload.ciphertext_len();
+        let next_total_bytes = self
+            .current_total_bytes
+            .checked_add(ct_len)
+            .ok_or(CommsError::QueueFull)?;
+        if next_total_bytes > self.max_total_bytes {
+            return Err(CommsError::QueueFull);
+        }
         self.active_ids.insert(envelope.id);
+        self.current_total_bytes = next_total_bytes;
         self.entries.push_back(envelope);
         Ok(())
     }
@@ -269,6 +338,8 @@ impl OfflineQueue {
         for _ in 0..initial_len {
             if let Some(mut env) = self.entries.pop_front() {
                 if env.is_expired_while_queued(now) {
+                    let ct_len = env.payload.ciphertext_len();
+                    self.current_total_bytes = self.current_total_bytes.saturating_sub(ct_len);
                     self.active_ids.remove(&env.id);
                     env.wipe_ciphertext();
                     pruned += 1;
@@ -284,6 +355,8 @@ impl OfflineQueue {
     /// automatically skipping and wiping any expired queued envelopes at the head of the queue.
     pub fn pop_next_deliverable(&mut self, now: u64) -> Option<QueuedEnvelope> {
         while let Some(mut env) = self.entries.pop_front() {
+            let ct_len = env.payload.ciphertext_len();
+            self.current_total_bytes = self.current_total_bytes.saturating_sub(ct_len);
             self.active_ids.remove(&env.id);
             if env.is_expired_while_queued(now) {
                 env.wipe_ciphertext();
@@ -306,10 +379,22 @@ impl OfflineQueue {
         self.entries.is_empty()
     }
 
-    /// Returns the configured maximum queue capacity.
+    /// Returns the configured maximum queue capacity (envelope count).
     #[must_use]
     pub fn max_queue_len(&self) -> usize {
         self.max_queue_len
+    }
+
+    /// Returns the configured maximum aggregate ciphertext byte budget.
+    #[must_use]
+    pub fn max_total_bytes(&self) -> usize {
+        self.max_total_bytes
+    }
+
+    /// Returns the aggregate ciphertext byte length currently buffered in the queue.
+    #[must_use]
+    pub fn current_total_bytes(&self) -> usize {
+        self.current_total_bytes
     }
 
     /// Returns `true` if an envelope with `id` is currently queued.
@@ -332,6 +417,7 @@ impl Drop for OfflineQueue {
         }
         self.entries.clear();
         self.active_ids.clear();
+        self.current_total_bytes = 0;
     }
 }
 
@@ -340,7 +426,52 @@ impl fmt::Debug for OfflineQueue {
         f.debug_struct("OfflineQueue")
             .field("len", &self.entries.len())
             .field("max_queue_len", &self.max_queue_len)
+            .field("current_total_bytes", &self.current_total_bytes)
+            .field("max_total_bytes", &self.max_total_bytes)
             .field("envelopes", &"[REDACTED]")
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ratchet::RatchetHeader;
+    use zeroize::ZeroizeOnDrop;
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn queued_envelope_and_payload_implement_drop_wipe_and_zeroize_on_drop() {
+        assert_zeroize_on_drop::<QueuedPayload>();
+        assert_zeroize_on_drop::<QueuedEnvelope>();
+        assert!(core::mem::needs_drop::<QueuedPayload>());
+        assert!(core::mem::needs_drop::<QueuedEnvelope>());
+
+        let mut ct = Vec::with_capacity(128);
+        ct.extend_from_slice(&[0xABu8; 48]);
+        let mut env = QueuedEnvelope {
+            id: MessageId([0x44u8; 16]),
+            payload: QueuedPayload::Ratchet(RatchetMessage {
+                header: RatchetHeader {
+                    protocol_version: PROTOCOL_VERSION,
+                    suite: CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+                    sender_id: b"alice".to_vec(),
+                    dh_public: [0x11u8; 32],
+                    epoch: 1,
+                    prev_chain_len: 0,
+                    counter: 0,
+                    retention: RetentionPolicy::NoExpiry,
+                    sent_at: 1_000,
+                    padding_block_size: None,
+                },
+                ciphertext: ct,
+            }),
+            retention: RetentionPolicy::NoExpiry,
+            sent_at: 1_000,
+        };
+        assert_eq!(env.payload.ciphertext_len(), 48);
+        env.wipe_ciphertext();
+        assert_eq!(env.payload.ciphertext_len(), 0);
     }
 }

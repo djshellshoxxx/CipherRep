@@ -142,6 +142,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
             &backup_key,
             1,
             CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            1_020,
             &mut rng,
         )?;
         let evidence_snap = vault.evidence_ledger().export_snapshot(
@@ -262,6 +263,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
         &backup_key,
         0,
         CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        0,
         &mut rng,
     )?;
     let (empty_v_restored, empty_v_report) = VaultCompartment::import_snapshot(
@@ -331,7 +333,7 @@ fn restoring_older_or_purged_vault_snapshot_never_deletes_or_modifies_evidence()
         None,
     )?;
     vault.store_message(m2, b"gen1-msg-2", RetentionPolicy::NoExpiry, 1_000, None)?;
-    let snap_gen1 = vault.export_snapshot(&backup_key, 1, suite, &mut rng)?;
+    let snap_gen1 = vault.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
 
     // Record more immutable evidence, purge expired m1, and export gen2 snapshot.
     vault.record_evidence(ev3.clone())?;
@@ -339,7 +341,7 @@ fn restoring_older_or_purged_vault_snapshot_never_deletes_or_modifies_evidence()
     let purge = vault.purge_expired(1_060);
     assert_eq!(purge.purged_messages, 1);
     assert_eq!(purge.untouched_evidence_records, 4);
-    let snap_gen2 = vault.export_snapshot(&backup_key, 2, suite, &mut rng)?;
+    let snap_gen2 = vault.export_snapshot(&backup_key, 2, suite, 1_060, &mut rng)?;
 
     // Restoring gen2 snapshot (1 message) leaves all 4 evidence records completely untouched.
     let rep2 = vault.restore_messages_from_snapshot(&snap_gen2, &backup_key, 2, 1_070)?;
@@ -382,7 +384,7 @@ fn snapshot_rollback_protection_and_evidence_monotonicity_fail_closed() -> Resul
         1_000,
         None,
     )?;
-    let v_snap_gen5 = vault.export_snapshot(&backup_key, 5, suite, &mut rng)?;
+    let v_snap_gen5 = vault.export_snapshot(&backup_key, 5, suite, 1_000, &mut rng)?;
     assert_eq!(
         VaultCompartment::import_snapshot(
             &v_snap_gen5,
@@ -485,7 +487,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
     )?;
     vault.record_evidence(sample_evidence(0x44, 1_000))?;
 
-    let vault_snap = vault.export_snapshot(&backup_key, 7, suite, &mut rng)?;
+    let vault_snap = vault.export_snapshot(&backup_key, 7, suite, 1_000, &mut rng)?;
     let evidence_snap = vault
         .evidence_ledger()
         .export_snapshot(&backup_key, 7, suite, &mut rng)?;
@@ -643,7 +645,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
 
     // 5. All-zero keys & unsupported protocol version.
     assert_eq!(
-        vault.export_snapshot(&zero_key, 8, suite, &mut rng),
+        vault.export_snapshot(&zero_key, 8, suite, 1_000, &mut rng),
         Err(CommsError::WeakOrLowOrderKey)
     );
     assert_eq!(
@@ -713,7 +715,13 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
 
     // Zero-capacity queue always fails closed with QueueFull.
     let mut zero_q = OfflineQueue::new(0);
-    let m_zero = alice.encrypt(b"cannot-fit", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m_zero = alice.encrypt(
+        b"cannot-fit",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+        &mut a_rng,
+    )?;
     assert_eq!(
         zero_q.enqueue_ratchet(MessageId([0xF0u8; 16]), m_zero.clone(), 1_000),
         Err(CommsError::QueueFull)
@@ -729,24 +737,28 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
     let m1 = alice.encrypt(
         b"ephemeral-short-after-send",
         RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_000,
         Some(64),
         &mut a_rng,
     )?;
     let m2 = alice.encrypt(
         b"unread-after-read-must-survive-queue",
         RetentionPolicy::AfterRead { ttl_secs: 10 },
+        1_000,
         None,
         &mut a_rng,
     )?;
     let m3 = alice.encrypt(
         b"no-expiry-must-survive-queue",
         RetentionPolicy::NoExpiry,
+        1_000,
         Some(128),
         &mut a_rng,
     )?;
     let m4 = alice.encrypt(
         b"fourth-message-waits-for-slot",
         RetentionPolicy::AfterSend { ttl_secs: 500 },
+        1_000,
         None,
         &mut a_rng,
     )?;
@@ -802,12 +814,11 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
     assert!(queue.contains(&id2));
     assert!(queue.contains(&id3));
 
-    // Slot freed by pruning allows enqueuing m4!
-    queue.enqueue_ratchet(id4, m4, 1_060)?;
+    // Slot freed by pruning allows enqueuing m4 with its authentic sent_at = 1_000!
+    queue.enqueue_ratchet(id4, m4, 1_000)?;
     assert_eq!(queue.len(), 3);
 
-    // Enqueue and test automatic skip-on-pop: advance to t = 1_600 so m4 expires too if popped then.
-    // First pop at t = 1_100 delivers id2, id3, id4 in strict FIFO order!
+    // First pop at t = 1_100 delivers id2, id3 in strict FIFO order!
     let env2 = queue
         .pop_next_deliverable(1_100)
         .ok_or(CommsError::MessageNotFound)?;
@@ -820,8 +831,8 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
         .ok_or(CommsError::MessageNotFound)?;
     assert_eq!(env3.id, id3);
 
-    // Advance past m4's expiry (1_060 + 500 = 1_560): pop_next_deliverable skips expired m4 automatically!
-    assert!(queue.pop_next_deliverable(1_560).is_none());
+    // Advance past m4's expiry (1_000 + 500 = 1_500): pop_next_deliverable skips expired m4 automatically!
+    assert!(queue.pop_next_deliverable(1_500).is_none());
     assert!(queue.is_empty());
 
     // Deliver env2 and env3 into live FsSession Bob (even though m1 was skipped/pruned before delivery!).
@@ -860,9 +871,10 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
     let psk_exp = s_alice.encrypt(
         b"psk-expired",
         RetentionPolicy::AfterSend { ttl_secs: 15 },
+        2_000,
         None,
     )?;
-    let psk_live = s_alice.encrypt(b"psk-delivered", RetentionPolicy::NoExpiry, Some(64))?;
+    let psk_live = s_alice.encrypt(b"psk-delivered", RetentionPolicy::NoExpiry, 2_000, Some(64))?;
 
     queue.enqueue_static_psk(MessageId([0xB1u8; 16]), psk_exp, 2_000)?;
     queue.enqueue_static_psk(MessageId([0xB2u8; 16]), psk_live, 2_000)?;
@@ -939,7 +951,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
         None,
     )?;
 
-    let snap = vault.export_snapshot(&backup_key, 1, suite, &mut rng)?;
+    let snap = vault.export_snapshot(&backup_key, 1, suite, 10_010, &mut rng)?;
 
     // Backward wall-clock jump: restore_now = 500 (< sent_at = 10_000 and < read_at = 10_010).
     // Must NOT underflow or prematurely purge any message!
@@ -1004,18 +1016,21 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
     let q_live = alice.encrypt(
         b"queue-u64-max-live",
         RetentionPolicy::AfterSend { ttl_secs: 10 },
+        u64::MAX - 5,
         None,
         &mut a_rng,
     )?;
     let q_exp = alice.encrypt(
         b"queue-u64-max-exp",
         RetentionPolicy::AfterSend { ttl_secs: 10 },
+        u64::MAX - 10,
         None,
         &mut a_rng,
     )?;
     let q_back = alice.encrypt(
         b"queue-backward-clock-ok",
         RetentionPolicy::AfterSend { ttl_secs: 5 },
+        10_000,
         None,
         &mut a_rng,
     )?;
@@ -1045,6 +1060,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
         let reply = bob.encrypt(
             format!("bob-clock-free-{epoch_round}").as_bytes(),
             RetentionPolicy::AfterSend { ttl_secs: 1 },
+            epoch_round,
             Some(32),
             &mut b_rng,
         )?;
@@ -1055,6 +1071,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
         let follow = alice.encrypt(
             format!("alice-clock-free-{epoch_round}").as_bytes(),
             RetentionPolicy::AfterRead { ttl_secs: 1 },
+            u64::MAX - epoch_round,
             Some(64),
             &mut a_rng,
         )?;
@@ -1063,5 +1080,193 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
             format!("alice-clock-free-{epoch_round}").as_bytes()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn offline_queue_rejects_mismatched_sent_at_and_blocks_expiry_bypass() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_fs_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 0x71)?;
+    let mut queue = OfflineQueue::new(8);
+
+    let authentic = alice.encrypt(
+        b"after-send-authentic-ts",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_000,
+        Some(64),
+        &mut a_rng,
+    )?;
+
+    // Attempt 1: Relay wraps authentic payload in QueuedEnvelope with forged sent_at = u64::MAX.
+    assert_eq!(
+        queue.enqueue(QueuedEnvelope {
+            id: MessageId([0xC1u8; 16]),
+            payload: QueuedPayload::Ratchet(authentic.clone()),
+            retention: authentic.header.retention,
+            sent_at: u64::MAX,
+        }),
+        Err(CommsError::InvalidHeader)
+    );
+    assert!(queue.is_empty());
+
+    // Attempt 2: Relay passes forged sent_at = 0 via enqueue_ratchet to trigger premature drop.
+    assert_eq!(
+        queue.enqueue_ratchet(MessageId([0xC2u8; 16]), authentic.clone(), 0),
+        Err(CommsError::InvalidHeader)
+    );
+    assert!(queue.is_empty());
+
+    // Attempt 3: Relay rewrites BOTH header.sent_at and envelope.sent_at to u64::MAX to pass queue
+    // admission -> recipient AEAD verification MUST still fail closed!
+    let mut tampered = authentic.clone();
+    tampered.header.sent_at = u64::MAX;
+    queue.enqueue_ratchet(MessageId([0xC3u8; 16]), tampered, u64::MAX)?;
+    let popped_tampered = queue
+        .pop_next_deliverable(5_000)
+        .ok_or(CommsError::MessageNotFound)?;
+    if let QueuedPayload::Ratchet(ref msg) = popped_tampered.payload {
+        assert_eq!(bob.decrypt(msg), Err(CommsError::AuthenticationFailed));
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+
+    // Matching authentic sent_at succeeds and decrypts cleanly.
+    queue.enqueue_ratchet(MessageId([0xC4u8; 16]), authentic, 1_000)?;
+    let delivered = queue
+        .pop_next_deliverable(1_059)
+        .ok_or(CommsError::MessageNotFound)?;
+    if let QueuedPayload::Ratchet(ref msg) = delivered.payload {
+        assert_eq!(bob.decrypt(msg)?.as_slice(), b"after-send-authentic-ts");
+    } else {
+        return Err(CommsError::InvalidHeader);
+    }
+
+    // Same mismatch rejection for StaticPskMessage.
+    let psk_policy = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut s_alice = StaticPskSession::new(
+        &psk_policy,
+        b"psk-sent-at-q".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x7Bu8; 32]),
+    )?;
+    let psk_msg = s_alice.encrypt(
+        b"psk-q-ts",
+        RetentionPolicy::AfterSend { ttl_secs: 30 },
+        2_000,
+        None,
+    )?;
+    assert_eq!(
+        queue.enqueue_static_psk(MessageId([0xC5u8; 16]), psk_msg.clone(), u64::MAX),
+        Err(CommsError::InvalidHeader)
+    );
+    assert_eq!(
+        queue.enqueue_static_psk(MessageId([0xC6u8; 16]), psk_msg, 0),
+        Err(CommsError::InvalidHeader)
+    );
+    Ok(())
+}
+
+#[test]
+fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
+-> Result<(), CommsError> {
+    use cipherrep_comms::aead::{MAX_PADDING_BLOCK_SIZE, MAX_PLAINTEXT_LEN};
+    let (mut alice, _bob, mut a_rng, _b_rng) =
+        establish_fs_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 0x79)?;
+
+    let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+    let max_ct = MAX_PLAINTEXT_LEN + MAX_PADDING_BLOCK_SIZE + suite.tag_len();
+
+    // 1. Oversized ciphertext (1 byte above MAX_PLAINTEXT_LEN + MAX_PADDING_BLOCK_SIZE + tag_len)
+    //    MUST be rejected fail-closed with PlaintextTooLarge!
+    let mut oversized = alice.encrypt(
+        b"seed",
+        RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_000,
+        None,
+        &mut a_rng,
+    )?;
+    oversized.ciphertext = vec![0x5Au8; max_ct + 1];
+    let mut big_q = OfflineQueue::with_limits(8, max_ct.saturating_mul(2));
+    assert_eq!(
+        big_q.enqueue_ratchet(MessageId([0xD1u8; 16]), oversized, 1_000),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    assert_eq!(big_q.len(), 0);
+    assert_eq!(big_q.current_total_bytes(), 0);
+
+    // 2. Total byte cap (max_total_bytes) enforced independently of entry count!
+    //    Each 64-byte padded message has ciphertext length = 64 + 16 = 80 bytes.
+    let m1 = alice.encrypt(
+        b"msg-one",
+        RetentionPolicy::AfterSend { ttl_secs: 30 },
+        1_000,
+        Some(64),
+        &mut a_rng,
+    )?;
+    let m2 = alice.encrypt(
+        b"msg-two",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        Some(64),
+        &mut a_rng,
+    )?;
+    let m3 = alice.encrypt(
+        b"msg-three",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        Some(64),
+        &mut a_rng,
+    )?;
+    assert_eq!(m1.ciphertext.len(), 80);
+
+    // Zero byte budget always rejects with QueueFull.
+    let mut zero_bytes_q = OfflineQueue::with_limits(8, 0);
+    assert_eq!(
+        zero_bytes_q.enqueue_ratchet(MessageId([0xD2u8; 16]), m1.clone(), 1_000),
+        Err(CommsError::QueueFull)
+    );
+
+    // Budget = 128 bytes: fits m1 (80 B) but rejects m2 (80 + 80 = 160 B > 128 B).
+    let mut bounded = OfflineQueue::with_limits(10, 128);
+    assert_eq!(bounded.max_total_bytes(), 128);
+    assert_eq!(bounded.current_total_bytes(), 0);
+
+    let id1 = MessageId([0xD3u8; 16]);
+    let id2 = MessageId([0xD4u8; 16]);
+    let id3 = MessageId([0xD5u8; 16]);
+    bounded.enqueue_ratchet(id1, m1.clone(), 1_000)?;
+    assert_eq!(bounded.current_total_bytes(), 80);
+
+    // Duplicate ID still reports DuplicateMessageId even when bytes would exceed budget.
+    assert_eq!(
+        bounded.enqueue_ratchet(id1, m1, 1_000),
+        Err(CommsError::DuplicateMessageId)
+    );
+    // New envelope exceeding byte budget fails with QueueFull without mutating byte accounting.
+    assert_eq!(
+        bounded.enqueue_ratchet(id2, m2.clone(), 1_000),
+        Err(CommsError::QueueFull)
+    );
+    assert_eq!(bounded.len(), 1);
+    assert_eq!(bounded.current_total_bytes(), 80);
+
+    // Pruning expired m1 reclaims its 80 bytes -> m2 now fits!
+    assert_eq!(bounded.prune_expired(1_030), 1);
+    assert_eq!(bounded.current_total_bytes(), 0);
+    bounded.enqueue_ratchet(id2, m2, 1_000)?;
+    assert_eq!(bounded.current_total_bytes(), 80);
+
+    // Popping m2 reclaims its 80 bytes -> m3 now fits!
+    let popped = bounded
+        .pop_next_deliverable(1_030)
+        .ok_or(CommsError::MessageNotFound)?;
+    assert_eq!(popped.id, id2);
+    assert_eq!(bounded.current_total_bytes(), 0);
+    drop(popped);
+
+    bounded.enqueue_ratchet(id3, m3, 1_000)?;
+    assert_eq!(bounded.current_total_bytes(), 80);
     Ok(())
 }

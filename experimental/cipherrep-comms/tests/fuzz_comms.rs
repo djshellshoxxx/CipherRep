@@ -137,7 +137,7 @@ fn fuzz_snapshot_bytes_truncations_and_mutations_10000_iters() -> Result<(), Com
         opaque_payload: b"evidence-payload-immutable".to_vec(),
     })?;
 
-    let valid_vault_snap = vault.export_snapshot(&backup_key, 42, suite, &mut rng)?;
+    let valid_vault_snap = vault.export_snapshot(&backup_key, 42, suite, 1_010, &mut rng)?;
     let valid_evidence_snap = ledger.export_snapshot(&backup_key, 42, suite, &mut rng)?;
     let valid_vault_bytes = valid_vault_snap.to_bytes()?;
     let valid_evidence_bytes = valid_evidence_snap.to_bytes()?;
@@ -529,7 +529,7 @@ fn run_interleaved_state_machine(
                 let msg_id = MessageId(id_bytes);
                 let sent_at = now;
 
-                let msg = alice.encrypt(&plaintext, retention, pad_bs, &mut rng)?;
+                let msg = alice.encrypt(&plaintext, retention, sent_at, pad_bs, &mut rng)?;
                 let epoch = msg.header.epoch;
 
                 // Ensure the first message of any new epoch is delivered promptly so DH ratchet
@@ -613,7 +613,7 @@ fn run_interleaved_state_machine(
                     } else {
                         RetentionPolicy::AfterSend { ttl_secs: 45 }
                     };
-                    let msg = bob.encrypt(&plaintext, retention, Some(64), &mut rng)?;
+                    let msg = bob.encrypt(&plaintext, retention, now, Some(64), &mut rng)?;
                     let epoch = msg.header.epoch;
                     if epoch > b_last_acked_epoch || ooo_b_to_a.len() >= 6 {
                         let decrypted = alice.decrypt(&msg)?;
@@ -689,6 +689,7 @@ fn run_interleaved_state_machine(
                         let sync_msg = alice.encrypt(
                             b"alice-dh-ratchet-sync",
                             RetentionPolicy::NoExpiry,
+                            now,
                             None,
                             &mut rng,
                         )?;
@@ -708,6 +709,7 @@ fn run_interleaved_state_machine(
                     let sync_msg = bob.encrypt(
                         b"bob-dh-ratchet-sync",
                         RetentionPolicy::NoExpiry,
+                        now,
                         None,
                         &mut rng,
                     )?;
@@ -874,7 +876,15 @@ fn run_interleaved_state_machine(
                 vault_gen = vault_gen.saturating_add(1);
                 evidence_gen = evidence_gen.saturating_add(1);
 
-                let v_snap = vault.export_snapshot(&backup_key, vault_gen, suite, &mut rng)?;
+                // Records already expired at export_now MUST be skipped before export (W4-AUD-011)!
+                let expired_before_export: Vec<MessageId> = oracle_msgs
+                    .iter()
+                    .filter_map(|(id, m)| if m.is_expired(now) { Some(*id) } else { None })
+                    .collect();
+                let expected_exported_count = oracle_msgs.len() - expired_before_export.len();
+
+                let v_snap = vault.export_snapshot(&backup_key, vault_gen, suite, now, &mut rng)?;
+                assert_eq!(v_snap.record_count, expected_exported_count as u64);
                 let e_snap = standalone_evidence.export_snapshot(
                     &backup_key,
                     evidence_gen,
@@ -905,7 +915,7 @@ fn run_interleaved_state_machine(
                         VaultCompartment::import_snapshot(
                             prev_v,
                             &backup_key,
-                            SecretKey::generate(&mut rng),
+                            SecretKey::generate_boxed(&mut rng),
                             vault_gen,
                             now,
                         )
@@ -927,7 +937,7 @@ fn run_interleaved_state_machine(
                 let (mut restored_v_only, v_rep) = VaultCompartment::import_snapshot(
                     &parsed_v,
                     &backup_key,
-                    SecretKey::generate(&mut rng),
+                    SecretKey::generate_boxed(&mut rng),
                     vault_gen,
                     now,
                 )?;
@@ -938,13 +948,17 @@ fn run_interleaved_state_machine(
                     oracle_evidence.len(),
                 )?;
 
-                let expected_expired: Vec<MessageId> = oracle_msgs
+                for id in expired_before_export {
+                    oracle_msgs.remove(&id);
+                    assert!(!restored_v_only.contains_message(&id));
+                }
+                let expected_expired_on_restore: Vec<MessageId> = oracle_msgs
                     .iter()
                     .filter_map(|(id, m)| if m.is_expired(now) { Some(*id) } else { None })
                     .collect();
                 assert_eq!(v_rep.generation, vault_gen);
-                assert_eq!(v_rep.purged_on_restore, expected_expired.len());
-                for id in expected_expired {
+                assert_eq!(v_rep.purged_on_restore, expected_expired_on_restore.len());
+                for id in expected_expired_on_restore {
                     oracle_msgs.remove(&id);
                     assert!(!restored_v_only.contains_message(&id));
                 }

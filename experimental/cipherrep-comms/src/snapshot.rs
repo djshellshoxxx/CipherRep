@@ -33,11 +33,11 @@ use std::collections::BTreeSet;
 use hkdf::Hkdf;
 use rand_core::CryptoRngCore;
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{
-    MAX_PLAINTEXT_LEN, PlaintextBuf, SecretKey, TAG_LEN, XCHACHA_NONCE_LEN, aead_decrypt,
-    aead_encrypt, validate_block_size,
+    AES_GCM_NONCE_LEN, IntoBoxedSecretKey, MAX_PLAINTEXT_LEN, PlaintextBuf, SecretKey, TAG_LEN,
+    XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, validate_block_size,
 };
 use crate::error::CommsError;
 use crate::retention::{
@@ -341,33 +341,180 @@ impl<'a> SliceWriter<'a> {
     }
 }
 
-/// Derives a purpose-specific 256-bit backup encryption key via HKDF-SHA256 from
-/// `(backup_key, generation, suite, domain_label)`.
-fn derive_snapshot_key(
+/// Ensures `suite` is supported by authenticated backup snapshot AEAD (`W4-AUD-011`).
+///
+/// Only forward-secret AEAD suites (`XChaCha20-Poly1305` and `AES-256-GCM`) are permitted;
+/// non-forward-secret `StaticPsk` fails closed with [`CommsError::UnsupportedSuite`].
+fn validate_snapshot_suite(suite: CommSuite) -> Result<(), CommsError> {
+    match suite {
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
+        | CommSuite::Aes256GcmX25519HkdfSha256V0Exp => Ok(()),
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp => Err(CommsError::UnsupportedSuite),
+    }
+}
+
+/// Derives a purpose-specific 256-bit backup encryption key (and, for `AES-256-GCM`, a
+/// per-export 96-bit nonce bound to the 192-bit random snapshot nonce salt) via HKDF-SHA256
+/// directly into caller-provided out-parameters (avoiding `sret` key stack copies, `W4-AUD-003`).
+fn derive_snapshot_key_into(
     backup_key: &SecretKey,
     domain_label: &'static [u8],
     generation: u64,
     suite: CommSuite,
-) -> Result<SecretKey, CommsError> {
+    nonce_salt: Option<&[u8; XCHACHA_NONCE_LEN]>,
+    out_key: &mut SecretKey,
+    mut out_aes_nonce: Option<&mut Zeroizing<[u8; AES_GCM_NONCE_LEN]>>,
+) -> Result<(), CommsError> {
+    out_key.zeroize();
+    if let Some(ref mut aes_nonce) = out_aes_nonce {
+        aes_nonce.zeroize();
+    }
     if backup_key.is_all_zero() {
         return Err(CommsError::WeakOrLowOrderKey);
     }
+    validate_snapshot_suite(suite)?;
 
-    let mut salt = Zeroizing::new([0u8; 10]);
-    let gen_slot = salt.get_mut(0..8).ok_or(CommsError::KeyDerivationFailed)?;
-    gen_slot.copy_from_slice(&generation.to_be_bytes());
-    let suite_slot = salt.get_mut(8..10).ok_or(CommsError::KeyDerivationFailed)?;
-    suite_slot.copy_from_slice(&suite.wire_id().to_be_bytes());
+    let hk = match nonce_salt {
+        Some(nonce_bytes) => {
+            let mut salt = Zeroizing::new([0u8; 10 + XCHACHA_NONCE_LEN]);
+            let gen_slot = salt.get_mut(0..8).ok_or(CommsError::KeyDerivationFailed)?;
+            gen_slot.copy_from_slice(&generation.to_be_bytes());
+            let suite_slot = salt.get_mut(8..10).ok_or(CommsError::KeyDerivationFailed)?;
+            suite_slot.copy_from_slice(&suite.wire_id().to_be_bytes());
+            let nonce_slot = salt
+                .get_mut(10..10 + XCHACHA_NONCE_LEN)
+                .ok_or(CommsError::KeyDerivationFailed)?;
+            nonce_slot.copy_from_slice(nonce_bytes);
+            Hkdf::<Sha256>::new(Some(salt.as_slice()), backup_key.as_bytes())
+        }
+        None => {
+            let mut salt = Zeroizing::new([0u8; 10]);
+            let gen_slot = salt.get_mut(0..8).ok_or(CommsError::KeyDerivationFailed)?;
+            gen_slot.copy_from_slice(&generation.to_be_bytes());
+            let suite_slot = salt.get_mut(8..10).ok_or(CommsError::KeyDerivationFailed)?;
+            suite_slot.copy_from_slice(&suite.wire_id().to_be_bytes());
+            Hkdf::<Sha256>::new(Some(salt.as_slice()), backup_key.as_bytes())
+        }
+    };
 
-    let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), backup_key.as_bytes());
-    let derived = SecretKey::try_new_with(|dst| {
+    if let Err(err) = out_key.try_write_in_place(|dst| {
         hk.expand(domain_label, dst)
             .map_err(|_| CommsError::KeyDerivationFailed)
-    })?;
-    if derived.is_all_zero() {
+    }) {
+        if let Some(aes_nonce) = out_aes_nonce {
+            aes_nonce.zeroize();
+        }
+        return Err(err);
+    }
+    if let Some(aes_nonce) = out_aes_nonce.as_deref_mut()
+        && hk
+            .expand_multi_info(&[domain_label, b".aes256gcm-nonce"], aes_nonce.as_mut())
+            .is_err()
+    {
+        out_key.zeroize();
+        aes_nonce.zeroize();
         return Err(CommsError::KeyDerivationFailed);
     }
-    Ok(derived)
+    if out_key.is_all_zero() {
+        out_key.zeroize();
+        if let Some(aes_nonce) = out_aes_nonce {
+            aes_nonce.zeroize();
+        }
+        return Err(CommsError::KeyDerivationFailed);
+    }
+    Ok(())
+}
+
+/// Seals a snapshot payload using the exact AEAD primitive selected by `suite` (`W4-AUD-011`)
+/// with heap-pinned derived key storage (`W4-AUD-003`).
+///
+/// - `XChaCha20Poly1305X25519HkdfSha256V0Exp`: encrypts directly with XChaCha20-Poly1305 and the
+///   192-bit random `nonce`.
+/// - `Aes256GcmX25519HkdfSha256V0Exp`: binds the 192-bit random `nonce` into HKDF salt to derive
+///   a fresh per-export 256-bit AES-GCM key and 96-bit nonce, avoiding 96-bit random-nonce
+///   birthday collisions across stateless exports while authenticating all 24 nonce bytes.
+fn seal_snapshot_payload(
+    backup_key: &SecretKey,
+    domain_label: &'static [u8],
+    generation: u64,
+    suite: CommSuite,
+    nonce: &[u8; XCHACHA_NONCE_LEN],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, CommsError> {
+    validate_snapshot_suite(suite)?;
+    let mut snapshot_key = SecretKey::new_boxed_zeroed();
+    match suite {
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp => {
+            derive_snapshot_key_into(
+                backup_key,
+                domain_label,
+                generation,
+                suite,
+                None,
+                &mut snapshot_key,
+                None,
+            )?;
+            aead_encrypt(suite, &snapshot_key, nonce, plaintext, aad)
+        }
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp => {
+            let mut gcm_nonce = Zeroizing::new([0u8; AES_GCM_NONCE_LEN]);
+            derive_snapshot_key_into(
+                backup_key,
+                domain_label,
+                generation,
+                suite,
+                Some(nonce),
+                &mut snapshot_key,
+                Some(&mut gcm_nonce),
+            )?;
+            aead_encrypt(suite, &snapshot_key, gcm_nonce.as_slice(), plaintext, aad)
+        }
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp => Err(CommsError::UnsupportedSuite),
+    }
+}
+
+/// Authenticates and opens a snapshot payload using the exact AEAD primitive selected by `suite`
+/// (`W4-AUD-011`) with heap-pinned derived key storage (`W4-AUD-003`).
+fn open_snapshot_payload(
+    backup_key: &SecretKey,
+    domain_label: &'static [u8],
+    generation: u64,
+    suite: CommSuite,
+    nonce: &[u8; XCHACHA_NONCE_LEN],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<PlaintextBuf, CommsError> {
+    validate_snapshot_suite(suite)?;
+    let mut snapshot_key = SecretKey::new_boxed_zeroed();
+    match suite {
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp => {
+            derive_snapshot_key_into(
+                backup_key,
+                domain_label,
+                generation,
+                suite,
+                None,
+                &mut snapshot_key,
+                None,
+            )?;
+            aead_decrypt(suite, &snapshot_key, nonce, ciphertext, aad)
+        }
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp => {
+            let mut gcm_nonce = Zeroizing::new([0u8; AES_GCM_NONCE_LEN]);
+            derive_snapshot_key_into(
+                backup_key,
+                domain_label,
+                generation,
+                suite,
+                Some(nonce),
+                &mut snapshot_key,
+                Some(&mut gcm_nonce),
+            )?;
+            aead_decrypt(suite, &snapshot_key, gcm_nonce.as_slice(), ciphertext, aad)
+        }
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp => Err(CommsError::UnsupportedSuite),
+    }
 }
 
 /// Constructs canonical AEAD associated data authenticating domain label, protocol version,
@@ -406,6 +553,7 @@ fn serialize_snapshot_wire(
     if protocol_version != PROTOCOL_VERSION {
         return Err(CommsError::UnsupportedProtocolVersion);
     }
+    validate_snapshot_suite(suite)?;
     if record_count > MAX_SNAPSHOT_RECORDS as u64 {
         return Err(CommsError::InvalidSnapshot);
     }
@@ -455,6 +603,7 @@ fn parse_snapshot_wire(
 
     let suite_wire_id = reader.read_u16_be()?;
     let suite = CommSuite::from_wire_id(suite_wire_id)?;
+    validate_snapshot_suite(suite)?;
     let generation = reader.read_u64_be()?;
     let record_count = reader.read_u64_be()?;
     if record_count > MAX_SNAPSHOT_RECORDS as u64 {
@@ -481,15 +630,26 @@ fn parse_snapshot_wire(
     })
 }
 
+/// Decoded authenticated vault snapshot payload carrying the persisted monotonic storage counter
+/// alongside borrowed record slices.
+struct DecodedVaultPayload<'a> {
+    storage_counter: u64,
+    records: Vec<RestoredMessageInput<'a>>,
+}
+
 /// Parses authenticated vault snapshot plaintext directly as borrowed slices from `plaintext`
 /// without copying sensitive payload bytes into unzeroized heap vectors.
 fn decode_vault_records<'a>(
     plaintext: &'a PlaintextBuf,
     expected_record_count: u64,
-) -> Result<Vec<RestoredMessageInput<'a>>, CommsError> {
+) -> Result<DecodedVaultPayload<'a>, CommsError> {
     let mut reader = SliceReader::new(plaintext.as_slice());
+    let storage_counter = reader.read_u64_be()?;
     let inner_count = reader.read_u64_be()?;
-    if inner_count != expected_record_count || inner_count > MAX_SNAPSHOT_RECORDS as u64 {
+    if inner_count != expected_record_count
+        || inner_count > MAX_SNAPSHOT_RECORDS as u64
+        || storage_counter < inner_count
+    {
         return Err(CommsError::InvalidSnapshot);
     }
 
@@ -550,7 +710,10 @@ fn decode_vault_records<'a>(
     }
 
     reader.finish_exact()?;
-    Ok(decoded)
+    Ok(DecodedVaultPayload {
+        storage_counter,
+        records: decoded,
+    })
 }
 
 /// Validates envelope invariants and decrypts an [`EncryptedVaultSnapshot`] into a
@@ -569,6 +732,7 @@ fn decrypt_vault_snapshot_payload(
     if snapshot.protocol_version != PROTOCOL_VERSION {
         return Err(CommsError::UnsupportedProtocolVersion);
     }
+    validate_snapshot_suite(snapshot.suite)?;
     if snapshot.generation < min_accepted_generation {
         return Err(CommsError::SnapshotRollbackRejected);
     }
@@ -576,12 +740,6 @@ fn decrypt_vault_snapshot_payload(
         return Err(CommsError::InvalidSnapshot);
     }
 
-    let snapshot_key = derive_snapshot_key(
-        backup_key,
-        hkdf_labels::VAULT_SNAPSHOT,
-        snapshot.generation,
-        snapshot.suite,
-    )?;
     let aad = build_snapshot_aad(
         hkdf_labels::VAULT_SNAPSHOT,
         snapshot.protocol_version,
@@ -589,22 +747,28 @@ fn decrypt_vault_snapshot_payload(
         snapshot.generation,
         snapshot.record_count,
     );
-    let nonce_buf = Zeroizing::new(snapshot.nonce);
-    aead_decrypt(
-        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
-        &snapshot_key,
-        nonce_buf.as_slice(),
+    open_snapshot_payload(
+        backup_key,
+        hkdf_labels::VAULT_SNAPSHOT,
+        snapshot.generation,
+        snapshot.suite,
+        &snapshot.nonce,
         &snapshot.ciphertext,
         &aad,
     )
 }
 
 impl VaultCompartment {
-    /// Exports all currently stored conversational messages into an AEAD-authenticated,
-    /// domain-separated [`EncryptedVaultSnapshot`].
+    /// Exports all conversational messages that are **not expired at `export_now`** into an
+    /// AEAD-authenticated, domain-separated [`EncryptedVaultSnapshot`].
     ///
-    /// - Uses XChaCha20-Poly1305 (192-bit random nonce) with a purpose-specific HKDF-SHA256 key
-    ///   derived from `(backup_key, generation, suite, VAULT_SNAPSHOT_DOMAIN)`.
+    /// - Skips any record already expired at `export_now` **before** decrypting or serializing
+    ///   it (`W4-AUD-011`).
+    /// - Persists the monotonic `storage_counter` inside the authenticated payload so restored
+    ///   vaults never reuse per-message `(key, nonce)` pairs across restarts (`W4-AUD-001`).
+    /// - Dispatches the exact AEAD primitive selected by `suite` (`XChaCha20-Poly1305` or
+    ///   `AES-256-GCM`) and fails closed with [`CommsError::UnsupportedSuite`] for non-forward-secret
+    ///   suites (`W4-AUD-011`).
     /// - Exports **only** conversational messages; [`EvidenceLedger`] records are never bundled
     ///   inside a vault snapshot (`CR-COM-001` compartment separation).
     /// - Serializes into a single exact-sized [`PlaintextBuf`] with zero heap reallocations so
@@ -614,19 +778,21 @@ impl VaultCompartment {
         backup_key: &SecretKey,
         generation: u64,
         suite: CommSuite,
+        export_now: u64,
         rng: &mut impl CryptoRngCore,
     ) -> Result<EncryptedVaultSnapshot, CommsError> {
         if backup_key.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
-        let records = self.export_decrypted_records()?;
+        validate_snapshot_suite(suite)?;
+        let records = self.export_decrypted_records(export_now)?;
         if records.len() > MAX_SNAPSHOT_RECORDS {
             return Err(CommsError::PlaintextTooLarge);
         }
         let record_count = u64::try_from(records.len()).map_err(|_| CommsError::InvalidSnapshot)?;
 
         // Precompute exact payload length so PlaintextBuf never reallocates sensitive heap bytes.
-        let mut total_len: usize = 8; // record_count
+        let mut total_len: usize = 16; // storage_counter (8) + record_count (8)
         for rec in &records {
             let retention_len = rec.retention.to_canonical_bytes().len();
             let read_len: usize = if rec.read_at.is_some() { 9 } else { 1 };
@@ -653,6 +819,7 @@ impl VaultCompartment {
         let mut payload = PlaintextBuf::from_vec(vec![0u8; total_len]);
         {
             let mut writer = SliceWriter::new(payload.as_mut_slice());
+            writer.write_u64_be(self.storage_counter())?;
             writer.write_u64_be(record_count)?;
             for rec in &records {
                 writer.write_bytes(&rec.id.0)?;
@@ -685,8 +852,6 @@ impl VaultCompartment {
             writer.finish_exact()?;
         }
 
-        let snapshot_key =
-            derive_snapshot_key(backup_key, hkdf_labels::VAULT_SNAPSHOT, generation, suite)?;
         let aad = build_snapshot_aad(
             hkdf_labels::VAULT_SNAPSHOT,
             PROTOCOL_VERSION,
@@ -697,10 +862,12 @@ impl VaultCompartment {
         let mut nonce_buf = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
         rng.fill_bytes(nonce_buf.as_mut());
 
-        let ciphertext = aead_encrypt(
-            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
-            &snapshot_key,
-            nonce_buf.as_slice(),
+        let ciphertext = seal_snapshot_payload(
+            backup_key,
+            hkdf_labels::VAULT_SNAPSHOT,
+            generation,
+            suite,
+            &nonce_buf,
             payload.as_slice(),
             &aad,
         )?;
@@ -718,21 +885,40 @@ impl VaultCompartment {
     }
 
     /// Authenticates and imports an [`EncryptedVaultSnapshot`] into a fresh [`VaultCompartment`]
-    /// sealed under `storage_key`, enforcing rollback rejection and immediately purging every
-    /// message expired at `restore_now` before returning.
+    /// sealed under `storage_key` (accepting either [`SecretKey`] or heap-pinned `Box<SecretKey>`),
+    /// enforcing rollback rejection and filtering expired records BEFORE sealing.
     ///
     /// Guarantees:
     /// - Rejects cross-compartment snapshots ([`CommsError::SnapshotDomainMismatch`]).
+    /// - Rejects unsupported snapshot suites ([`CommsError::UnsupportedSuite`], `W4-AUD-011`).
     /// - Rejects backup rollback (`snapshot.generation < min_accepted_generation`) with
     ///   [`CommsError::SnapshotRollbackRejected`].
-    /// - Re-seals restored messages into heap-pinned `Box<StoredMessage>` entries (`AUD-003`).
-    /// - Immediately runs `purge_expired(restore_now)` so messages expired while offline or
-    ///   restarting (`AfterSend` or `AfterRead`) are zeroized and purged before callers observe
-    ///   the returned vault.
+    /// - Restores the persisted `storage_counter` strictly before re-sealing so per-message
+    ///   `(key, nonce)` pairs never collide across restarts (`W4-AUD-001`).
+    /// - Filters out messages expired at `restore_now` **before** deriving per-message storage
+    ///   keys or AEAD-sealing them (`W4-AUD-011`), zeroizing the decoded snapshot buffer on exit.
+    /// - Re-seals surviving messages directly into heap-pinned `Box<StoredMessage>` entries
+    ///   without stack key staging (`AUD-003`, `W4-AUD-003`).
     pub fn import_snapshot(
         snapshot: &EncryptedVaultSnapshot,
         backup_key: &SecretKey,
-        storage_key: SecretKey,
+        storage_key: impl IntoBoxedSecretKey,
+        min_accepted_generation: u64,
+        restore_now: u64,
+    ) -> Result<(Self, VaultRestoreReport), CommsError> {
+        Self::import_snapshot_boxed(
+            snapshot,
+            backup_key,
+            storage_key.into_boxed_secret_key(),
+            min_accepted_generation,
+            restore_now,
+        )
+    }
+
+    fn import_snapshot_boxed(
+        snapshot: &EncryptedVaultSnapshot,
+        backup_key: &SecretKey,
+        storage_key: Box<SecretKey>,
         min_accepted_generation: u64,
         restore_now: u64,
     ) -> Result<(Self, VaultRestoreReport), CommsError> {
@@ -743,25 +929,34 @@ impl VaultCompartment {
             decrypt_vault_snapshot_payload(snapshot, backup_key, min_accepted_generation)?;
         let decoded = decode_vault_records(&payload, snapshot.record_count)?;
 
-        let mut vault = Self::new(storage_key)?;
-        for input in &decoded {
+        let mut vault = Self::new_with_evidence_boxed(storage_key, EvidenceLedger::default())?;
+        vault.set_storage_counter_monotonic(decoded.storage_counter);
+        let mut purged_on_restore = 0usize;
+        for input in &decoded.records {
+            if input
+                .retention
+                .is_expired(input.sent_at, input.read_at, restore_now)
+            {
+                purged_on_restore += 1;
+                continue;
+            }
             vault.store_restored_message(input)?;
         }
 
-        let purge = vault.purge_expired(restore_now);
+        let restored_count = vault.message_count();
         Ok((
             vault,
             VaultRestoreReport {
                 generation: snapshot.generation,
-                restored_count: purge.remaining_messages,
-                purged_on_restore: purge.purged_messages,
+                restored_count,
+                purged_on_restore,
             },
         ))
     }
 
     /// Transactionally restores conversational messages from `snapshot` into an existing
-    /// [`VaultCompartment`], immediately purging messages expired at `restore_now`, while
-    /// **never** modifying, expiring, or deleting records in `self.evidence_ledger()`.
+    /// [`VaultCompartment`], filtering out messages expired at `restore_now` before sealing,
+    /// while **never** modifying, expiring, or deleting records in `self.evidence_ledger()`.
     ///
     /// If authentication, rollback protection, or payload decoding fails, neither existing
     /// conversational messages nor immutable evidence records are modified.
@@ -775,7 +970,11 @@ impl VaultCompartment {
         let payload =
             decrypt_vault_snapshot_payload(snapshot, backup_key, min_accepted_generation)?;
         let decoded = decode_vault_records(&payload, snapshot.record_count)?;
-        let purge = self.replace_messages_transactionally(&decoded, restore_now)?;
+        let purge = self.replace_messages_transactionally(
+            &decoded.records,
+            decoded.storage_counter,
+            restore_now,
+        )?;
         Ok(VaultRestoreReport {
             generation: snapshot.generation,
             restored_count: purge.remaining_messages,
@@ -789,7 +988,9 @@ impl EvidenceLedger {
     /// domain-separated [`EncryptedEvidenceSnapshot`].
     ///
     /// Uses an independent HKDF domain label ([`EVIDENCE_SNAPSHOT_DOMAIN`]) and AAD binding
-    /// strictly separated from [`EncryptedVaultSnapshot`].
+    /// strictly separated from [`EncryptedVaultSnapshot`], dispatching the exact AEAD primitive
+    /// selected by `suite` (`XChaCha20-Poly1305` or `AES-256-GCM`) and rejecting non-forward-secret
+    /// suites with [`CommsError::UnsupportedSuite`] (`W4-AUD-011`).
     pub fn export_snapshot(
         &self,
         backup_key: &SecretKey,
@@ -800,6 +1001,7 @@ impl EvidenceLedger {
         if backup_key.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
+        validate_snapshot_suite(suite)?;
         if self.len() > MAX_SNAPSHOT_RECORDS {
             return Err(CommsError::PlaintextTooLarge);
         }
@@ -846,12 +1048,6 @@ impl EvidenceLedger {
             writer.finish_exact()?;
         }
 
-        let snapshot_key = derive_snapshot_key(
-            backup_key,
-            hkdf_labels::EVIDENCE_SNAPSHOT,
-            generation,
-            suite,
-        )?;
         let aad = build_snapshot_aad(
             hkdf_labels::EVIDENCE_SNAPSHOT,
             PROTOCOL_VERSION,
@@ -862,10 +1058,12 @@ impl EvidenceLedger {
         let mut nonce_buf = Zeroizing::new([0u8; XCHACHA_NONCE_LEN]);
         rng.fill_bytes(nonce_buf.as_mut());
 
-        let ciphertext = aead_encrypt(
-            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
-            &snapshot_key,
-            nonce_buf.as_slice(),
+        let ciphertext = seal_snapshot_payload(
+            backup_key,
+            hkdf_labels::EVIDENCE_SNAPSHOT,
+            generation,
+            suite,
+            &nonce_buf,
             payload.as_slice(),
             &aad,
         )?;
@@ -903,6 +1101,7 @@ impl EvidenceLedger {
         if snapshot.protocol_version != PROTOCOL_VERSION {
             return Err(CommsError::UnsupportedProtocolVersion);
         }
+        validate_snapshot_suite(snapshot.suite)?;
         if snapshot.generation < min_accepted_generation {
             return Err(CommsError::SnapshotRollbackRejected);
         }
@@ -915,12 +1114,6 @@ impl EvidenceLedger {
             return Err(CommsError::InvalidSnapshot);
         }
 
-        let snapshot_key = derive_snapshot_key(
-            backup_key,
-            hkdf_labels::EVIDENCE_SNAPSHOT,
-            snapshot.generation,
-            snapshot.suite,
-        )?;
         let aad = build_snapshot_aad(
             hkdf_labels::EVIDENCE_SNAPSHOT,
             snapshot.protocol_version,
@@ -928,11 +1121,12 @@ impl EvidenceLedger {
             snapshot.generation,
             snapshot.record_count,
         );
-        let nonce_buf = Zeroizing::new(snapshot.nonce);
-        let payload = aead_decrypt(
-            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
-            &snapshot_key,
-            nonce_buf.as_slice(),
+        let payload = open_snapshot_payload(
+            backup_key,
+            hkdf_labels::EVIDENCE_SNAPSHOT,
+            snapshot.generation,
+            snapshot.suite,
+            &snapshot.nonce,
             &snapshot.ciphertext,
             &aad,
         )?;
@@ -1077,20 +1271,55 @@ mod tests {
     fn derived_backup_keys_are_domain_and_generation_separated() -> Result<(), CommsError> {
         let root = SecretKey::from_bytes([0x4Bu8; 32]);
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
-        let k_vault_g1 = derive_snapshot_key(&root, hkdf_labels::VAULT_SNAPSHOT, 1, suite)?;
-        let k_evidence_g1 = derive_snapshot_key(&root, hkdf_labels::EVIDENCE_SNAPSHOT, 1, suite)?;
-        let k_vault_g2 = derive_snapshot_key(&root, hkdf_labels::VAULT_SNAPSHOT, 2, suite)?;
-        let k_vault_aes_g1 = derive_snapshot_key(
+        let mut k_vault_g1 = SecretKey::zeroed();
+        let mut k_evidence_g1 = SecretKey::zeroed();
+        let mut k_vault_g2 = SecretKey::zeroed();
+        let mut k_vault_aes_g1 = SecretKey::zeroed();
+        let mut aes_nonce = Zeroizing::new([0u8; AES_GCM_NONCE_LEN]);
+        let sample_salt = [0x99u8; XCHACHA_NONCE_LEN];
+
+        derive_snapshot_key_into(
+            &root,
+            hkdf_labels::VAULT_SNAPSHOT,
+            1,
+            suite,
+            None,
+            &mut k_vault_g1,
+            None,
+        )?;
+        derive_snapshot_key_into(
+            &root,
+            hkdf_labels::EVIDENCE_SNAPSHOT,
+            1,
+            suite,
+            None,
+            &mut k_evidence_g1,
+            None,
+        )?;
+        derive_snapshot_key_into(
+            &root,
+            hkdf_labels::VAULT_SNAPSHOT,
+            2,
+            suite,
+            None,
+            &mut k_vault_g2,
+            None,
+        )?;
+        derive_snapshot_key_into(
             &root,
             hkdf_labels::VAULT_SNAPSHOT,
             1,
             CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+            Some(&sample_salt),
+            &mut k_vault_aes_g1,
+            Some(&mut aes_nonce),
         )?;
 
         assert_ne!(k_vault_g1, k_evidence_g1);
         assert_ne!(k_vault_g1, k_vault_g2);
         assert_ne!(k_vault_g1, k_vault_aes_g1);
         assert_ne!(k_evidence_g1, k_vault_g2);
+        assert!(aes_nonce.iter().any(|&b| b != 0));
         Ok(())
     }
 
@@ -1112,12 +1341,13 @@ mod tests {
             &backup_key,
             1,
             CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            1_000,
             &mut rng,
         )?;
         let (mut restored, report) = VaultCompartment::import_snapshot(
             &snap,
             &backup_key,
-            SecretKey::from_bytes([0x34u8; 32]),
+            SecretKey::from_bytes_boxed([0x34u8; 32]),
             1,
             1_050,
         )?;
@@ -1152,6 +1382,479 @@ mod tests {
             restored.read_message(&target_id, 1_060)?.as_slice(),
             b"pinned-after-snapshot-restore"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn import_snapshot_preserves_storage_counter_preventing_key_nonce_reuse_across_restarts()
+    -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xB7);
+        let backup_key = SecretKey::from_bytes([0x61u8; 32]);
+        let storage_key_bytes = [0x42u8; 32];
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+        let id_a = MessageId([0x11u8; 16]);
+        let id_b = MessageId([0x22u8; 16]);
+
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        vault.store_message(
+            id_a,
+            b"first-incarnation-a",
+            RetentionPolicy::AfterSend { ttl_secs: 10 },
+            1_000,
+            None,
+        )?;
+        vault.store_message(
+            id_b,
+            b"persistent-b",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+
+        let (key_a_before, nonce_a_before) = vault
+            .message_key_and_nonce_for_test(&id_a)
+            .ok_or(CommsError::MessageNotFound)?;
+        let (key_b_before, nonce_b_before) = vault
+            .message_key_and_nonce_for_test(&id_b)
+            .ok_or(CommsError::MessageNotFound)?;
+        assert_eq!(vault.storage_counter_for_test(), 2);
+
+        let snap = vault.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
+        drop(vault);
+
+        // Restart under the SAME persistent device storage_key at t = 1_010 (id_a expires).
+        let (mut restored, report) = VaultCompartment::import_snapshot(
+            &snap,
+            &backup_key,
+            SecretKey::from_bytes(storage_key_bytes),
+            1,
+            1_010,
+        )?;
+        assert_eq!(report.restored_count, 1);
+        assert_eq!(report.purged_on_restore, 1);
+        assert!(restored.storage_counter_for_test() >= 3);
+
+        let (key_b_after, nonce_b_after) = restored
+            .message_key_and_nonce_for_test(&id_b)
+            .ok_or(CommsError::MessageNotFound)?;
+        assert_ne!(key_b_after, key_b_before);
+        assert_ne!(nonce_b_after, nonce_b_before);
+
+        // Re-storing id_a with a new plaintext under the same storage_key MUST NOT reuse (key, nonce)!
+        restored.store_message(
+            id_a,
+            b"second-incarnation-a",
+            RetentionPolicy::NoExpiry,
+            1_010,
+            None,
+        )?;
+        let (key_a_after, nonce_a_after) = restored
+            .message_key_and_nonce_for_test(&id_a)
+            .ok_or(CommsError::MessageNotFound)?;
+        assert_ne!(key_a_after, key_a_before);
+        assert_ne!(nonce_a_after, nonce_a_before);
+
+        // Also verify empty-after-purge snapshot preserves storage_counter across restart!
+        let mut vault2 = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let id_c = MessageId([0x33u8; 16]);
+        vault2.store_message(
+            id_c,
+            b"ephemeral-before-empty-snap",
+            RetentionPolicy::AfterSend { ttl_secs: 5 },
+            1_000,
+            None,
+        )?;
+        let (key_c_before, nonce_c_before) = vault2
+            .message_key_and_nonce_for_test(&id_c)
+            .ok_or(CommsError::MessageNotFound)?;
+        let _ = vault2.purge_expired(1_005);
+        assert_eq!(vault2.message_count(), 0);
+        let empty_snap = vault2.export_snapshot(&backup_key, 2, suite, 1_005, &mut rng)?;
+        drop(vault2);
+
+        let (mut restored2, rep2) = VaultCompartment::import_snapshot(
+            &empty_snap,
+            &backup_key,
+            SecretKey::from_bytes(storage_key_bytes),
+            2,
+            1_005,
+        )?;
+        assert_eq!(rep2.restored_count, 0);
+        assert!(restored2.storage_counter_for_test() >= 1);
+        restored2.store_message(
+            id_c,
+            b"reused-id-after-empty-snap",
+            RetentionPolicy::NoExpiry,
+            1_005,
+            None,
+        )?;
+        let (key_c_after, nonce_c_after) = restored2
+            .message_key_and_nonce_for_test(&id_c)
+            .ok_or(CommsError::MessageNotFound)?;
+        assert_ne!(key_c_after, key_c_before);
+        assert_ne!(nonce_c_after, nonce_c_before);
+        Ok(())
+    }
+
+    #[test]
+    fn transactional_restore_preserves_monotonic_max_storage_counter() -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xB8);
+        let backup_key = SecretKey::from_bytes([0x62u8; 32]);
+        let storage_key_bytes = [0x43u8; 32];
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+        let mut high_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        for i in 0u8..5 {
+            high_vault.store_message(
+                MessageId([i; 16]),
+                b"high-counter-msg",
+                RetentionPolicy::NoExpiry,
+                1_000,
+                None,
+            )?;
+        }
+        assert_eq!(high_vault.storage_counter_for_test(), 5);
+        let high_snap = high_vault.export_snapshot(&backup_key, 2, suite, 1_000, &mut rng)?;
+
+        let mut low_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        low_vault.store_message(
+            MessageId([0xF0u8; 16]),
+            b"low-counter-msg",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        assert_eq!(low_vault.storage_counter_for_test(), 1);
+        let low_snap = low_vault.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
+
+        // Restoring a higher-counter snapshot (5) into a lower-counter vault (1) MUST jump to >= 5!
+        let rep = low_vault.restore_messages_from_snapshot(&high_snap, &backup_key, 1, 1_000)?;
+        assert_eq!(rep.restored_count, 5);
+        assert!(low_vault.storage_counter_for_test() >= 10);
+
+        // Restoring an older lower-counter snapshot (1) into a high-counter vault (>= 10) MUST NOT decrease counter!
+        let before_older_restore = low_vault.storage_counter_for_test();
+        let rep_old = low_vault.restore_messages_from_snapshot(&low_snap, &backup_key, 1, 1_000)?;
+        assert_eq!(rep_old.restored_count, 1);
+        assert!(low_vault.storage_counter_for_test() > before_older_restore);
+        Ok(())
+    }
+
+    #[test]
+    fn export_snapshot_skips_expired_messages_before_decryption() -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xC1);
+        let backup_key = SecretKey::from_bytes([0x71u8; 32]);
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x51u8; 32]))?;
+        let id_exp_send = MessageId([0x01u8; 16]);
+        let id_exp_read = MessageId([0x02u8; 16]);
+        let id_live_send = MessageId([0x03u8; 16]);
+        let id_no_exp = MessageId([0x04u8; 16]);
+
+        vault.store_message(
+            id_exp_send,
+            b"already-expired-after-send",
+            RetentionPolicy::AfterSend { ttl_secs: 60 },
+            1_000,
+            None,
+        )?;
+        vault.store_message(
+            id_exp_read,
+            b"already-expired-after-read",
+            RetentionPolicy::AfterRead { ttl_secs: 20 },
+            1_000,
+            None,
+        )?;
+        vault.mark_read(&id_exp_read, 1_030)?; // expires at 1_050
+        vault.store_message(
+            id_live_send,
+            b"still-live-after-send",
+            RetentionPolicy::AfterSend { ttl_secs: 300 },
+            1_000,
+            None,
+        )?;
+        vault.store_message(
+            id_no_exp,
+            b"still-live-no-expiry",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+
+        // Corrupt expired entries' stored ciphertexts: if export_snapshot attempted to decrypt
+        // already-expired entries before filtering, it would fail with AuthenticationFailed!
+        vault.corrupt_ciphertext_for_test(&id_exp_send);
+        vault.corrupt_ciphertext_for_test(&id_exp_read);
+
+        // Export at export_now = 1_060 WITHOUT calling purge_expired first!
+        let snap = vault.export_snapshot(&backup_key, 1, suite, 1_060, &mut rng)?;
+        assert_eq!(snap.record_count, 2);
+
+        let (mut restored, rep) = VaultCompartment::import_snapshot(
+            &snap,
+            &backup_key,
+            SecretKey::from_bytes([0x52u8; 32]),
+            1,
+            1_060,
+        )?;
+        assert_eq!(rep.restored_count, 2);
+        assert_eq!(rep.purged_on_restore, 0);
+        assert!(!restored.contains_message(&id_exp_send));
+        assert!(!restored.contains_message(&id_exp_read));
+        assert_eq!(
+            restored.read_message(&id_live_send, 1_060)?.as_slice(),
+            b"still-live-after-send"
+        );
+        assert_eq!(
+            restored.read_message(&id_no_exp, 1_060)?.as_slice(),
+            b"still-live-no-expiry"
+        );
+        // Persisted storage_counter (4) + 2 live records re-sealed == 6!
+        assert_eq!(restored.storage_counter_for_test(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn import_and_transactional_restore_skip_expired_records_before_sealing()
+    -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xC2);
+        let backup_key = SecretKey::from_bytes([0x72u8; 32]);
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x53u8; 32]))?;
+        for i in 0u8..3 {
+            vault.store_message(
+                MessageId([i + 1; 16]),
+                b"expires-offline",
+                RetentionPolicy::AfterSend { ttl_secs: 50 },
+                1_000,
+                None,
+            )?;
+        }
+        let id_live = MessageId([0x99u8; 16]);
+        vault.store_message(
+            id_live,
+            b"survives-offline",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        assert_eq!(vault.storage_counter_for_test(), 4);
+
+        // Export at export_now = 1_000 (all 4 live at export time).
+        let snap = vault.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
+        assert_eq!(snap.record_count, 4);
+
+        // Import at restore_now = 1_100: 3 expired records MUST be filtered BEFORE sealing so
+        // storage_counter advances by EXACTLY 1 (4 -> 5), not by 4 (4 -> 8)!
+        let (mut restored, rep) = VaultCompartment::import_snapshot(
+            &snap,
+            &backup_key,
+            SecretKey::from_bytes([0x54u8; 32]),
+            1,
+            1_100,
+        )?;
+        assert_eq!(
+            rep,
+            VaultRestoreReport {
+                generation: 1,
+                restored_count: 1,
+                purged_on_restore: 3,
+            }
+        );
+        assert_eq!(restored.storage_counter_for_test(), 5);
+        assert_eq!(
+            restored.read_message(&id_live, 1_100)?.as_slice(),
+            b"survives-offline"
+        );
+
+        // Same invariant in transactional restore_messages_from_snapshot!
+        let mut live_vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]))?;
+        for i in 0u8..10 {
+            live_vault.store_message(
+                MessageId([0xA0 + i; 16]),
+                b"existing",
+                RetentionPolicy::NoExpiry,
+                1_000,
+                None,
+            )?;
+        }
+        assert_eq!(live_vault.storage_counter_for_test(), 10);
+        let live_rep = live_vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 1_100)?;
+        assert_eq!(live_rep, rep);
+        // Only 1 live record sealed -> counter advances from 10 to 11 (NOT 14)!
+        assert_eq!(live_vault.storage_counter_for_test(), 11);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_dispatches_xchacha20_and_aes256gcm_accurately_and_rejects_static_psk()
+    -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xC3);
+        let backup_key = SecretKey::from_bytes([0x73u8; 32]);
+
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x56u8; 32]))?;
+        let msg_id = MessageId([0x77u8; 16]);
+        vault.store_message(
+            msg_id,
+            b"suite-dispatch-secret",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        let mut ledger = EvidenceLedger::default();
+        ledger.append(ReputationEvidenceRecord {
+            evidence_id: EvidenceId([0x88u8; 16]),
+            recorded_at: 1_000,
+            domain_id: "suite.test.v0".to_string(),
+            payload_digest: [0x22u8; 32],
+            opaque_payload: b"evidence-suite-check".to_vec(),
+        })?;
+
+        // 1. StaticPsk MUST fail closed with UnsupportedSuite on both export and import!
+        assert_eq!(
+            vault.export_snapshot(
+                &backup_key,
+                1,
+                CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+                1_000,
+                &mut rng,
+            ),
+            Err(CommsError::UnsupportedSuite)
+        );
+        assert_eq!(
+            ledger.export_snapshot(
+                &backup_key,
+                1,
+                CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+                &mut rng,
+            ),
+            Err(CommsError::UnsupportedSuite)
+        );
+
+        let x_snap = vault.export_snapshot(
+            &backup_key,
+            1,
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            1_000,
+            &mut rng,
+        )?;
+        let mut forged_psk_v = x_snap.clone();
+        forged_psk_v.suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
+        assert_eq!(forged_psk_v.to_bytes(), Err(CommsError::UnsupportedSuite));
+        assert_eq!(
+            VaultCompartment::import_snapshot(
+                &forged_psk_v,
+                &backup_key,
+                SecretKey::from_bytes([0x57u8; 32]),
+                1,
+                1_000,
+            )
+            .err(),
+            Some(CommsError::UnsupportedSuite)
+        );
+        // Wire bytes patched with StaticPsk wire ID (0x0003) MUST fail closed with UnsupportedSuite!
+        let mut wire_with_psk = x_snap.to_bytes()?;
+        let suite_offset = 2 + VAULT_SNAPSHOT_DOMAIN.len() + 2;
+        if let Some(slot) = wire_with_psk.get_mut(suite_offset..suite_offset + 2) {
+            slot.copy_from_slice(
+                &CommSuite::StaticPskXChaCha20Poly1305V0Exp
+                    .wire_id()
+                    .to_be_bytes(),
+            );
+        }
+        assert_eq!(
+            EncryptedVaultSnapshot::from_bytes(&wire_with_psk),
+            Err(CommsError::UnsupportedSuite)
+        );
+
+        // 2. AES-256-GCM snapshot MUST genuinely encrypt using AES-256-GCM (not XChaCha20-Poly1305!)
+        //    and authenticate ALL 24 bytes of snapshot.nonce!
+        let aes_v = vault.export_snapshot(
+            &backup_key,
+            2,
+            CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+            1_000,
+            &mut rng,
+        )?;
+        let aes_e = ledger.export_snapshot(
+            &backup_key,
+            2,
+            CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+            &mut rng,
+        )?;
+
+        // White-box check: XChaCha20-Poly1305 decryption with XChaCha20 snapshot key MUST fail!
+        let mut wrong_x_key = SecretKey::zeroed();
+        derive_snapshot_key_into(
+            &backup_key,
+            hkdf_labels::VAULT_SNAPSHOT,
+            aes_v.generation,
+            aes_v.suite,
+            None,
+            &mut wrong_x_key,
+            None,
+        )?;
+        let aad = build_snapshot_aad(
+            hkdf_labels::VAULT_SNAPSHOT,
+            aes_v.protocol_version,
+            aes_v.suite,
+            aes_v.generation,
+            aes_v.record_count,
+        );
+        assert_eq!(
+            aead_decrypt(
+                CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+                &wrong_x_key,
+                &aes_v.nonce,
+                &aes_v.ciphertext,
+                &aad,
+            ),
+            Err(CommsError::AuthenticationFailed)
+        );
+
+        // Flipping byte 0 OR byte 23 of aes_v.nonce MUST fail AES-256-GCM authentication!
+        for idx in [0usize, XCHACHA_NONCE_LEN - 1] {
+            let mut bad_nonce = aes_v.clone();
+            if let Some(b) = bad_nonce.nonce.get_mut(idx) {
+                *b ^= 0x01;
+            }
+            assert_eq!(
+                VaultCompartment::import_snapshot(
+                    &bad_nonce,
+                    &backup_key,
+                    SecretKey::from_bytes([0x58u8; 32]),
+                    2,
+                    1_000,
+                )
+                .err(),
+                Some(CommsError::AuthenticationFailed)
+            );
+        }
+
+        // Authentic AES-256-GCM vault & evidence snapshots roundtrip cleanly!
+        let (mut restored_v, rep_v) = VaultCompartment::import_snapshot(
+            &EncryptedVaultSnapshot::from_bytes(&aes_v.to_bytes()?)?,
+            &backup_key,
+            SecretKey::from_bytes([0x59u8; 32]),
+            2,
+            1_000,
+        )?;
+        assert_eq!(rep_v.restored_count, 1);
+        assert_eq!(
+            restored_v.read_message(&msg_id, 1_000)?.as_slice(),
+            b"suite-dispatch-secret"
+        );
+        let (restored_e, rep_e) = EvidenceLedger::import_snapshot(
+            &EncryptedEvidenceSnapshot::from_bytes(&aes_e.to_bytes()?)?,
+            &backup_key,
+            2,
+            1,
+        )?;
+        assert_eq!(rep_e.restored_count, 1);
+        assert_eq!(restored_e.len(), 1);
         Ok(())
     }
 }

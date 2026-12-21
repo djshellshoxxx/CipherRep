@@ -658,6 +658,13 @@ func allocLifecycleTraces(traces []PipelineLifecycleTrace) (*C.cr_lifecycle_trac
 	if err := checkSliceLenInt32(n, "lifecycle_traces"); err != nil {
 		return nil, 0, func() {}, err
 	}
+	if n > math.MaxInt/2 {
+		return nil, 0, func() {}, &SDKError{
+			Code:     CodeInvalidInput,
+			Category: CategoryInvalidInput,
+			Message:  "lifecycle_traces cleanup capacity overflows",
+		}
+	}
 	elemSize := unsafe.Sizeof(C.cr_lifecycle_trace_t{})
 	if uint64(n) > math.MaxUint64/uint64(elemSize) {
 		return nil, 0, func() {}, &SDKError{
@@ -1214,7 +1221,11 @@ func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
 	var mode C.int32_t
 	switch in.Policy.Mode {
 	case ExpiryModeNoExpiry:
-		mode = C.CR_EXPIRY_NO_EXPIRY
+		if in.Policy.TTL != 0 {
+			mode = -1
+		} else {
+			mode = C.CR_EXPIRY_NO_EXPIRY
+		}
 	case ExpiryModeAfterSend:
 		mode = C.CR_EXPIRY_AFTER_SEND
 	case ExpiryModeAfterRead:
@@ -1281,31 +1292,6 @@ func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (Verif
 	if err := checkSliceLenInt32(len(in.Challenge), "challenge"); err != nil {
 		return VerificationResult{}, err
 	}
-	var presPtr, chalPtr *C.uint8_t
-	if len(in.Presentation) > 0 {
-		rawPres := C.CBytes(in.Presentation)
-		if rawPres == nil {
-			return VerificationResult{}, &SDKError{
-				Code:     CodeInvalidInput,
-				Category: CategoryInvalidInput,
-				Message:  "native allocation failed for presentation",
-			}
-		}
-		defer C.free(rawPres)
-		presPtr = (*C.uint8_t)(rawPres)
-	}
-	if len(in.Challenge) > 0 {
-		rawChal := C.CBytes(in.Challenge)
-		if rawChal == nil {
-			return VerificationResult{}, &SDKError{
-				Code:     CodeInvalidInput,
-				Category: CategoryInvalidInput,
-				Message:  "native allocation failed for challenge",
-			}
-		}
-		defer C.free(rawChal)
-		chalPtr = (*C.uint8_t)(rawChal)
-	}
 	cAud, err := cStringChecked(in.Audience, "audience")
 	if err != nil {
 		return VerificationResult{}, err
@@ -1322,12 +1308,13 @@ func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (Verif
 	}
 	defer C.free(unsafe.Pointer(cSnapVer))
 
+	// Skip copying opaque presentation/challenge byte slices to C heap on unconditionally blocked D3/D4 op.
 	cIn := C.cr_presentation_input_t{
 		struct_size:             C.size_t(unsafe.Sizeof(C.cr_presentation_input_t{})),
-		presentation_bytes:      presPtr,
-		presentation_len:        C.size_t(len(in.Presentation)),
-		challenge_bytes:         chalPtr,
-		challenge_len:           C.size_t(len(in.Challenge)),
+		presentation_bytes:      nil,
+		presentation_len:        0,
+		challenge_bytes:         nil,
+		challenge_len:           0,
 		audience:                cAud,
 		snapshot_id:             cSnapID,
 		snapshot_epoch:          C.int64_t(in.Snapshot.Epoch),
@@ -1358,23 +1345,11 @@ func (c *Client) ValidateCredential(in CredentialInput) (VerificationResult, err
 	if err := checkSliceLenInt32(len(in.CredentialBytes), "credential_bytes"); err != nil {
 		return VerificationResult{}, err
 	}
-	var credPtr *C.uint8_t
-	if len(in.CredentialBytes) > 0 {
-		rawCred := C.CBytes(in.CredentialBytes)
-		if rawCred == nil {
-			return VerificationResult{}, &SDKError{
-				Code:     CodeInvalidInput,
-				Category: CategoryInvalidInput,
-				Message:  "native allocation failed for credential_bytes",
-			}
-		}
-		defer C.free(rawCred)
-		credPtr = (*C.uint8_t)(rawCred)
-	}
+	// Skip copying opaque credential byte slice to C heap on unconditionally blocked D3/D4 op.
 	cIn := C.cr_credential_input_t{
 		struct_size:      C.size_t(unsafe.Sizeof(C.cr_credential_input_t{})),
-		credential_bytes: credPtr,
-		credential_len:   C.size_t(len(in.CredentialBytes)),
+		credential_bytes: nil,
+		credential_len:   0,
 	}
 	out := C.cr_verification_result_t{
 		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),

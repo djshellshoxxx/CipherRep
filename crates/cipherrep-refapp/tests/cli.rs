@@ -588,3 +588,60 @@ fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
     }
     assert!(!v["summary"]["non_goals"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn cli_rejects_oversized_input_files_fail_closed_w4_aud_013() {
+    let oversized_len = (cipherrep_refapp::DEFAULT_MAX_INPUT_BYTES as usize) + 64;
+    let payload = vec![b' '; oversized_len];
+
+    let big_bundle = TempFileGuard::new("oversized-bundle.json");
+    fs::write(big_bundle.path(), &payload).unwrap();
+    let vb_out = run_cli(&[
+        "verify-bundle",
+        "--input",
+        big_bundle.path().to_str().unwrap(),
+    ]);
+    assert!(!vb_out.status.success());
+    let vb_stderr = String::from_utf8_lossy(&vb_out.stderr);
+    assert_eq!(vb_stderr.lines().next(), Some(MOCK_BANNER));
+    assert!(
+        vb_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error, got: {vb_stderr}"
+    );
+
+    let pipe_out = run_cli(&["pipeline", "--input", big_bundle.path().to_str().unwrap()]);
+    assert!(!pipe_out.status.success());
+    let pipe_stderr = String::from_utf8_lossy(&pipe_out.stderr);
+    assert!(
+        pipe_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for pipeline, got: {pipe_stderr}"
+    );
+
+    let fx_out = run_cli(&["run-fixture", big_bundle.path().to_str().unwrap()]);
+    assert!(!fx_out.status.success());
+    let fx_stderr = String::from_utf8_lossy(&fx_out.stderr);
+    assert!(
+        fx_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for run-fixture, got: {fx_stderr}"
+    );
+
+    let tiny_policy = TempFileGuard::new("tiny-policy.json");
+    fs::write(
+        tiny_policy.path(),
+        r#"{"policy_id":"p","domain_id":"d","audience_id":"a","allowed_suites":["s"],"threshold":50,"minimum_count":1,"max_snapshot_age":10}"#,
+    )
+    .unwrap();
+    let chk_out = run_cli(&[
+        "check",
+        "--policy",
+        tiny_policy.path().to_str().unwrap(),
+        "--input",
+        big_bundle.path().to_str().unwrap(),
+    ]);
+    assert!(!chk_out.status.success());
+    let chk_stderr = String::from_utf8_lossy(&chk_out.stderr);
+    assert!(
+        chk_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for check, got: {chk_stderr}"
+    );
+}

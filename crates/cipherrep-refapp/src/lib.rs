@@ -46,4 +46,4 @@ pub use crate::runner::{
 pub use crate::scenarios::{
     SCENARIOS, ScenarioKind, ScenarioSpec, find_scenario, run_all_scenarios, run_scenario,
 };
-pub use crate::storage::write_atomic_file;
+pub use crate::storage::{read_bounded_bytes, read_bounded_utf8, write_atomic_file};

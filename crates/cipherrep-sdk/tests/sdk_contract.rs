@@ -14,7 +14,7 @@ use cipherrep_sdk::{
     MAX_SAFE_INT, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
     PolicyEncoding, PresentationInput, PresentedBindingInput, Provenance, RecordClass,
     ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
-    SliceReplayStore, SnapshotRef, VerifierStatus, VersionClaim, check_freshness,
+    SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim, check_freshness,
     check_policy_binding, conformance_run, conformance_run_bytes, evaluate_diversity,
     evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
     lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document, negotiate_version,
@@ -948,4 +948,93 @@ fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
         .code(),
         SdkErrorCode::InvalidInput
     );
+}
+
+#[test]
+fn diversity_contribution_debug_redacts_counterparty_id_w4_aud_015() {
+    let contrib = DiversityContribution {
+        counterparty_id: "secret-counterparty-id-42".to_owned(),
+        rating: 88,
+        provenance: Provenance::Native,
+    };
+    let dbg = format!("{contrib:?}");
+    assert!(
+        dbg.contains("[REDACTED; 25 bytes]"),
+        "expected redacted byte-length marker, got: {dbg}"
+    );
+    assert!(
+        !dbg.contains("secret-counterparty-id-42"),
+        "counterparty_id leaked in Debug output: {dbg}"
+    );
+}
+
+#[test]
+fn evaluate_pipeline_rejects_empty_seen_challenges_and_validates_ratings_before_b15_w4_aud_015() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+
+    let base_input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: vec!["policy-id".to_owned()],
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: vec![],
+        ratings: vec![90; 20],
+    };
+
+    // Empty entry in SliceReplayStore / VecReplayStore fails closed with INVALID / INVALID_ENCODING.
+    let empty_slice = SliceReplayStore(&[""]);
+    let res_empty = evaluate_pipeline(&handle, &policy, &base_input, &empty_slice).unwrap();
+    assert_eq!(res_empty.status, VerifierStatus::Invalid);
+    assert_eq!(res_empty.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    let mixed_slice = SliceReplayStore(&["c-old", ""]);
+    let res_mixed = evaluate_pipeline(&handle, &policy, &base_input, &mixed_slice).unwrap();
+    assert_eq!(res_mixed.status, VerifierStatus::Invalid);
+    assert_eq!(res_mixed.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    let empty_vec = VecReplayStore(vec![String::new()]);
+    let res_vec = evaluate_pipeline(&handle, &policy, &base_input, &empty_vec).unwrap();
+    assert_eq!(res_vec.status, VerifierStatus::Invalid);
+    assert_eq!(res_vec.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    // Invalid ratings encoding must be reported BEFORE B15 CapabilityUnavailable.
+    let store = SliceReplayStore(&["c-old"]);
+    let bad_rating_with_b15 = PipelineInput {
+        lifecycle_traces: vec![PipelineLifecycleTrace {
+            machine: LifecycleMachine::Snapshot,
+            events: vec!["committed".to_owned()],
+        }],
+        ratings: vec![101],
+        ..base_input.clone()
+    };
+    let res_prec = evaluate_pipeline(&handle, &policy, &bad_rating_with_b15, &store).unwrap();
+    assert_eq!(res_prec.status, VerifierStatus::Invalid);
+    assert_eq!(res_prec.reason, Some(SdkErrorCode::InvalidEncoding));
+
+    // Valid ratings + B15 trace still fails closed with CapabilityUnavailable (B15).
+    let valid_rating_with_b15 = PipelineInput {
+        lifecycle_traces: vec![PipelineLifecycleTrace {
+            machine: LifecycleMachine::Snapshot,
+            events: vec!["committed".to_owned()],
+        }],
+        ..base_input
+    };
+    let err_b15 = evaluate_pipeline(&handle, &policy, &valid_rating_with_b15, &store).unwrap_err();
+    assert_eq!(err_b15.code(), SdkErrorCode::CapabilityUnavailable);
+    assert_eq!(err_b15.blockers(), &["B15"]);
 }

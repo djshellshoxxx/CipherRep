@@ -144,8 +144,8 @@ pub fn run_fixture_target(target: &str, fixtures_dir: &Path) -> Result<MockEnvel
     } else {
         find_fixture_by_id(fixtures_dir, target)?
     };
-    let text = fs::read_to_string(&path)
-        .map_err(|_| RefAppError::Io("unable to read fixture file".to_owned()))?;
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    let text = crate::storage::read_bounded_utf8(&path, max_bytes, "fixture file")?;
     run_fixture_str(&text)
 }
 
@@ -155,6 +155,12 @@ pub fn run_fixture_target(target: &str, fixtures_dir: &Path) -> Result<MockEnvel
 /// # Errors
 /// Returns [`RefAppError`] if JSON parsing, SDK execution, or fixture expectation verification fails.
 pub fn run_fixture_str(fixture_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if fixture_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "fixture input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let doc =
         parse_strict_json(fixture_json).map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
     let profile = doc
@@ -442,6 +448,12 @@ pub fn run_check_str(
     input_json: &str,
     supported_major: i64,
 ) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if policy_json.len() > max_bytes || input_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "check input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let handle = init(default_client_config(supported_major, Vec::new()))?;
     let policy = match load_policy(&handle, policy_json) {
         Ok(p) => p,
@@ -566,6 +578,12 @@ pub fn run_check_str(
 /// # Errors
 /// Returns [`RefAppError`] on malformed JSON, missing required fields, or SDK error.
 pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if pipeline_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "pipeline input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let root = parse_strict_json(pipeline_json)
         .map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
 

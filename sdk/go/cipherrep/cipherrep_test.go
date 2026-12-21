@@ -733,4 +733,89 @@ func TestEvaluateRetentionAndEvidencePreservation(t *testing.T) {
 	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidEncoding {
 		t.Fatalf("expected INVALID_ENCODING for invalid UTF-8 action, got %v", err)
 	}
+
+	// W4-AUD-015: ExpiryModeNoExpiry with non-zero TTL fails closed with INVALID / INVALID_ENCODING
+	for _, badTTL := range []int64{60, -1, cr.MaxSafeInt + 1} {
+		badNoExp, err := client.EvaluateRetention(cr.RetentionInput{
+			RecordClass:     cr.RecordClassConversationalMessage,
+			Policy:          cr.ExpiryPolicy{Mode: cr.ExpiryModeNoExpiry, TTL: badTTL},
+			SentAt:          1000,
+			Now:             1500,
+			RequestedAction: cr.RetentionActionEvaluate,
+		})
+		if err != nil || badNoExp.Status != cr.StatusInvalid || badNoExp.Reason == nil ||
+			*badNoExp.Reason != cr.CodeInvalidEncoding || badNoExp.State != nil {
+			t.Fatalf("expected INVALID/INVALID_ENCODING for NoExpiry with TTL=%d, got res=%+v err=%v", badTTL, badNoExp, err)
+		}
+	}
+}
+
+func TestWave4SecurityRegressions(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Limits.MaxListLength = 64
+	client, err := cr.Init(cfg)
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer client.Close()
+
+	policy, err := client.LoadPolicy([]byte(samplePolicy))
+	if err != nil {
+		t.Fatalf("LoadPolicy failed: %v", err)
+	}
+	defer policy.Close()
+
+	// W4-AUD-005: Quadratic empty lifecycle events (maxList traces x maxList empty events) fail closed.
+	emptyEvents := make([]string, 64)
+	traces := make([]cr.PipelineLifecycleTrace, 64)
+	for i := range traces {
+		traces[i] = cr.PipelineLifecycleTrace{
+			Machine: cr.MachineAuthorization,
+			Events:  emptyEvents,
+		}
+	}
+	_, err = client.EvaluatePipeline(policy, cr.PipelineInput{
+		Version: cr.VersionClaim{Major: 1, Minor: 0, CriticalFields: []string{"policy-id"}},
+		PresentedBinding: cr.PresentedBinding{
+			PolicyID:   "market-trade-v1",
+			DomainID:   "marketplace.trade",
+			SuiteID:    "suite-a",
+			AudienceID: "verifier-1",
+		},
+		Presentation: cr.FreshnessPresentation{
+			IssuedAt:     1000,
+			ExpiresAt:    2000,
+			SnapshotTime: 1450,
+			ChallengeID:  "c-new",
+		},
+		Now:             1500,
+		LifecycleTraces: traces,
+		Ratings:         []int64{90, 95},
+	}, nil)
+	var sdkErr *cr.SDKError
+	if !errors.As(err, &sdkErr) || sdkErr.Code != cr.CodeInvalidInput {
+		t.Fatalf("expected INVALID_INPUT for quadratic empty lifecycle events, got %v", err)
+	}
+
+	// W4-AUD-015: Blocked D3/D4 operations fail closed with large opaque slices without C payload copy.
+	large := make([]byte, 1<<20)
+	_, err = client.VerifyPresentation(policy, cr.PresentationInput{
+		Presentation: large,
+		Challenge:    large[:1024],
+		Audience:     "verifier-1",
+		Snapshot: cr.SnapshotRef{
+			SnapshotID:    "snap-1",
+			Epoch:         1,
+			PolicyVersion: "v1",
+		},
+		NowUnixSeconds: 1700000000,
+	})
+	if !errors.Is(err, cr.ErrCapabilityUnavailable) {
+		t.Fatalf("VerifyPresentation expected ErrCapabilityUnavailable, got %v", err)
+	}
+
+	_, err = client.ValidateCredential(cr.CredentialInput{CredentialBytes: large})
+	if !errors.Is(err, cr.ErrCapabilityUnavailable) {
+		t.Fatalf("ValidateCredential expected ErrCapabilityUnavailable, got %v", err)
+	}
 }

@@ -6,17 +6,20 @@
 //! with `File::sync_all()`, close the file handle, and atomically rename into place. Any failure
 //! removes the sibling temporary file and leaves any pre-existing target file intact.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::envelope::RefAppError;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `target_path` atomically via a unique sibling temporary file, `sync_all`, and
-/// `rename`.
+const TEMP_RETRY_CAP: usize = 1024;
+
+/// Write `bytes` to `target_path` atomically via a unique sibling temporary file, `sync_all`,
+/// `rename`, and best-effort Unix parent-directory `sync_all`.
 ///
 /// # Errors
 /// Returns [`RefAppError::Io`] if `target_path` is empty, points to an existing directory, lacks an
@@ -25,6 +28,61 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// pre-existing `target_path` remains untouched.
 pub fn write_atomic_file(target_path: &Path, bytes: &[u8]) -> Result<(), RefAppError> {
     write_atomic_with_hook(target_path, bytes, |_| Ok(()))
+}
+
+/// Read at most `max_bytes` from a regular file at `path`, failing closed before loading oversized
+/// inputs or non-regular files (such as FIFOs or device nodes) into memory.
+///
+/// # Errors
+/// - [`RefAppError::Io`] if `path` cannot be opened, inspected, or read.
+/// - [`RefAppError::InvalidInput`] if `path` is not a regular file or exceeds `max_bytes` bytes.
+pub fn read_bounded_bytes(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, RefAppError> {
+    let file = File::open(path).map_err(|_| RefAppError::Io(format!("unable to read {label}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RefAppError::Io(format!("unable to inspect metadata for {label}")))?;
+    if !meta.file_type().is_file() {
+        return Err(RefAppError::InvalidInput(format!(
+            "{label} must be a regular file"
+        )));
+    }
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if meta.len() > max_u64 {
+        return Err(RefAppError::InvalidInput(format!(
+            "{label} exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
+    let limit = max_u64.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| RefAppError::Io(format!("unable to read {label}")))?;
+    if buf.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "{label} exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
+    Ok(buf)
+}
+
+/// Read at most `max_bytes` of valid UTF-8 text from a regular file at `path`.
+///
+/// # Errors
+/// - [`RefAppError::Io`] if `path` cannot be opened, inspected, or read.
+/// - [`RefAppError::InvalidInput`] if `path` is not a regular file, exceeds `max_bytes`, or
+///   contains invalid UTF-8 bytes.
+pub fn read_bounded_utf8(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, RefAppError> {
+    let raw = read_bounded_bytes(path, max_bytes, label)?;
+    String::from_utf8(raw)
+        .map_err(|_| RefAppError::InvalidInput(format!("{label} must be valid UTF-8")))
 }
 
 fn write_atomic_with_hook<F>(
@@ -85,14 +143,60 @@ where
         ));
     }
 
+    sync_parent_dir(parent);
     Ok(())
 }
 
-fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, fs::File), RefAppError> {
+#[cfg(unix)]
+fn sync_parent_dir(parent: &Path) {
+    // Best-effort directory entry durability after atomic rename on POSIX filesystems.
+    // Some virtual/network filesystems do not support fsync on directory descriptors.
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_parent: &Path) {}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn temp_entropy_seed(parent: &Path, pid: u32, seq: u64) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let time_lo = nanos as u64;
+    let time_hi = (nanos >> 64) as u64;
+    let stack_marker = 0_u8;
+    let stack_addr = std::ptr::from_ref(&stack_marker) as usize as u64;
+    let parent_addr = std::ptr::from_ref(parent).cast::<u8>() as usize as u64;
+    let mut state = splitmix64(time_lo ^ (u64::from(pid) << 32) ^ seq);
+    state = splitmix64(state ^ time_hi ^ stack_addr);
+    splitmix64(state ^ parent_addr)
+}
+
+fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, File), RefAppError> {
     let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".cipherrep-refapp-{pid}-{seq}.tmp"));
+    let base_seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut state = temp_entropy_seed(parent, pid, base_seq);
+    for attempt in 0..TEMP_RETRY_CAP {
+        let seq = if attempt == 0 {
+            base_seq
+        } else {
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        };
+        state = splitmix64(state ^ seq);
+        let suffix_a = state;
+        state = splitmix64(state.wrapping_add(1));
+        let suffix_b = state;
+        let tmp_path = parent.join(format!(
+            ".cipherrep-refapp-{pid}-{suffix_a:016x}{suffix_b:016x}.tmp"
+        ));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -213,5 +317,46 @@ mod tests {
         assert!(matches!(err, RefAppError::Io(_)));
         assert_eq!(fs::read(&target).unwrap(), b"intact-previous-state");
         assert_eq!(count_tmp_siblings(dir.path()), 0);
+    }
+
+    #[test]
+    fn atomic_write_resists_predictable_temp_name_collision_dos_w4_aud_013() {
+        let dir = TempDirGuard::new("collision-dos");
+        let pid = std::process::id();
+        // Pre-create all 64 predictable sequential temp names that the old implementation probed.
+        let current_seq = TMP_COUNTER.load(Ordering::Relaxed);
+        for offset in 0..128_u64 {
+            let decoy = dir.path().join(format!(
+                ".cipherrep-refapp-{pid}-{}.tmp",
+                current_seq + offset
+            ));
+            fs::write(&decoy, b"attacker-decoy").unwrap();
+        }
+
+        let target = dir.path().join("bundle.json");
+        write_atomic_file(&target, b"{\"schema\":\"refapp-mock-v0\"}\n").unwrap();
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"{\"schema\":\"refapp-mock-v0\"}\n"
+        );
+    }
+
+    #[test]
+    fn bounded_reader_enforces_exact_limit_utf8_and_regular_file_check() {
+        let dir = TempDirGuard::new("bounded-read");
+        let ok_file = dir.path().join("exact.txt");
+        fs::write(&ok_file, b"abcd").unwrap();
+        assert_eq!(read_bounded_utf8(&ok_file, 4, "test file").unwrap(), "abcd");
+
+        let over_err = read_bounded_utf8(&ok_file, 3, "test file").unwrap_err();
+        assert!(matches!(over_err, RefAppError::InvalidInput(_)));
+
+        let dir_err = read_bounded_bytes(dir.path(), 1024, "test dir").unwrap_err();
+        assert!(matches!(dir_err, RefAppError::InvalidInput(_)));
+
+        let bad_utf8 = dir.path().join("bad.bin");
+        fs::write(&bad_utf8, [0xff_u8, 0xfe]).unwrap();
+        let utf8_err = read_bounded_utf8(&bad_utf8, 16, "bad utf8").unwrap_err();
+        assert!(matches!(utf8_err, RefAppError::InvalidInput(_)));
     }
 }

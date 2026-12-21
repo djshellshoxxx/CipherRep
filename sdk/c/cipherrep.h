@@ -175,9 +175,9 @@ typedef struct cr_retention_input {
     size_t struct_size;       /**< Must equal sizeof(cr_retention_input_t). */
     cr_str_t record_class;    /**< "conversational_message" | "reputation_evidence" */
     int32_t policy_mode;      /**< CR_EXPIRY_NO_EXPIRY | CR_EXPIRY_AFTER_SEND | CR_EXPIRY_AFTER_READ */
-    int64_t policy_ttl;       /**< Used when policy_mode is AFTER_SEND or AFTER_READ. */
+    int64_t policy_ttl;       /**< Must be 0 for CR_EXPIRY_NO_EXPIRY; used for AFTER_SEND or AFTER_READ. */
     int64_t sent_at;
-    bool has_read_at;
+    bool has_read_at;         /**< 1-byte ABI bool (0 or 1; raw bytes > 1 rejected with CR_ERR_INVALID_ENCODING). */
     int64_t read_at;          /**< Used when has_read_at is true. */
     int64_t now;
     cr_str_t requested_action; /**< "evaluate" | "purge" */
@@ -188,7 +188,7 @@ typedef struct cr_retention_result {
     int32_t status;          /**< CR_STATUS_CONTINUE or CR_STATUS_INVALID (never CR_STATUS_VALID) */
     int32_t reason;          /**< 0 if absent, else CR_ERR_* */
     cr_buffer_t final_state; /**< Library-allocated (NULL if absent); release with cr_free_buffer(). */
-    bool mock;               /**< true for noncryptographic local retention model */
+    bool mock;               /**< true (1) for noncryptographic local retention model */
 } cr_retention_result_t;
 
 typedef struct cr_presentation_input {

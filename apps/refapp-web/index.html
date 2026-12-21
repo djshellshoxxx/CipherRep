@@ -115,10 +115,15 @@
           6. Scenarios DS-001..DS-025
         </a>
       </li>
+      <li>
+        <a class="nav-tab" href="#panel-conformance" data-panel-target="panel-conformance">
+          7. Conformance &amp; Validator
+        </a>
+      </li>
     </ul>
     <div class="shortcut-bar" role="note" aria-label="Keyboard shortcuts">
       <span><strong>Keyboard Shortcuts:</strong></span>
-      <span><kbd>Alt</kbd>+<kbd>1</kbd>.. <kbd>Alt</kbd>+<kbd>6</kbd> jump to panel</span>
+      <span><kbd>Alt</kbd>+<kbd>1</kbd>.. <kbd>Alt</kbd>+<kbd>7</kbd> jump to panel</span>
       <span><kbd>ArrowLeft</kbd>/<kbd>ArrowRight</kbd>/<kbd>Home</kbd>/<kbd>End</kbd> navigate tabs</span>
       <span><kbd>Escape</kbd> closes disclosures</span>
     </div>
@@ -131,9 +136,9 @@
     <noscript>
       <div class="noscript-notice" role="note">
         <strong>JavaScript is disabled — Non-JS Fallback Active:</strong>
-        Interactive gate evaluators and live mock runners require module JavaScript, but all 6 workbench sections,
+        Interactive gate evaluators and live mock runners require module JavaScript, but all 7 workbench sections,
         protocol boundaries, scenario mappings, and Circuit Drift Labs navigation links remain readable and navigable
-        below via standard anchor links (<code>#panel-onboarding</code> through <code>#panel-scenarios</code>).
+        below via standard anchor links (<code>#panel-onboarding</code> through <code>#panel-conformance</code>).
       </div>
     </noscript>
 
@@ -213,6 +218,19 @@
           <p>
             Covers all 25 scenarios from <code>docs/reference-app/demo-scenarios.md</code>: DS-001..DS-020 fixture gates
             plus DS-021..DS-025 GAP scenarios (<code>GAP-D</code>, <code>GAP-R</code>, <code>GAP-C</code>, <code>GAP-T</code>).
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-conformance" class="panel-section" aria-labelledby="heading-conformance">
+      <div id="panel-conformance-body">
+        <div class="panel-intro">
+          <h2 id="heading-conformance">7. Conformance Fixture Explorer &amp; Offline Bundle Validator</h2>
+          <p>
+            Section A evaluates repository conformance fixtures live through the Rust/WASM SDK (<code>conformanceRun</code>)
+            via the local read-only <code>/api/fixtures</code> catalog. Section B validates exported <code>refapp-mock-v0</code>
+            JSON bundles offline against anti-overclaim invariants.
           </p>
         </div>
       </div>

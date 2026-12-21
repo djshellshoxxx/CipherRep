@@ -276,7 +276,7 @@ class RealAndCliTests(unittest.TestCase):
         self.assertIn("tools/fuzz_differential.py --cases 300", cross_runs)
         native_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["native-sdks"]["steps"])
         self.assertIn("python3 -I -m unittest discover -s sdk/python/cipherrep -v", native_runs)
-        self.assertIn("GODEBUG=cgocheck=2", native_runs)
+        self.assertIn("GOEXPERIMENT=cgocheck2", native_runs)
         self.assertIn("go test -race -count=1 -v ./...", native_runs)
         self.assertIn("-fsanitize=address,undefined", native_runs)
 

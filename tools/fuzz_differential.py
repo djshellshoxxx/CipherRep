@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Cross-language differential fuzzer across Python, Node, and Rust evaluators (stdlib only).
+
+MOD-11 robustness harness (NONCRYPTOGRAPHIC mock profiles only). Generates deterministic
+randomized valid, boundary, and adversarial malformed fixture files across ALL 7 profiles:
+  - R0-arithmetic
+  - P06-version-gate
+  - P02-policy-binding
+  - P02-freshness
+  - P05-lifecycle
+  - P10-pipeline
+  - CR-COM-retention
+
+Runs Python (`tools/check_fixtures.py --list`), Node (`tools/check_fixtures.mjs --list`),
+and Rust (`cipherrep-conformance --json`) over the generated corpus and asserts:
+  1. 100% exact 3-way `(status, reason, final_state)` agreement on every case.
+  2. Non-overclaim invariant: `P10-pipeline` (and `CR-COM-retention`) NEVER emit `VALID`.
+  3. Zero parse errors, missing cases, or evaluator errors.
+
+On ANY divergence, prints the exact minimal reproducer JSON and exits 1 (fail closed).
+
+Usage: fuzz_differential.py [--cases N] [--seed S] [--rust-bin PATH]
+Exit: 0 all cases agree; 1 divergence or non-overclaim violation; 2 setup/usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+
+import check_fixtures as cf  # noqa: E402
+import compare_evaluators as ce  # noqa: E402
+
+SAFE_MAX = cf.SAFE_MAX
+DEFAULT_CASES = 500
+DEFAULT_SEED = 20261221
+
+PROFILES = (
+    "R0-arithmetic",
+    "P06-version-gate",
+    "P02-policy-binding",
+    "P02-freshness",
+    "P05-lifecycle",
+    "P10-pipeline",
+    "CR-COM-retention",
+)
+
+
+class SetupError(Exception):
+    """Setup or environment error (exit 2)."""
+
+
+def _rand_ident(rng: random.Random) -> str:
+    pool = (
+        "alpha",
+        "beta-1",
+        "suite-a",
+        "suite-b",
+        "verifier-1",
+        "market-trade-v1",
+        "marketplace.trade",
+        "Alpha",
+        " alpha",
+        "alpha ",
+        "caf\u00e9",
+        "cafe\u0301",
+        "x",
+    )
+    if rng.random() < 0.7:
+        return rng.choice(pool)
+    length = rng.randint(1, 12)
+    return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789-_.") for _ in range(length))
+
+
+def _rand_bad_val(rng: random.Random):
+    return rng.choice([
+        None,
+        True,
+        False,
+        "",
+        "not-an-int",
+        "123",
+        1.5,
+        -0.5,
+        -1,
+        -SAFE_MAX,
+        SAFE_MAX,
+        [],
+        {},
+        [""],
+        [None],
+        [True],
+    ])
+
+
+def _gen_r0(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    if mode == 0:
+        # Valid pass
+        t = rng.randint(0, 100)
+        m = rng.randint(1, 10)
+        n = rng.randint(m, m + 10)
+        ratings = [rng.randint(t, 100) for _ in range(n)]
+        return {"ratings": ratings, "threshold": t, "minimum_count": m}
+    if mode == 1:
+        # Boundary pass/fail near T*N or M
+        t = rng.choice([0, 1, 50, 90, 100])
+        m = rng.randint(1, 6)
+        n = rng.choice([0, max(1, m - 1), m, m + 1])
+        ratings = [t] * n
+        if n > 0 and t > 0 and rng.random() < 0.5:
+            ratings[-1] = t - 1
+        return {"ratings": ratings, "threshold": t, "minimum_count": m}
+    if mode == 2:
+        # Random valid-typed out-of-range or semantic values
+        t = rng.choice([-1, 0, 50, 100, 101])
+        m = rng.choice([-1, 0, 1, 3, 5])
+        n = rng.randint(0, 8)
+        ratings = [rng.choice([-1, 0, 50, 100, 101]) for _ in range(n)]
+        return {"ratings": ratings, "threshold": t, "minimum_count": m}
+    # Adversarial malformed
+    inp = {
+        "ratings": rng.choice([[90, 90], [], _rand_bad_val(rng), [90, _rand_bad_val(rng)]]),
+        "threshold": rng.choice([50, _rand_bad_val(rng)]),
+        "minimum_count": rng.choice([1, _rand_bad_val(rng)]),
+    }
+    if rng.random() < 0.25 and inp:
+        inp.pop(rng.choice(list(inp.keys())))
+    return inp
+
+
+def _gen_p06(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    known = [_rand_ident(rng) for _ in range(rng.randint(0, 3))]
+    local_major = rng.choice([0, 1, 2, SAFE_MAX])
+    if mode == 0:
+        crit = rng.sample(known, k=rng.randint(0, len(known)))
+        loc = {"major": local_major}
+        if rng.random() < 0.8:
+            loc["known_critical"] = known
+        return {
+            "local": loc,
+            "message": {"major": local_major, "minor": rng.choice([0, 1, 9, SAFE_MAX]), "critical": crit},
+        }
+    if mode == 1:
+        # Semantic version / critical mismatches & precedence
+        msg_major = rng.choice([local_major, 0, 1, 2, 3])
+        crit = known + (["unknown-ext"] if rng.random() < 0.6 else [])
+        return {
+            "local": {"major": local_major, "known_critical": known},
+            "message": {"major": msg_major, "minor": rng.randint(0, 5), "critical": crit},
+        }
+    # Adversarial malformed
+    loc = {
+        "major": rng.choice([1, _rand_bad_val(rng)]),
+        "known_critical": rng.choice([[], ["ext"], _rand_bad_val(rng)]),
+    }
+    if rng.random() < 0.2:
+        loc.pop("known_critical", None)
+    elif rng.random() < 0.2:
+        loc.pop("major", None)
+    msg = {
+        "major": rng.choice([1, _rand_bad_val(rng)]),
+        "minor": rng.choice([0, _rand_bad_val(rng)]),
+        "critical": rng.choice([[], ["ext"], _rand_bad_val(rng)]),
+    }
+    if rng.random() < 0.2:
+        msg.pop(rng.choice(list(msg.keys())))
+    if rng.random() < 0.15:
+        return {"local": _rand_bad_val(rng), "message": msg}
+    return {"local": loc, "message": msg}
+
+
+def _gen_p02_policy(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    pid = _rand_ident(rng)
+    did = _rand_ident(rng)
+    aid = _rand_ident(rng)
+    suites = [_rand_ident(rng) for _ in range(rng.randint(1, 3))]
+    if mode == 0:
+        return {
+            "verifier": {
+                "policy_id": pid,
+                "domain_id": did,
+                "audience_id": aid,
+                "allowed_suites": suites,
+            },
+            "presentation": {
+                "policy_id": pid,
+                "domain_id": did,
+                "suite_id": rng.choice(suites),
+                "audience_id": aid,
+            },
+        }
+    if mode == 1:
+        # Mismatch / subtle identifier difference / empty allowlist
+        if rng.random() < 0.25:
+            suites = []
+        return {
+            "verifier": {
+                "policy_id": pid,
+                "domain_id": did,
+                "audience_id": aid,
+                "allowed_suites": suites,
+            },
+            "presentation": {
+                "policy_id": pid if rng.random() < 0.5 else _rand_ident(rng),
+                "domain_id": did if rng.random() < 0.5 else _rand_ident(rng),
+                "suite_id": rng.choice(suites) if (suites and rng.random() < 0.5) else _rand_ident(rng),
+                "audience_id": aid if rng.random() < 0.5 else _rand_ident(rng),
+            },
+        }
+    # Adversarial malformed
+    ver = {
+        "policy_id": rng.choice([pid, _rand_bad_val(rng)]),
+        "domain_id": rng.choice([did, _rand_bad_val(rng)]),
+        "audience_id": rng.choice([aid, _rand_bad_val(rng)]),
+        "allowed_suites": rng.choice([suites, [], _rand_bad_val(rng)]),
+    }
+    pres = {
+        "policy_id": rng.choice([pid, _rand_bad_val(rng)]),
+        "domain_id": rng.choice([did, _rand_bad_val(rng)]),
+        "suite_id": rng.choice([suites[0], _rand_bad_val(rng)]),
+        "audience_id": rng.choice([aid, _rand_bad_val(rng)]),
+    }
+    if rng.random() < 0.2:
+        ver.pop(rng.choice(list(ver.keys())))
+    if rng.random() < 0.2:
+        pres.pop(rng.choice(list(pres.keys())))
+    return {"verifier": ver, "presentation": pres}
+
+
+def _gen_p02_freshness(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    if mode == 0:
+        iat = rng.randint(0, 10_000)
+        exp = iat + rng.randint(1, 5_000)
+        now = rng.randint(iat, exp - 1)
+        maxage = rng.randint(0, 2_000)
+        snap = rng.randint(max(0, now - maxage), now)
+        cid = _rand_ident(rng)
+        seen = [_rand_ident(rng) for _ in range(rng.randint(0, 3))]
+        seen = [s for s in seen if s != cid]
+        return {
+            "now": now,
+            "verifier": {"max_snapshot_age": maxage, "seen_challenges": seen},
+            "presentation": {
+                "issued_at": iat,
+                "expires_at": exp,
+                "snapshot_time": snap,
+                "challenge_id": cid,
+            },
+        }
+    if mode == 1:
+        # Exact boundaries & SAFE_MAX ticks & precedence
+        if rng.random() < 0.2:
+            iat = SAFE_MAX - 100
+            exp = SAFE_MAX - 1
+            now = rng.choice([iat, iat - 1, exp - 1, exp])
+            snap = rng.choice([now, now - 10, now + 1])
+            maxage = rng.choice([0, 10, SAFE_MAX])
+        else:
+            iat = 1000
+            exp = rng.choice([999, 1000, 2000])
+            now = rng.choice([999, 1000, 1500, 1999, 2000, 2500])
+            snap = rng.choice([900, 1400, 1399, 1500, 1501])
+            maxage = rng.choice([0, 100])
+        cid = rng.choice(["c-new", "c-old"])
+        seen = rng.choice([[], ["c-old"], ["x", "c-old"]])
+        return {
+            "now": now,
+            "verifier": {"max_snapshot_age": maxage, "seen_challenges": seen},
+            "presentation": {
+                "issued_at": iat,
+                "expires_at": exp,
+                "snapshot_time": snap,
+                "challenge_id": cid,
+            },
+        }
+    # Adversarial malformed
+    ver = {
+        "max_snapshot_age": rng.choice([100, _rand_bad_val(rng)]),
+        "seen_challenges": rng.choice([[], ["c-1"], _rand_bad_val(rng)]),
+    }
+    pres = {
+        "issued_at": rng.choice([1000, _rand_bad_val(rng)]),
+        "expires_at": rng.choice([1000, 2000, _rand_bad_val(rng)]),
+        "snapshot_time": rng.choice([1000, _rand_bad_val(rng)]),
+        "challenge_id": rng.choice(["c-1", _rand_bad_val(rng)]),
+    }
+    return {
+        "now": rng.choice([1500, _rand_bad_val(rng)]),
+        "verifier": ver if rng.random() > 0.1 else _rand_bad_val(rng),
+        "presentation": pres if rng.random() > 0.1 else _rand_bad_val(rng),
+    }
+
+
+def _gen_p05_lifecycle(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    auth_events = ["issued", "consumed", "expired", "revoked"]
+    contrib_events = ["validated", "included", "rejected", "superseded", "revoked"]
+    if mode == 0:
+        if rng.random() < 0.5:
+            traces = [
+                [],
+                ["issued"],
+                ["issued", "consumed"],
+                ["issued", "expired"],
+                ["issued", "revoked"],
+            ]
+            return {"machine": "authorization", "events": rng.choice(traces)}
+        traces = [
+            [],
+            ["validated"],
+            ["validated", "included"],
+            ["validated", "rejected"],
+            ["validated", "included", "superseded"],
+            ["validated", "included", "revoked"],
+        ]
+        return {"machine": "contribution", "events": rng.choice(traces)}
+    if mode == 1:
+        # Valid event vocabularies in random/invalid transition orders (incl double consume)
+        if rng.random() < 0.5:
+            ev = [rng.choice(auth_events) for _ in range(rng.randint(1, 4))]
+            if rng.random() < 0.4:
+                ev = ["issued", "consumed", "consumed"]
+            return {"machine": "authorization", "events": ev}
+        ev = [rng.choice(contrib_events) for _ in range(rng.randint(1, 4))]
+        return {"machine": "contribution", "events": ev}
+    # Adversarial malformed (initial state names as events, unknown machine/event, wrong types)
+    machine = rng.choice(["authorization", "contribution", "snapshot", "unknown", _rand_bad_val(rng)])
+    ev_pool = auth_events + contrib_events + ["created", "submitted", "bogus", "", 1, None]
+    events = rng.choice([
+        [rng.choice(ev_pool) for _ in range(rng.randint(1, 3))],
+        _rand_bad_val(rng),
+    ])
+    return {"machine": machine, "events": events}
+
+
+def _gen_p10_pipeline(rng: random.Random) -> dict:
+    ver = _gen_p06(rng) if rng.random() < 0.6 else {
+        "local": {"major": 1, "known_critical": ["policy-id", "audience"]},
+        "message": {"major": 1, "minor": 0, "critical": ["policy-id"]},
+    }
+    pol = _gen_p02_policy(rng) if rng.random() < 0.6 else {
+        "verifier": {
+            "policy_id": "market-trade-v1",
+            "domain_id": "marketplace.trade",
+            "allowed_suites": ["suite-a"],
+            "audience_id": "verifier-1",
+        },
+        "presentation": {
+            "policy_id": "market-trade-v1",
+            "domain_id": "marketplace.trade",
+            "suite_id": "suite-a",
+            "audience_id": "verifier-1",
+        },
+    }
+    fr = _gen_p02_freshness(rng) if rng.random() < 0.6 else {
+        "now": 1500,
+        "verifier": {"max_snapshot_age": 100, "seen_challenges": ["c-old"]},
+        "presentation": {
+            "issued_at": 1000,
+            "expires_at": 2000,
+            "snapshot_time": 1450,
+            "challenge_id": "c-new",
+        },
+    }
+    arith = _gen_r0(rng) if rng.random() < 0.6 else {
+        "ratings": [95, 90, 85],
+        "threshold": 90,
+        "minimum_count": 3,
+    }
+    inp: dict = {
+        "version": ver,
+        "policy": pol,
+        "freshness": fr,
+        "arithmetic": arith,
+    }
+    lc_choice = rng.randrange(4)
+    if lc_choice == 1:
+        inp["lifecycle"] = []
+    elif lc_choice == 2:
+        inp["lifecycle"] = [_gen_p05_lifecycle(rng) for _ in range(rng.randint(1, 2))]
+    elif lc_choice == 3:
+        inp["lifecycle"] = _rand_bad_val(rng)
+
+    # Occasional unknown extra key or missing sub-object to test strict only_keys
+    if rng.random() < 0.12:
+        inp["unexpected_extra"] = True
+    elif rng.random() < 0.1 and isinstance(inp.get("arithmetic"), dict):
+        inp["arithmetic"]["extra_field"] = 1
+    elif rng.random() < 0.08:
+        inp.pop(rng.choice(["version", "policy", "freshness", "arithmetic"]))
+    return inp
+
+
+def _gen_retention(rng: random.Random) -> dict:
+    mode = rng.randrange(4)
+    if mode == 0:
+        # Valid non-encoding cases
+        rc = rng.choice(["conversational_message", "reputation_evidence"])
+        if rc == "reputation_evidence":
+            pol = {"mode": "no_expiry"} if rng.random() < 0.7 else {"mode": "after_send", "ttl": 10}
+            act = rng.choice(["evaluate", "purge"])
+            sent = rng.randint(0, 10_000)
+            now = sent + rng.randint(0, 5_000)
+            inp = {"record_class": rc, "policy": pol, "sent_at": sent, "now": now, "requested_action": act}
+            if rng.random() < 0.4:
+                inp["read_at"] = rng.choice([None, rng.randint(sent, now)])
+            return inp
+        pol_mode = rng.choice(["no_expiry", "after_send", "after_read"])
+        sent = rng.randint(0, 10_000)
+        ttl = rng.randint(0, 500)
+        read_at = None if (pol_mode == "after_read" and rng.random() < 0.3) else sent + rng.randint(0, 200)
+        base = read_at if (pol_mode == "after_read" and read_at is not None) else sent
+        now = base + ttl + rng.choice([-1, 0, 1, 50])
+        if now < sent:
+            now = sent
+        if read_at is not None and read_at > now:
+            read_at = now
+        pol = {"mode": "no_expiry"} if pol_mode == "no_expiry" else {"mode": pol_mode, "ttl": ttl}
+        act = rng.choice(["evaluate", "purge"])
+        inp = {"record_class": rc, "policy": pol, "sent_at": sent, "now": now, "requested_action": act}
+        if read_at is not None or rng.random() < 0.5:
+            inp["read_at"] = read_at
+        return inp
+    if mode == 1:
+        # SAFE_MAX boundary no-wrap & exact boundary checks
+        pol_mode = rng.choice(["after_send", "after_read", "no_expiry"])
+        pol = {"mode": "no_expiry"} if pol_mode == "no_expiry" else {"mode": pol_mode, "ttl": 100}
+        return {
+            "record_class": rng.choice(["conversational_message", "reputation_evidence"]),
+            "policy": pol,
+            "sent_at": SAFE_MAX,
+            "read_at": rng.choice([None, SAFE_MAX]),
+            "now": SAFE_MAX,
+            "requested_action": rng.choice(["evaluate", "purge"]),
+        }
+    # Adversarial malformed & out-of-range
+    pol = rng.choice([
+        {"mode": "no_expiry"},
+        {"mode": "no_expiry", "ttl": 10},
+        {"mode": "after_send"},
+        {"mode": "after_send", "ttl": -1},
+        {"mode": "after_read", "ttl": _rand_bad_val(rng)},
+        {"mode": "unknown", "ttl": 5},
+        {"mode": "after_send", "ttl": 5, "extra": 1},
+        _rand_bad_val(rng),
+    ])
+    inp = {
+        "record_class": rng.choice(["conversational_message", "reputation_evidence", "other", _rand_bad_val(rng)]),
+        "policy": pol,
+        "sent_at": rng.choice([1000, -1, _rand_bad_val(rng)]),
+        "read_at": rng.choice([None, 999, 1000, 1500, 2001, _rand_bad_val(rng)]),
+        "now": rng.choice([999, 1000, 2000, _rand_bad_val(rng)]),
+        "requested_action": rng.choice(["evaluate", "purge", "delete", _rand_bad_val(rng)]),
+    }
+    if rng.random() < 0.15:
+        inp["extra"] = 1
+    elif rng.random() < 0.15:
+        inp.pop(rng.choice(list(inp.keys())))
+    return inp
+
+
+GENERATORS = {
+    "R0-arithmetic": _gen_r0,
+    "P06-version-gate": _gen_p06,
+    "P02-policy-binding": _gen_p02_policy,
+    "P02-freshness": _gen_p02_freshness,
+    "P05-lifecycle": _gen_p05_lifecycle,
+    "P10-pipeline": _gen_p10_pipeline,
+    "CR-COM-retention": _gen_retention,
+}
+
+
+def generate_corpus(out_dir: Path, num_cases: int, seed: int) -> dict[str, tuple[str, Path, dict]]:
+    """Generate `num_cases` deterministic fixtures across all 7 profiles into `out_dir`."""
+    if num_cases < 1:
+        raise SetupError(f"--cases must be >= 1, got {num_cases}")
+    rng = random.Random(seed)
+    corpus: dict[str, tuple[str, Path, dict]] = {}
+    for idx in range(num_cases):
+        profile = PROFILES[idx % len(PROFILES)]
+        kind = cf.KIND_FOR_PROFILE[profile]
+        fid = f"fuzz-{idx:04d}-{profile.lower()}"
+        inp = GENERATORS[profile](rng)
+        res = cf.EVALUATORS[profile](inp)
+        status, reason = res[0], res[1]
+        final = res[2] if len(res) > 2 else None
+        expected: dict[str, object] = {"status": status}
+        if reason is not None:
+            expected["reason"] = reason
+        if final is not None:
+            expected["final_state"] = final
+        doc = {
+            "fixture_version": "0.1",
+            "fixture_id": fid,
+            "profile": profile,
+            "kind": kind,
+            "input": inp,
+            "expected": expected,
+        }
+        p = out_dir / f"{fid}.json"
+        p.write_text(json.dumps(doc, sort_keys=True) + "\n", encoding="utf-8")
+        corpus[fid] = (profile, p, doc)
+    return corpus
+
+
+def run_evaluators(fixtures_dir: Path, rust_bin: str | None = None) -> tuple[dict[str, dict], list[str]]:
+    """Run Python, Node, and Rust evaluators on `fixtures_dir`."""
+    node = shutil.which("node")
+    if not node:
+        raise SetupError("node not found on PATH")
+    fdir = str(fixtures_dir)
+    if rust_bin:
+        rust_cmd = [rust_bin, "--fixtures", fdir, "--json"]
+    else:
+        rust_cmd = [
+            "cargo",
+            "run",
+            "-q",
+            "--locked",
+            "--offline",
+            "-p",
+            "cipherrep-conformance",
+            "--",
+            "--fixtures",
+            fdir,
+            "--json",
+        ]
+    cmds = {
+        "python": [sys.executable, "-I", str(TOOLS / "check_fixtures.py"), "--list", "--fixtures", fdir],
+        "node": [node, str(TOOLS / "check_fixtures.mjs"), "--list", "--fixtures", fdir],
+        "rust": rust_cmd,
+    }
+    parsers = {"python": ce.parse_tsv, "node": ce.parse_tsv, "rust": ce.parse_jsonl}
+    outputs: dict[str, dict] = {}
+    parse_errors: list[str] = []
+    for name, cmd in cmds.items():
+        try:
+            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+        except OSError as exc:
+            raise SetupError(f"{name}: cannot execute {cmd[0]}: {exc}") from exc
+        if proc.returncode not in (0, 1):
+            raise SetupError(f"{name}: exit {proc.returncode}: {proc.stderr.strip()[-400:]}")
+        outputs[name], errs = parsers[name](name, proc.stdout)
+        parse_errors.extend(errs)
+    return outputs, parse_errors
+
+
+def verify_agreement(
+    corpus: dict[str, tuple[str, Path, dict]],
+    outputs: dict[str, dict],
+    parse_errors: list[str],
+) -> list[dict[str, object]]:
+    """Assert 100% 3-way agreement and non-overclaim across all cases."""
+    divergences: list[dict[str, object]] = []
+    names = ("python", "node", "rust")
+
+    for err in parse_errors:
+        divergences.append({"fixture_id": "(parse)", "reason": err, "verdicts": {}, "reproducer": None})
+
+    for fid in sorted(corpus):
+        profile, _, doc = corpus[fid]
+        verdicts = {n: outputs.get(n, {}).get(fid) for n in names}
+        reasons: list[str] = []
+        for n, v in verdicts.items():
+            if v is None:
+                reasons.append(f"missing in {n}")
+            elif v[0] in ("ERROR", None):
+                reasons.append(f"evaluator error in {n}: {v}")
+        present = [v for v in verdicts.values() if v is not None]
+        if len(set(present)) > 1:
+            reasons.append("3-way evaluator disagreement")
+        if profile in ("P10-pipeline", "CR-COM-retention"):
+            for n, v in verdicts.items():
+                if v is not None and v[0] == "VALID":
+                    reasons.append(f"non-overclaim violation: {profile} emitted VALID in {n}")
+        if reasons:
+            divergences.append({
+                "fixture_id": fid,
+                "profile": profile,
+                "reason": "; ".join(reasons),
+                "verdicts": verdicts,
+                "reproducer": json.dumps(doc, indent=2, sort_keys=True),
+            })
+
+    extra_ids = {k for o in outputs.values() for k in o} - set(corpus)
+    for fid in sorted(extra_ids):
+        divergences.append({
+            "fixture_id": fid,
+            "reason": "unexpected extra fixture_id in evaluator output",
+            "verdicts": {n: outputs.get(n, {}).get(fid) for n in names},
+            "reproducer": None,
+        })
+    return divergences
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Cross-language differential fuzzer (Python/Node/Rust).")
+    ap.add_argument("--cases", type=int, default=DEFAULT_CASES, help=f"number of fuzz cases (default: {DEFAULT_CASES})")
+    ap.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"deterministic RNG seed (default: {DEFAULT_SEED})")
+    ap.add_argument("--rust-bin", help="prebuilt cipherrep-conformance binary (default: cargo run --locked --offline)")
+    args = ap.parse_args(argv)
+
+    try:
+        if args.cases < 1:
+            raise SetupError(f"--cases must be >= 1, got {args.cases}")
+        if args.rust_bin and not Path(args.rust_bin).is_file():
+            raise SetupError(f"--rust-bin does not exist: {args.rust_bin}")
+        with tempfile.TemporaryDirectory(prefix="cipherrep-diff-fuzz-") as td:
+            corpus = generate_corpus(Path(td), args.cases, args.seed)
+            outputs, parse_errors = run_evaluators(Path(td), rust_bin=args.rust_bin)
+            divergences = verify_agreement(corpus, outputs, parse_errors)
+    except SetupError as exc:
+        print(f"fuzz_differential.py: {exc}", file=sys.stderr)
+        return 2
+
+    counts: dict[str, int] = {p: 0 for p in PROFILES}
+    for profile, _, _ in corpus.values():
+        counts[profile] += 1
+
+    if divergences:
+        print(f"FAIL: {len(divergences)} differential fuzz divergence(s) (seed={args.seed}, cases={args.cases})")
+        for d in divergences[:5]:
+            print(f"DIVERGENCE {d['fixture_id']}: {d['reason']}")
+            if d["verdicts"]:
+                print(f"  verdicts: {d['verdicts']}")
+            if d["reproducer"]:
+                print(f"  minimal reproducer JSON:\n{d['reproducer']}")
+        return 1
+
+    breakdown = ", ".join(f"{p}={counts[p]}" for p in PROFILES)
+    print(f"PASS: {args.cases}/{args.cases} differential fuzz cases agree 3-way (python==node==rust; seed={args.seed}; {breakdown})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -282,5 +282,150 @@ class RealTreeAndMutationTests(unittest.TestCase):
         self.assertIn("FAIL B2", out)
 
 
+class SourceScanS1AndS2Tests(unittest.TestCase):
+    """Planted-violation and false-positive-prevention tests for S1 (R7) and S2 (R12)."""
+
+    def _make_ws_tree(self):
+        td = Path(tempfile.mkdtemp(prefix="tmb-src-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        for cname in FIVE_CRATE_LAYERS:
+            (td / "crates" / cname / "src").mkdir(parents=True, exist_ok=True)
+            (td / "crates" / cname / "src" / "lib.rs").write_text(
+                "pub fn pure_ok() -> u64 { 42 }\n",
+                encoding="utf-8",
+            )
+        return td
+
+    def _run_ws(self, ws_root, layers_map=None):
+        lp = _write_layers_doc(self.addCleanup, dict(layers_map or FIVE_CRATE_LAYERS))
+        return run_main([
+            "--metadata-json", str(BOUNDARY / "ok-baseline.json"),
+            "--layers", lp,
+            "--source-root", str(ws_root),
+        ])
+
+    def test_clean_synthetic_source_tree_passes(self):
+        ws = self._make_ws_tree()
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS", out)
+
+    def test_s1_catches_path_escape_dotdot_in_src(self):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(
+            '#[path = "../../other/src/secret.rs"]\nmod secret;\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL S1", out)
+        self.assertIn("secret.rs", out)
+
+    def test_s1_catches_absolute_path_attribute(self):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-types" / "src" / "lib.rs").write_text(
+            '#[path = "/etc/passwd"]\nmod bad;\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL S1", out)
+
+    def test_s1_catches_include_str_escape_in_src_even_under_cfg_test(self):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-verifier" / "src" / "lib.rs").write_text(
+            '#[cfg(test)]\nmod t { const S: &str = include_str!("../../outside.txt"); }\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL S1", out)
+
+    def test_s1_allows_cfg_test_fixture_read_in_tests_dir_and_local_include(self):
+        ws = self._make_ws_tree()
+        tests_dir = ws / "crates" / "cipherrep-conformance" / "tests"
+        tests_dir.mkdir(parents=True, exist_ok=True)
+        (tests_dir / "local.txt").write_text("ok", encoding="utf-8")
+        (tests_dir / "integration.rs").write_text(
+            'const L: &str = include_str!("local.txt");\n'
+            '#[cfg(test)]\nmod t { const F: &str = include_str!("../../tests/fixtures/ok.json"); }\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 0, out)
+
+    def test_s1_catches_non_cfg_test_include_escape_in_tests_dir(self):
+        ws = self._make_ws_tree()
+        tests_dir = ws / "crates" / "cipherrep-conformance" / "tests"
+        tests_dir.mkdir(parents=True, exist_ok=True)
+        (tests_dir / "integration.rs").write_text(
+            'const F: &str = include_str!("../../secret.txt");\n',
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL S1", out)
+
+    def test_s2_catches_ambient_capabilities_in_domain_and_contract_crates(self):
+        cases = [
+            ("cipherrep-reputation", "pub fn f() { let _ = std::env::var(\"SECRET\"); }\n"),
+            ("cipherrep-reputation", "pub fn f() -> Vec<u8> { std::fs::read(\"x\").unwrap() }\n"),
+            ("cipherrep-verifier", "pub fn f() { let _ = std::net::TcpStream::connect(\"127.0.0.1:1\"); }\n"),
+            ("cipherrep-lifecycle", "pub fn f() { let _ = std::process::Command::new(\"sh\"); }\n"),
+            ("cipherrep-verifier", "pub fn f() { let _ = SystemTime::now(); }\n"),
+            ("cipherrep-verifier", "use std::time::SystemTime;\npub fn f() {}\n"),
+            ("cipherrep-verifier", "use std::time::Instant;\npub fn f() {}\n"),
+            ("cipherrep-types", "use std::{fs, time::Instant};\npub fn f() {}\n"),
+            ("cipherrep-reputation", "pub fn f() { println!(\"leak\"); }\n"),
+            ("cipherrep-reputation", "pub fn f() { eprintln!(\"leak\"); }\n"),
+            ("cipherrep-reputation", "pub fn f() { print!(\"leak\"); }\n"),
+            ("cipherrep-reputation", "pub fn f() { eprint!(\"leak\"); }\n"),
+            ("cipherrep-reputation", "pub fn f(x: i32) { dbg!(x); }\n"),
+        ]
+        for cname, src in cases:
+            with self.subTest(cname=cname, src=src.strip()):
+                ws = self._make_ws_tree()
+                (ws / "crates" / cname / "src" / "lib.rs").write_text(src, encoding="utf-8")
+                rc, out = self._run_ws(ws)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S2", out)
+
+    def test_s2_ignores_comments_strings_char_literals_and_cfg_test_modules(self):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-verifier" / "src" / "lib.rs").write_text(
+            "// std::env::var std::fs::read std::net::TcpStream SystemTime::now() println!(\"x\");\n"
+            "/* nested /* std::process::Command eprintln! */ comment */\n"
+            "pub const QUOTE: char = '\"';\n"
+            "pub const DOC: &str = \"std::fs::read std::env::var SystemTime::now() dbg!(1)\";\n"
+            "pub const RAW: &str = r#\"std::net::TcpStream println!(\"hi\")\"#;\n"
+            "pub struct Instant(pub i64);\n"
+            "pub fn ok() -> Instant { Instant(0) }\n"
+            "#[cfg(test)]\n"
+            "#[allow(clippy::unwrap_used)]\n"
+            "mod tests {\n"
+            "    use std::time::SystemTime;\n"
+            "    #[test]\n"
+            "    fn allowed_in_unit_tests() {\n"
+            "        let _ = std::env::var(\"X\");\n"
+            "        let _ = std::fs::read(\"Y\");\n"
+            "        let _ = SystemTime::now();\n"
+            "        println!(\"ok in test\");\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 0, out)
+
+    def test_s2_allows_tooling_layer_capabilities(self):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-conformance" / "src" / "lib.rs").write_text(
+            "pub fn f() { let _ = std::fs::read(\"x\"); println!(\"ok\"); }\n",
+            encoding="utf-8",
+        )
+        rc, out = self._run_ws(ws)
+        self.assertEqual(rc, 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()

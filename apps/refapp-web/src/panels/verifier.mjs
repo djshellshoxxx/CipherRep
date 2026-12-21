@@ -145,7 +145,7 @@ export function runP10Inspection({
       );
 
       // Reflect exact SDK precedence outcome across stages using SDK stage ops
-      if (envelope.status === "CONTINUE") {
+      if (envelope.pipeline_gate === "CONTINUE") {
         stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
         stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
         stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
@@ -444,8 +444,8 @@ export function initVerifierPanel(container, announce) {
       heading: "P10 End-to-End Noncryptographic Pipeline Output",
     });
     announce(
-      envelope.status === "CONTINUE"
-        ? "P10 pipeline returned CONTINUE; cryptographic verification pending D3 and D4"
+      envelope.pipeline_gate === "CONTINUE"
+        ? "P10 pipeline returned pipeline_gate=CONTINUE; cryptographic verification pending D3 and D4"
         : `P10 pipeline halted: ${envelope.status} ${envelope.reason}`
     );
   }
@@ -663,7 +663,7 @@ export function initVerifierPanel(container, announce) {
       ]),
       el("p", {
         class: "muted",
-        text: "Runs sdk/wasm-ts evaluatePipeline() across all 5 noncryptographic stages using the configuration above plus lifecycle and R0 inputs below. Emits CONTINUE + gate_pending: [D3, D4], never VALID.",
+        text: "Runs sdk/wasm-ts evaluatePipeline() across all 5 noncryptographic stages using the configuration above plus lifecycle and R0 inputs below. Emits pipeline_gate: CONTINUE + gate_pending: [D3, D4], never status: VALID or status: CONTINUE.",
       }),
       el("div", { class: "form-grid" }, [
         el("div", { class: "field-group" }, [el("label", { for: "vf-p10-machine", text: "Lifecycle Trace Machine (P05)" }), p10MachineSel]),

@@ -7,8 +7,8 @@
  */
 
 import http from "node:http";
-import { realpathSync, statSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +17,7 @@ const BRANDING_ROOT = realpathSync(resolve(APP_ROOT, "branding"));
 const SRC_ROOT = realpathSync(resolve(APP_ROOT, "src"));
 const REPO_ROOT = realpathSync(resolve(APP_ROOT, "..", ".."));
 const FIXTURES_ROOT = realpathSync(resolve(REPO_ROOT, "tests", "fixtures"));
+const SCHEMA_DIR = resolve(FIXTURES_ROOT, "schema");
 const FIXTURE_PROFILE_RE = /^[a-z0-9-]+$/;
 const FIXTURE_FILE_RE = /^[a-z0-9._-]+\.json$/;
 const SDK_PUBLIC_ROUTES = new Set([
@@ -25,6 +26,18 @@ const SDK_PUBLIC_ROUTES = new Set([
   "/sdk/wasm-ts/pkg/cipherrep_wasm.js",
   "/sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm",
 ]);
+
+let catalogCache = null;
+let catalogInFlight = null;
+
+export function invalidateFixturesCache() {
+  catalogCache = null;
+  catalogInFlight = null;
+}
+
+function isUnderSchemaDir(canonicalPath) {
+  return canonicalPath === SCHEMA_DIR || canonicalPath.startsWith(SCHEMA_DIR + sep);
+}
 
 export const META_CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none';";
@@ -88,11 +101,12 @@ function sendJson(res, method, statusCode, payload) {
   }
 }
 
-async function listFixturesCatalog() {
+async function buildFixturesCatalog() {
   const rootEntries = await readdir(FIXTURES_ROOT, { withFileTypes: true });
   const fixtures = [];
   for (const dirEntry of rootEntries) {
     if (
+      dirEntry.isSymbolicLink() ||
       dirEntry.name === "schema" ||
       dirEntry.name.startsWith(".") ||
       !FIXTURE_PROFILE_RE.test(dirEntry.name)
@@ -102,16 +116,26 @@ async function listFixturesCatalog() {
     const dirCandidate = resolve(FIXTURES_ROOT, dirEntry.name);
     let canonicalDir;
     try {
-      canonicalDir = realpathSync(dirCandidate);
+      const dirLinkInfo = await lstat(dirCandidate);
+      if (dirLinkInfo.isSymbolicLink()) continue;
+      canonicalDir = await realpath(dirCandidate);
+      if (
+        canonicalDir !== dirCandidate ||
+        !canonicalDir.startsWith(FIXTURES_ROOT + sep) ||
+        isUnderSchemaDir(canonicalDir)
+      ) {
+        continue;
+      }
+      if (!(await stat(canonicalDir)).isDirectory()) {
+        continue;
+      }
     } catch {
-      continue;
-    }
-    if (!canonicalDir.startsWith(FIXTURES_ROOT + sep) || !statSync(canonicalDir).isDirectory()) {
       continue;
     }
     const fileEntries = await readdir(canonicalDir, { withFileTypes: true });
     for (const fileEntry of fileEntries) {
       if (
+        fileEntry.isSymbolicLink() ||
         fileEntry.name.startsWith(".") ||
         fileEntry.name.includes("..") ||
         !FIXTURE_FILE_RE.test(fileEntry.name)
@@ -121,15 +145,29 @@ async function listFixturesCatalog() {
       const fileCandidate = resolve(canonicalDir, fileEntry.name);
       let canonicalFile;
       try {
-        canonicalFile = realpathSync(fileCandidate);
+        const fileLinkInfo = await lstat(fileCandidate);
+        if (fileLinkInfo.isSymbolicLink()) continue;
+        canonicalFile = await realpath(fileCandidate);
+        if (
+          canonicalFile !== fileCandidate ||
+          !canonicalFile.startsWith(canonicalDir + sep) ||
+          isUnderSchemaDir(canonicalFile)
+        ) {
+          continue;
+        }
+        if (!(await stat(canonicalFile)).isFile()) {
+          continue;
+        }
       } catch {
         continue;
       }
-      if (!canonicalFile.startsWith(canonicalDir + sep) || !statSync(canonicalFile).isFile()) {
+      let parsed;
+      try {
+        const raw = await readFile(canonicalFile, "utf8");
+        parsed = JSON.parse(raw);
+      } catch {
         continue;
       }
-      const raw = await readFile(canonicalFile, "utf8");
-      const parsed = JSON.parse(raw);
       const id =
         typeof parsed?.fixture_id === "string" && parsed.fixture_id.length > 0
           ? parsed.fixture_id
@@ -150,6 +188,25 @@ async function listFixturesCatalog() {
     a < b ? -1 : a > b ? 1 : 0
   );
   return { count: fixtures.length, profiles, fixtures };
+}
+
+async function listFixturesCatalog() {
+  const rootStat = await stat(FIXTURES_ROOT);
+  const mtimeMs = rootStat.mtimeMs;
+  if (catalogCache && catalogCache.mtimeMs === mtimeMs) {
+    return catalogCache.catalog;
+  }
+  if (!catalogInFlight) {
+    catalogInFlight = buildFixturesCatalog()
+      .then((catalog) => {
+        catalogCache = { mtimeMs, catalog };
+        return catalog;
+      })
+      .finally(() => {
+        catalogInFlight = null;
+      });
+  }
+  return catalogInFlight;
 }
 
 async function serveFixtureFile(res, method, rest) {
@@ -176,9 +233,9 @@ async function serveFixtureFile(res, method, rest) {
     sendError(res, 403, "Forbidden");
     return;
   }
-  let canonicalDir;
+  let dirLinkInfo;
   try {
-    canonicalDir = realpathSync(dirCandidate);
+    dirLinkInfo = await lstat(dirCandidate);
   } catch (err) {
     if (err && err.code === "ENOENT") {
       sendError(res, 404, "Not Found");
@@ -187,7 +244,27 @@ async function serveFixtureFile(res, method, rest) {
     }
     return;
   }
-  if (!canonicalDir.startsWith(FIXTURES_ROOT + sep) || !statSync(canonicalDir).isDirectory()) {
+  if (dirLinkInfo.isSymbolicLink()) {
+    sendError(res, 403, "Forbidden");
+    return;
+  }
+  let canonicalDir;
+  try {
+    canonicalDir = await realpath(dirCandidate);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      sendError(res, 404, "Not Found");
+    } else {
+      sendError(res, 403, "Forbidden");
+    }
+    return;
+  }
+  if (
+    canonicalDir !== dirCandidate ||
+    !canonicalDir.startsWith(FIXTURES_ROOT + sep) ||
+    isUnderSchemaDir(canonicalDir) ||
+    !(await stat(canonicalDir)).isDirectory()
+  ) {
     sendError(res, 403, "Forbidden");
     return;
   }
@@ -197,9 +274,24 @@ async function serveFixtureFile(res, method, rest) {
     sendError(res, 403, "Forbidden");
     return;
   }
+  let fileLinkInfo;
+  try {
+    fileLinkInfo = await lstat(fileCandidate);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      sendError(res, 404, "Not Found");
+    } else {
+      sendError(res, 403, "Forbidden");
+    }
+    return;
+  }
+  if (fileLinkInfo.isSymbolicLink()) {
+    sendError(res, 403, "Forbidden");
+    return;
+  }
   let canonicalFile;
   try {
-    canonicalFile = realpathSync(fileCandidate);
+    canonicalFile = await realpath(fileCandidate);
   } catch (err) {
     if (err && err.code === "ENOENT") {
       sendError(res, 404, "Not Found");
@@ -211,7 +303,8 @@ async function serveFixtureFile(res, method, rest) {
   if (
     canonicalFile !== fileCandidate ||
     !canonicalFile.startsWith(FIXTURES_ROOT + sep) ||
-    !canonicalFile.startsWith(canonicalDir + sep)
+    !canonicalFile.startsWith(canonicalDir + sep) ||
+    isUnderSchemaDir(canonicalFile)
   ) {
     sendError(res, 403, "Forbidden");
     return;

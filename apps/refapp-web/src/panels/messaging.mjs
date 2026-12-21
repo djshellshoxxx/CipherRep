@@ -125,7 +125,7 @@ export function initMessagingPanel(container, announce) {
       renderEnvelopeResult(outputBox, rejection, {
         heading: "CR-COM-001 Fail-Closed Test: ReputationEvidence Purge Attempt",
       });
-      announce(`ReputationEvidence purge rejected: ${rejection.status} / ${rejection.reason}`);
+      announce(`ReputationEvidence purge rejected: ${rejection.lifecycle_gate ?? rejection.status} / ${rejection.reason}`);
     } finally {
       handle_release(handle);
     }

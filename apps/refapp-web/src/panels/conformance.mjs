@@ -10,6 +10,7 @@ import {
   init,
   conformanceRun,
   handle_release,
+  parseStrictIJson,
 } from "../sdk-bridge.mjs";
 import { evaluateAllScenarios } from "../scenarios.mjs";
 import { el, clearNode, badge, renderEnvelopeResult } from "../ui-components.mjs";
@@ -33,7 +34,32 @@ const ALLOWED_NON_PASSING_STATUSES = new Set([
   "INDETERMINATE",
 ]);
 
+const GATE_ENUMS = Object.freeze({
+  arithmetic_gate: new Set(["PASS", "FAIL"]),
+  diversity_gate: new Set(["CONTINUE", "INVALID"]),
+  pipeline_gate: new Set(["CONTINUE", "INVALID"]),
+  lifecycle_gate: new Set(["CONTINUE", "INVALID"]),
+  policy_gate: new Set(["CONTINUE", "INVALID"]),
+  freshness_gate: new Set(["CONTINUE", "INVALID"]),
+  gate: new Set(["CONTINUE", "INVALID"]),
+});
+const GENERIC_GATE_VALUES = new Set(["PASS", "FAIL", "CONTINUE", "INVALID"]);
+const MAX_WALK_DEPTH = 64;
+
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function validateGateFields(obj, pathLabel, violations) {
+  for (const [key, val] of Object.entries(obj)) {
+    if (key === "gate" || key.endsWith("_gate")) {
+      const allowed = Object.hasOwn(GATE_ENUMS, key) ? GATE_ENUMS[key] : GENERIC_GATE_VALUES;
+      if (val === "VALID" || typeof val !== "string" || !allowed.has(val)) {
+        violations.push(
+          `${pathLabel}.${key} has illegal value ${JSON.stringify(val)} (expected ${Array.from(allowed).join("/")}).`
+        );
+      }
+    }
+  }
+}
 
 function validateEnvelopeObject(obj, pathLabel, violations) {
   if (!isPlainObject(obj)) {
@@ -80,13 +106,68 @@ function validateEnvelopeObject(obj, pathLabel, violations) {
     }
   }
 
-  if (isPlainObject(obj.sdk_gate_result)) {
-    const gateStatus = obj.sdk_gate_result.status;
-    if (gateStatus === "VALID" || gateStatus === "CONTINUE") {
+  validateGateFields(obj, pathLabel, violations);
+}
+
+function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
+  if (depth > MAX_WALK_DEPTH) {
+    violations.push(`${pathLabel} exceeds maximum nesting depth (${MAX_WALK_DEPTH}).`);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (let idx = 0; idx < node.length; idx++) {
+      scanNestedAntiOverclaim(node[idx], `${pathLabel}[${idx}]`, violations, depth + 1);
+    }
+    return;
+  }
+  if (!isPlainObject(node)) {
+    return;
+  }
+
+  if (Object.hasOwn(node, "scenarios")) {
+    violations.push(`${pathLabel}.scenarios nested beyond depth 1 is forbidden in refapp-mock-v0.`);
+  }
+
+  if (Object.hasOwn(node, "status") && node.status !== null && node.status !== undefined) {
+    if (node.status === "VALID" || node.status === "CONTINUE" || node.status === "PASS") {
       violations.push(
-        `${pathLabel}.sdk_gate_result.status must NEVER be "${gateStatus}" in refapp-mock-v0.`
+        `${pathLabel}.status must NEVER be "${node.status}" in refapp-mock-v0.`
+      );
+    } else if (
+      (pathLabel.endsWith(".sdk_gate_result") || /\.results\[\d+\]$/.test(pathLabel)) &&
+      (typeof node.status !== "string" || !ALLOWED_NON_PASSING_STATUSES.has(node.status))
+    ) {
+      violations.push(
+        `${pathLabel}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE (got ${JSON.stringify(node.status)}).`
       );
     }
+  }
+
+  if (Object.hasOwn(node, "mode") && node.mode === "REAL") {
+    violations.push(`${pathLabel}.mode must NEVER be "REAL" in refapp-mock-v0.`);
+  }
+  if (Object.hasOwn(node, "crypto") && node.crypto !== "none") {
+    violations.push(`${pathLabel}.crypto must equal "none" in refapp-mock-v0.`);
+  }
+  if (Object.hasOwn(node, "suite_id") && node.suite_id !== null) {
+    violations.push(`${pathLabel}.suite_id must be null in Stage R-B mock mode.`);
+  }
+
+  validateGateFields(node, pathLabel, violations);
+
+  for (const [key, val] of Object.entries(node)) {
+    if (key === "envelope") {
+      validateEnvelopeObject(val, `${pathLabel}.envelope`, violations);
+      if (isPlainObject(val)) {
+        for (const [ek, ev] of Object.entries(val)) {
+          scanNestedAntiOverclaim(ev, `${pathLabel}.envelope.${ek}`, violations, depth + 2);
+        }
+      } else {
+        scanNestedAntiOverclaim(val, `${pathLabel}.envelope`, violations, depth + 1);
+      }
+      continue;
+    }
+    scanNestedAntiOverclaim(val, `${pathLabel}.${key}`, violations, depth + 1);
   }
 }
 
@@ -107,14 +188,14 @@ export function validateMockBundle(input) {
       };
     }
     try {
-      doc = JSON.parse(input);
+      doc = parseStrictIJson(input);
     } catch (err) {
       return {
         valid: false,
         schema: null,
         mode: null,
         envelopeCount: 0,
-        violations: [`Invalid JSON syntax: ${err.message}`],
+        violations: [`Invalid strict I-JSON syntax: ${err.message}`],
       };
     }
   }
@@ -134,36 +215,85 @@ export function validateMockBundle(input) {
   validateEnvelopeObject(doc, "root", violations);
 
   if (Object.hasOwn(doc, "scenarios") && doc.scenarios !== undefined) {
-    if (!Array.isArray(doc.scenarios)) {
-      violations.push("root.scenarios must be an array when present.");
+    if (!Array.isArray(doc.scenarios) || doc.scenarios.length === 0) {
+      violations.push("root.scenarios must be a non-empty array when present.");
     } else {
       doc.scenarios.forEach((item, index) => {
         envelopeCount++;
-        if (isPlainObject(item) && isPlainObject(item.envelope) && !Object.hasOwn(item, "schema")) {
-          if (
-            Object.hasOwn(item, "status") &&
-            (item.status === "VALID" || item.status === "CONTINUE")
-          ) {
+        const itemPath = `root.scenarios[${index}]`;
+        if (!isPlainObject(item)) {
+          violations.push(`${itemPath} must be a JSON object.`);
+          return;
+        }
+        const hasEnvelope = Object.hasOwn(item, "envelope");
+        const hasSchema = Object.hasOwn(item, "schema");
+        if (hasEnvelope) {
+          validateEnvelopeObject(item.envelope, `${itemPath}.envelope`, violations);
+        }
+        if (hasSchema || !hasEnvelope) {
+          validateEnvelopeObject(item, itemPath, violations);
+        }
+        if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
+          violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);
+        }
+        if (Object.hasOwn(item, "crypto") && item.crypto !== "none") {
+          violations.push(`${itemPath}.crypto must equal "none" (got ${JSON.stringify(item.crypto)}).`);
+        }
+        if (Object.hasOwn(item, "suite_id") && item.suite_id !== null) {
+          violations.push(`${itemPath}.suite_id must be null in Stage R-B mock mode.`);
+        }
+        if (Object.hasOwn(item, "status") && item.status !== null && item.status !== undefined) {
+          if (item.status === "VALID" || item.status === "CONTINUE") {
             violations.push(
-              `root.scenarios[${index}].status must NEVER be "${item.status}" in refapp-mock-v0.`
+              `${itemPath}.status must NEVER be "${item.status}" in refapp-mock-v0.`
+            );
+          } else if (typeof item.status !== "string" || !ALLOWED_NON_PASSING_STATUSES.has(item.status)) {
+            violations.push(
+              `${itemPath}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE.`
             );
           }
-          validateEnvelopeObject(item.envelope, `root.scenarios[${index}].envelope`, violations);
-        } else {
-          validateEnvelopeObject(item, `root.scenarios[${index}]`, violations);
+        }
+        validateGateFields(item, itemPath, violations);
+        for (const [k, v] of Object.entries(item)) {
+          if (k === "envelope") {
+            if (isPlainObject(v)) {
+              for (const [ek, ev] of Object.entries(v)) {
+                scanNestedAntiOverclaim(ev, `${itemPath}.envelope.${ek}`, violations, 2);
+              }
+            }
+          } else {
+            scanNestedAntiOverclaim(v, `${itemPath}.${k}`, violations, 1);
+          }
         }
       });
     }
   }
 
-  if (Object.hasOwn(doc, "results") && Array.isArray(doc.results)) {
-    doc.results.forEach((item, index) => {
-      if (isPlainObject(item) && (item.status === "VALID" || item.status === "CONTINUE")) {
-        violations.push(
-          `root.results[${index}].status must NEVER be "${item.status}" in refapp-mock-v0.`
-        );
-      }
-    });
+  if (Object.hasOwn(doc, "results") && doc.results !== undefined) {
+    if (!Array.isArray(doc.results) || doc.results.length === 0) {
+      violations.push("root.results must be a non-empty array when present.");
+    } else {
+      doc.results.forEach((item, index) => {
+        envelopeCount++;
+        const itemPath = `root.results[${index}]`;
+        if (!isPlainObject(item)) {
+          violations.push(`${itemPath} must be a JSON object.`);
+          return;
+        }
+        if (Object.hasOwn(item, "schema")) {
+          validateEnvelopeObject(item, itemPath, violations);
+        }
+        if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
+          violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);
+        }
+        scanNestedAntiOverclaim(item, itemPath, violations, 1);
+      });
+    }
+  }
+
+  for (const [key, val] of Object.entries(doc)) {
+    if (key === "scenarios" || key === "results") continue;
+    scanNestedAntiOverclaim(val, `root.${key}`, violations, 1);
   }
 
   return {
@@ -193,10 +323,10 @@ export function evaluateFixtureWithWasm(handle, profile, rawJson) {
     final_state: parsed.expected?.final_state ?? null,
   };
   const actual = {
-    fixture_id: envelope.fixtureId ?? null,
-    status: envelope.status ?? null,
-    reason: envelope.reason ?? null,
-    final_state: envelope.finalState ?? null,
+    fixture_id: envelope.fixture_id ?? envelope.fixtureId ?? null,
+    status: envelope.rawStatus ?? envelope.status ?? null,
+    reason: envelope.rawReason ?? envelope.reason ?? null,
+    final_state: envelope.rawFinalState ?? envelope.final_state ?? envelope.finalState ?? null,
   };
   const match =
     actual.fixture_id === expected.fixture_id &&

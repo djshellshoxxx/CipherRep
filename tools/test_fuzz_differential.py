@@ -61,7 +61,7 @@ class FuzzDifferentialTests(unittest.TestCase):
                 statuses.add(st)
                 if "reason" in doc["expected"]:
                     reasons.add(doc["expected"]["reason"])
-                if profile in ("P10-pipeline", "CR-COM-retention", "P11-diversity-confidence"):
+                if profile != "R0-arithmetic":
                     self.assertNotEqual(st, "VALID", f"{profile} generated VALID: {doc}")
             self.assertTrue({"VALID", "CONTINUE", "INVALID", "UNSUPPORTED", "STALE"}.issubset(statuses))
             self.assertIn("INVALID_ELIGIBILITY", reasons)
@@ -85,7 +85,9 @@ class FuzzDifferentialTests(unittest.TestCase):
             self.assertIn(target_fid, str(divs[0]["reproducer"]))
 
     def test_planted_non_overclaim_profiles_fail_on_valid_even_with_three_way_agreement(self) -> None:
-        for target_profile in ("P10-pipeline", "CR-COM-retention", "P11-diversity-confidence"):
+        non_r0_profiles = [p for p in fd.PROFILES if p != "R0-arithmetic"]
+        self.assertEqual(len(non_r0_profiles), 7)
+        for target_profile in non_r0_profiles:
             with self.subTest(profile=target_profile), tempfile.TemporaryDirectory() as d:
                 corpus = fd.generate_corpus(Path(d), 16, 77)
                 outputs = {"python": {}, "node": {}, "rust": {}}
@@ -105,6 +107,21 @@ class FuzzDifferentialTests(unittest.TestCase):
                 self.assertEqual(divs[0]["fixture_id"], target_fid)
                 self.assertIn("non-overclaim violation", str(divs[0]["reason"]))
 
+    def test_w4_aud_016_lexical_ijson_mutations_and_prototype_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            corpus = fd.generate_corpus(Path(d), 240, 20261221)
+            raw_joined = "\n".join(p.read_text(encoding="utf-8") for _, p, _ in corpus.values())
+            for proto_key in ("__proto__", "constructor"):
+                self.assertIn(proto_key, raw_joined, f"expected {proto_key!r} in fuzzed corpus")
+
+            lex_cases = fd.generate_lexical_ijson_cases(20261221)
+            names = {c[0] for c in lex_cases}
+            for required in ("neg-zero", "dup-key-top", "dup-key-nested", "lone-surrogate", "exp-int"):
+                self.assertTrue(any(required in n for n in names), f"missing lexical case {required}")
+
+        divs = fd.verify_lexical_ijson(seed=20261221)
+        self.assertEqual(divs, [], f"unexpected lexical I-JSON divergences: {divs}")
+
     def test_planted_divergence_via_cli_rust_bin_exits_1(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             shim = Path(td) / "fake_rust_bin.py"
@@ -116,7 +133,11 @@ class FuzzDifferentialTests(unittest.TestCase):
                 "fdir = Path(args[args.index('--fixtures') + 1])\n"
                 "flipped = False\n"
                 "for p in sorted(fdir.glob('*.json')):\n"
-                "    doc = json.loads(p.read_text(encoding='utf-8'))\n"
+                "    try:\n"
+                "        doc = json.loads(p.read_text(encoding='utf-8'))\n"
+                "    except Exception:\n"
+                "        print(json.dumps({'fixture_id': None, 'status': None, 'reason': None, 'final_state': None}))\n"
+                "        continue\n"
                 "    exp = doc['expected']\n"
                 "    status = exp['status']\n"
                 "    reason = exp.get('reason')\n"

@@ -1,7 +1,7 @@
 /**
  * CipherRep Reference Studio — Main Application Shell
  * Pure UI orchestration: theme management, accessible ARIA tabs/navigation,
- * keyboard shortcuts (Alt+1..Alt+6, Escape), and panel mounting.
+ * keyboard shortcuts (Alt+1..Alt+7, Escape), and panel mounting.
  * Zero protocol logic lives here.
  */
 
@@ -12,6 +12,7 @@ import { initLifecyclePanel } from "./panels/lifecycle.mjs";
 import { initVerifierPanel } from "./panels/verifier.mjs";
 import { initMessagingPanel } from "./panels/messaging.mjs";
 import { initScenariosPanel } from "./panels/scenarios.mjs";
+import { initConformancePanel } from "./panels/conformance.mjs";
 
 const THEME_STORAGE_KEY = "cdl-refapp-theme";
 const VALID_THEMES = new Set(["dark", "light", "high-contrast"]);
@@ -23,6 +24,7 @@ const PANEL_IDS = [
   "panel-verifier",
   "panel-messaging",
   "panel-scenarios",
+  "panel-conformance",
 ];
 
 let inMemoryTheme = "dark";
@@ -115,6 +117,7 @@ async function bootstrap() {
   mount("panel-verifier", initVerifierPanel);
   mount("panel-messaging", initMessagingPanel);
   mount("panel-scenarios", initScenariosPanel);
+  mount("panel-conformance", initConformancePanel);
 
   // Accessible tab + anchor hash navigation
   const navList = document.getElementById("studio-tablist");
@@ -174,9 +177,9 @@ async function bootstrap() {
     });
   });
 
-  // Global keyboard shortcuts: Alt+1..Alt+6 jump to panels; Escape closes open disclosures
+  // Global keyboard shortcuts: Alt+1..Alt+7 jump to panels; Escape closes open disclosures
   document.addEventListener("keydown", (ev) => {
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-6]$/.test(ev.key)) {
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-7]$/.test(ev.key)) {
       const idx = Number(ev.key) - 1;
       const targetId = PANEL_IDS[idx];
       if (targetId && tabs[idx]) {

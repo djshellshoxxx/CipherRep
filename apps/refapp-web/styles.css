@@ -487,6 +487,11 @@ kbd {
   padding: 0;
 }
 
+.conf-textarea {
+  min-height: 160px;
+  resize: vertical;
+}
+
 /* Pipeline Stage Tracker */
 .pipeline-stages {
   margin: 0;

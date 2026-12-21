@@ -1,0 +1,740 @@
+/**
+ * Panel 7 — Conformance Fixture Explorer (Rust/WASM) & Offline refapp-mock-v0 Bundle Validator
+ * Zero protocol logic lives here: all conformance evaluations execute directly through
+ * sdkBridge.conformanceRun (real Rust/WASM cipherrep-wasm).
+ */
+
+import {
+  MOCK_BANNER,
+  MOCK_SCHEMA,
+  init,
+  conformanceRun,
+  handle_release,
+} from "../sdk-bridge.mjs";
+import { evaluateAllScenarios } from "../scenarios.mjs";
+import { el, clearNode, badge, renderEnvelopeResult } from "../ui-components.mjs";
+
+const PROFILE_FILTERS = Object.freeze([
+  "ALL",
+  "R0-arithmetic",
+  "P06-version-gate",
+  "P02-policy-binding",
+  "P02-freshness",
+  "P05-lifecycle",
+  "P10-pipeline",
+  "CR-COM-retention",
+]);
+
+const ALLOWED_NON_PASSING_STATUSES = new Set([
+  "INVALID",
+  "UNSUPPORTED",
+  "STALE",
+  "INDETERMINATE",
+]);
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function validateEnvelopeObject(obj, pathLabel, violations) {
+  if (!isPlainObject(obj)) {
+    violations.push(`${pathLabel} must be a JSON object.`);
+    return;
+  }
+  if (obj.schema !== MOCK_SCHEMA) {
+    violations.push(
+      `${pathLabel}.schema must equal "${MOCK_SCHEMA}" (got ${JSON.stringify(obj.schema ?? null)}).`
+    );
+  }
+  if (obj.mode !== "MOCK") {
+    violations.push(
+      `${pathLabel}.mode must equal "MOCK" (got ${JSON.stringify(obj.mode ?? null)}).`
+    );
+  }
+  if (obj.crypto !== "none") {
+    violations.push(
+      `${pathLabel}.crypto must equal "none" (got ${JSON.stringify(obj.crypto ?? null)}).`
+    );
+  }
+  if (!Object.hasOwn(obj, "suite_id") || obj.suite_id !== null) {
+    violations.push(
+      `${pathLabel}.suite_id must be explicitly null in Stage R-B mock mode (got ${JSON.stringify(
+        Object.hasOwn(obj, "suite_id") ? obj.suite_id : undefined
+      )}).`
+    );
+  }
+  if (obj.banner !== MOCK_BANNER) {
+    violations.push(
+      `${pathLabel}.banner must exactly match "${MOCK_BANNER}".`
+    );
+  }
+
+  if (Object.hasOwn(obj, "status") && obj.status !== null && obj.status !== undefined) {
+    if (obj.status === "VALID" || obj.status === "CONTINUE") {
+      violations.push(
+        `${pathLabel}.status must NEVER be "${obj.status}" in refapp-mock-v0 (illegal overclaim).`
+      );
+    } else if (typeof obj.status !== "string" || !ALLOWED_NON_PASSING_STATUSES.has(obj.status)) {
+      violations.push(
+        `${pathLabel}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE (got ${JSON.stringify(obj.status)}).`
+      );
+    }
+  }
+
+  if (isPlainObject(obj.sdk_gate_result)) {
+    const gateStatus = obj.sdk_gate_result.status;
+    if (gateStatus === "VALID" || gateStatus === "CONTINUE") {
+      violations.push(
+        `${pathLabel}.sdk_gate_result.status must NEVER be "${gateStatus}" in refapp-mock-v0.`
+      );
+    }
+  }
+}
+
+/**
+ * Offline fail-closed validator for refapp-mock-v0 JSON bundles
+ * (supports Web Studio exported reports, cipherrep-refapp --json --out batches, and single envelopes).
+ */
+export function validateMockBundle(input) {
+  let doc = input;
+  if (typeof input === "string") {
+    if (input.trim().length === 0) {
+      return {
+        valid: false,
+        schema: null,
+        mode: null,
+        envelopeCount: 0,
+        violations: ["Bundle input is empty; provide a JSON object."],
+      };
+    }
+    try {
+      doc = JSON.parse(input);
+    } catch (err) {
+      return {
+        valid: false,
+        schema: null,
+        mode: null,
+        envelopeCount: 0,
+        violations: [`Invalid JSON syntax: ${err.message}`],
+      };
+    }
+  }
+
+  if (!isPlainObject(doc)) {
+    return {
+      valid: false,
+      schema: null,
+      mode: null,
+      envelopeCount: 0,
+      violations: ["Bundle JSON root must be an object."],
+    };
+  }
+
+  const violations = [];
+  let envelopeCount = 1;
+  validateEnvelopeObject(doc, "root", violations);
+
+  if (Object.hasOwn(doc, "scenarios") && doc.scenarios !== undefined) {
+    if (!Array.isArray(doc.scenarios)) {
+      violations.push("root.scenarios must be an array when present.");
+    } else {
+      doc.scenarios.forEach((item, index) => {
+        envelopeCount++;
+        if (isPlainObject(item) && isPlainObject(item.envelope) && !Object.hasOwn(item, "schema")) {
+          if (
+            Object.hasOwn(item, "status") &&
+            (item.status === "VALID" || item.status === "CONTINUE")
+          ) {
+            violations.push(
+              `root.scenarios[${index}].status must NEVER be "${item.status}" in refapp-mock-v0.`
+            );
+          }
+          validateEnvelopeObject(item.envelope, `root.scenarios[${index}].envelope`, violations);
+        } else {
+          validateEnvelopeObject(item, `root.scenarios[${index}]`, violations);
+        }
+      });
+    }
+  }
+
+  if (Object.hasOwn(doc, "results") && Array.isArray(doc.results)) {
+    doc.results.forEach((item, index) => {
+      if (isPlainObject(item) && (item.status === "VALID" || item.status === "CONTINUE")) {
+        violations.push(
+          `root.results[${index}].status must NEVER be "${item.status}" in refapp-mock-v0.`
+        );
+      }
+    });
+  }
+
+  return {
+    valid: violations.length === 0,
+    schema: typeof doc.schema === "string" ? doc.schema : null,
+    mode: typeof doc.mode === "string" ? doc.mode : null,
+    envelopeCount,
+    violations,
+  };
+}
+
+function formatTuple(tuple) {
+  if (!tuple) return "(not run)";
+  return `${tuple.status ?? "null"} / ${tuple.reason ?? "null"} / ${tuple.final_state ?? "null"}`;
+}
+
+export function evaluateFixtureWithWasm(handle, profile, rawJson) {
+  const parsed = JSON.parse(rawJson);
+  const t0 = performance.now();
+  const envelope = conformanceRun(handle, profile, rawJson);
+  const latencyMs = performance.now() - t0;
+
+  const expected = {
+    fixture_id: parsed.fixture_id ?? null,
+    status: parsed.expected?.status ?? null,
+    reason: parsed.expected?.reason ?? null,
+    final_state: parsed.expected?.final_state ?? null,
+  };
+  const actual = {
+    fixture_id: envelope.fixtureId ?? null,
+    status: envelope.status ?? null,
+    reason: envelope.reason ?? null,
+    final_state: envelope.finalState ?? null,
+  };
+  const match =
+    actual.fixture_id === expected.fixture_id &&
+    actual.status === expected.status &&
+    actual.reason === expected.reason &&
+    actual.final_state === expected.final_state;
+
+  return { rawJson, parsed, envelope, expected, actual, match, latencyMs };
+}
+
+export function initConformancePanel(container, announce) {
+  let activeProfile = "ALL";
+  let searchQuery = "";
+  let catalog = [];
+  let selectedPath = null;
+  let serverAvailable = true;
+  let serverStatusMessage = "Loading fixture index from local studio server…";
+  let lastSuiteElapsedMs = null;
+
+  const rawCache = new Map();
+  const runResults = new Map();
+
+  const summaryHeader = el("div", { class: "card-header" });
+  const filterRow = el("div", {
+    class: "button-row",
+    role: "group",
+    "aria-label": "Filter conformance fixtures by profile",
+  });
+  const searchInput = el("input", {
+    id: "conf-search-input",
+    type: "search",
+    class: "field-input",
+    placeholder: "Filter by fixture ID (e.g. arithmetic-spec-pass or fresh-)",
+  });
+  const serverNotice = el("div", { class: "callout", role: "status" });
+  const tableWrap = el("div", { class: "table-wrap" });
+  const rawFixtureBox = el("div", { class: "result-panel" });
+  const wasmResultBox = el("div", { class: "result-panel" });
+
+  const bundleTextarea = el("textarea", {
+    id: "conf-bundle-input",
+    class: "field-input conf-textarea",
+    rows: "8",
+    placeholder: "Paste any exported refapp-mock-v0 JSON bundle (Web Studio export or cipherrep-refapp --json --out)...",
+  });
+  const bundleResultBox = el("div", { class: "result-panel" });
+
+  function getFilteredFixtures() {
+    const q = searchQuery.trim().toLowerCase();
+    return catalog.filter((item) => {
+      if (activeProfile !== "ALL" && item.profile !== activeProfile) return false;
+      if (q && !item.id.toLowerCase().includes(q) && !item.path.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async function fetchRawFixture(item) {
+    if (rawCache.has(item.path)) {
+      return rawCache.get(item.path);
+    }
+    const res = await fetch(`/api/fixture/${item.path}`);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} loading fixture ${item.path}`);
+    }
+    const raw = await res.text();
+    rawCache.set(item.path, raw);
+    return raw;
+  }
+
+  function createWasmHandle() {
+    return init({
+      supportedMajor: 1,
+      knownCriticalFields: ["policy-id", "audience"],
+      capabilities: ["clock", "storage"],
+      limits: { maxInputBytes: 1024 * 1024, maxListLength: 10_000 },
+    });
+  }
+
+  async function runSingleFixture(item) {
+    if (!item) return;
+    selectedPath = item.path;
+    try {
+      const rawJson = await fetchRawFixture(item);
+      const handle = createWasmHandle();
+      try {
+        const outcome = evaluateFixtureWithWasm(handle, item.profile, rawJson);
+        runResults.set(item.path, outcome);
+        lastSuiteElapsedMs = outcome.latencyMs;
+        serverStatusMessage = `Executed ${item.id} (${item.profile}) in ${outcome.latencyMs.toFixed(2)} ms — ${outcome.match ? "MATCH" : "MISMATCH"}.`;
+        announce(serverStatusMessage);
+      } finally {
+        handle_release(handle);
+      }
+    } catch (err) {
+      serverStatusMessage = `Failed to run ${item.id}: ${err.message}`;
+      announce(serverStatusMessage);
+    }
+    renderExplorer();
+  }
+
+  async function runFilteredSuite() {
+    const filtered = getFilteredFixtures();
+    if (filtered.length === 0) {
+      serverStatusMessage = "No fixtures match the active profile/search filter.";
+      renderExplorer();
+      return;
+    }
+    serverStatusMessage = `Loading and running ${filtered.length} filtered fixture(s) in Rust/WASM…`;
+    renderExplorer();
+
+    try {
+      const rawEntries = await Promise.all(
+        filtered.map(async (item) => ({ item, rawJson: await fetchRawFixture(item) }))
+      );
+      const handle = createWasmHandle();
+      const suiteStart = performance.now();
+      let matched = 0;
+      let mismatched = 0;
+      try {
+        for (const { item, rawJson } of rawEntries) {
+          const outcome = evaluateFixtureWithWasm(handle, item.profile, rawJson);
+          runResults.set(item.path, outcome);
+          if (outcome.match) matched++;
+          else mismatched++;
+        }
+      } finally {
+        handle_release(handle);
+      }
+      lastSuiteElapsedMs = performance.now() - suiteStart;
+      if (!selectedPath || !filtered.some((f) => f.path === selectedPath)) {
+        selectedPath = filtered[0].path;
+      }
+      serverStatusMessage = `Ran ${filtered.length} filtered fixtures in ${lastSuiteElapsedMs.toFixed(2)} ms: ${matched} MATCH, ${mismatched} MISMATCH.`;
+      announce(serverStatusMessage);
+    } catch (err) {
+      serverStatusMessage = `Suite execution error: ${err.message}`;
+      announce(serverStatusMessage);
+    }
+    renderExplorer();
+  }
+
+  function renderInspector() {
+    clearNode(rawFixtureBox);
+    clearNode(wasmResultBox);
+
+    const selectedItem =
+      catalog.find((f) => f.path === selectedPath) || getFilteredFixtures()[0] || null;
+    const outcome = selectedItem ? runResults.get(selectedItem.path) : null;
+
+    if (!selectedItem || !outcome) {
+      rawFixtureBox.appendChild(el("h3", { text: "Raw Fixture JSON" }));
+      rawFixtureBox.appendChild(
+        el("p", {
+          class: "muted",
+          text: "Select and run a fixture above to inspect its raw JSON and live Rust/WASM output.",
+        })
+      );
+      wasmResultBox.appendChild(el("h3", { text: "Rust/WASM Conformance Result" }));
+      wasmResultBox.appendChild(
+        el("p", {
+          class: "muted",
+          text: "Waiting for a fixture execution via sdkBridge.conformanceRun.",
+        })
+      );
+      return;
+    }
+
+    rawFixtureBox.appendChild(
+      el("div", { class: "result-header" }, [
+        el("strong", { text: `Raw Fixture: ${selectedItem.path}` }),
+        badge(selectedItem.profile, "info"),
+      ])
+    );
+    rawFixtureBox.appendChild(
+      el("pre", {
+        class: "json-preview",
+        tabindex: "0",
+        "aria-label": `Raw JSON for ${selectedItem.id}`,
+        text: outcome.rawJson,
+      })
+    );
+
+    renderEnvelopeResult(wasmResultBox, outcome.envelope, {
+      heading: `Rust/WASM Result: ${selectedItem.id}`,
+    });
+    wasmResultBox.insertBefore(
+      el("dl", { class: "kv-grid" }, [
+        el("dt", { text: "Comparison" }),
+        el("dd", {}, [
+          badge(outcome.match ? "MATCH" : "MISMATCH", outcome.match ? "success" : "danger"),
+        ]),
+        el("dt", { text: "WASM Latency" }),
+        el("dd", { class: "mono", text: `${outcome.latencyMs.toFixed(2)} ms` }),
+        el("dt", { text: "Expected (status / reason / final_state)" }),
+        el("dd", { class: "mono", text: formatTuple(outcome.expected) }),
+        el("dt", { text: "Actual (status / reason / final_state)" }),
+        el("dd", { class: "mono", text: formatTuple(outcome.actual) }),
+      ]),
+      wasmResultBox.querySelector("pre")
+    );
+  }
+
+  function renderExplorer() {
+    clearNode(summaryHeader);
+    clearNode(filterRow);
+    clearNode(serverNotice);
+    clearNode(tableWrap);
+
+    const filtered = getFilteredFixtures();
+    const runEntries = filtered.map((f) => runResults.get(f.path)).filter(Boolean);
+    const matchedCount = runEntries.filter((r) => r.match).length;
+    const mismatchedCount = runEntries.filter((r) => !r.match).length;
+
+    summaryHeader.appendChild(el("h3", { text: "Section A — Live Rust/WASM Fixture Runner" }));
+    summaryHeader.appendChild(badge(`Catalog: ${catalog.length}`, "info"));
+    summaryHeader.appendChild(badge(`Filtered: ${filtered.length}`, "neutral"));
+    summaryHeader.appendChild(
+      badge(
+        `Matched: ${matchedCount}/${runEntries.length}`,
+        runEntries.length === 0 ? "neutral" : mismatchedCount === 0 ? "success" : "danger"
+      )
+    );
+    if (lastSuiteElapsedMs !== null) {
+      summaryHeader.appendChild(badge(`Last Run: ${lastSuiteElapsedMs.toFixed(2)} ms`, "info"));
+    }
+
+    PROFILE_FILTERS.forEach((prof) => {
+      const isSelected = activeProfile === prof;
+      filterRow.appendChild(
+        el("button", {
+          type: "button",
+          class: isSelected ? "btn btn-primary" : "btn btn-secondary",
+          "aria-pressed": isSelected ? "true" : "false",
+          "data-profile-filter": prof,
+          text: prof === "ALL" ? "All Profiles" : prof,
+          onClick: () => {
+            activeProfile = prof;
+            renderExplorer();
+            announce(`Filtered conformance fixtures by ${prof}`);
+          },
+        })
+      );
+    });
+
+    serverNotice.className = serverAvailable ? "callout" : "callout callout-warning";
+    serverNotice.textContent = serverStatusMessage;
+
+    if (!serverAvailable) {
+      tableWrap.appendChild(
+        el("p", {
+          class: "muted",
+          text: "Fixture table unavailable without the local studio server. Section B (Offline Bundle Validator) remains active below.",
+        })
+      );
+      renderInspector();
+      return;
+    }
+
+    const tbody = el("tbody");
+    filtered.forEach((item) => {
+      const res = runResults.get(item.path);
+      const isSelected = item.path === selectedPath;
+      const matchBadge = !res
+        ? badge("Not run", "neutral")
+        : res.match
+          ? badge("MATCH", "success")
+          : badge("MISMATCH", "danger");
+
+      const row = el(
+        "tr",
+        {
+          class: isSelected ? "row-selected" : "",
+          "data-fixture-id": item.id,
+          "data-fixture-profile": item.profile,
+        },
+        [
+          el("td", { class: "mono", text: item.id }),
+          el("td", {}, [badge(item.profile, "info")]),
+          el("td", { class: "mono", text: res ? formatTuple(res.expected) : "(run to inspect)" }),
+          el("td", { class: "mono", text: res ? formatTuple(res.actual) : "(not run)" }),
+          el("td", {}, [matchBadge]),
+          el("td", { class: "mono", text: res ? `${res.latencyMs.toFixed(2)} ms` : "—" }),
+          el("td", {}, [
+            el("button", {
+              type: "button",
+              class: "btn btn-secondary",
+              text: "Run in Rust/WASM",
+              onClick: () => {
+                runSingleFixture(item);
+              },
+            }),
+          ]),
+        ]
+      );
+      tbody.appendChild(row);
+    });
+
+    const table = el("table", { id: "conf-fixture-table", class: "data-table" }, [
+      el("caption", {
+        class: "sr-only",
+        text: "Approved CipherRep conformance fixtures evaluated in Rust/WASM",
+      }),
+      el("thead", {}, [
+        el("tr", {}, [
+          el("th", { scope: "col", text: "Fixture ID" }),
+          el("th", { scope: "col", text: "Profile" }),
+          el("th", { scope: "col", text: "Expected (status / reason / final_state)" }),
+          el("th", { scope: "col", text: "Actual (status / reason / final_state)" }),
+          el("th", { scope: "col", text: "Match" }),
+          el("th", { scope: "col", text: "Latency" }),
+          el("th", { scope: "col", text: "Action" }),
+        ]),
+      ]),
+      tbody,
+    ]);
+    tableWrap.appendChild(table);
+    renderInspector();
+  }
+
+  async function loadFixtureIndex() {
+    serverStatusMessage = "Loading fixture index from /api/fixtures…";
+    try {
+      const res = await fetch("/api/fixtures");
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (!data || !Array.isArray(data.fixtures)) {
+        throw new Error("Malformed /api/fixtures catalog payload");
+      }
+      catalog = data.fixtures;
+      serverAvailable = true;
+      if (!selectedPath && catalog.length > 0) {
+        selectedPath = catalog[0].path;
+      }
+      serverStatusMessage = `Loaded ${catalog.length} approved conformance fixtures across ${data.profiles?.length ?? 0} profiles from local server.`;
+      announce(serverStatusMessage);
+    } catch {
+      catalog = [];
+      serverAvailable = false;
+      serverStatusMessage =
+        "Local studio fixture API (/api/fixtures) is unavailable. Start the studio via `node apps/refapp-web/server.mjs` to browse and run repository fixtures; Section B offline validation remains available.";
+    }
+    renderExplorer();
+  }
+
+  function renderBundleValidation(rawText) {
+    clearNode(bundleResultBox);
+    const report = validateMockBundle(rawText);
+
+    bundleResultBox.appendChild(
+      el("div", { class: "result-header" }, [
+        el("strong", { text: "Offline Anti-Overclaim Validation Report" }),
+        el("div", { class: "badge-row" }, [
+          badge(
+            report.valid
+              ? "VALID refapp-mock-v0 BUNDLE"
+              : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
+            report.valid ? "success" : "danger"
+          ),
+          badge(`Envelopes checked: ${report.envelopeCount}`, "info"),
+        ]),
+      ])
+    );
+
+    if (report.valid) {
+      bundleResultBox.appendChild(
+        el("div", {
+          class: "callout",
+          text: `Passed all anti-overclaim invariants: schema="${MOCK_SCHEMA}", mode="MOCK", crypto="none", suite_id=null, exact MOCK_BANNER, and zero bare status="VALID" or status="CONTINUE" claims.`,
+        })
+      );
+      announce("Bundle validation passed all refapp-mock-v0 anti-overclaim invariants");
+    } else {
+      bundleResultBox.appendChild(
+        el("div", {
+          class: "callout callout-warning",
+          text: "Fail-closed rejection: one or more refapp-mock-v0 anti-overclaim invariants failed.",
+        })
+      );
+      bundleResultBox.appendChild(
+        el(
+          "ul",
+          { class: "detail-list" },
+          report.violations.map((msg) => el("li", { class: "mono", text: msg }))
+        )
+      );
+      announce(`Bundle validation failed with ${report.violations.length} violation(s)`);
+    }
+  }
+
+  clearNode(container);
+  container.appendChild(
+    el("div", { class: "panel-intro" }, [
+      el("h2", { text: "7. Conformance Fixture Explorer & Offline Bundle Validator" }),
+      el("p", {
+        text: "Run all repository conformance fixtures directly through the Rust/WASM SDK (`conformanceRun`) and validate exported refapp-mock-v0 JSON bundles offline against anti-overclaim invariants.",
+      }),
+    ])
+  );
+
+  const explorerCard = el("div", { class: "card" }, [
+    summaryHeader,
+    filterRow,
+    el("div", { class: "form-grid" }, [
+      el("div", { class: "field-group field-span" }, [
+        el("label", { for: "conf-search-input", text: "Search Fixtures by ID" }),
+        searchInput,
+      ]),
+    ]),
+    el("div", { class: "button-row" }, [
+      el("button", {
+        id: "conf-run-selected",
+        type: "button",
+        class: "btn btn-primary",
+        text: "Run Selected in Rust/WASM",
+        onClick: () => {
+          const item =
+            catalog.find((f) => f.path === selectedPath) || getFilteredFixtures()[0] || null;
+          runSingleFixture(item);
+        },
+      }),
+      el("button", {
+        id: "conf-run-filtered",
+        type: "button",
+        class: "btn btn-primary",
+        text: "Run Filtered Suite in Rust/WASM",
+        onClick: runFilteredSuite,
+      }),
+      el("button", {
+        id: "conf-reload-index",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Reload Fixture Index",
+        onClick: loadFixtureIndex,
+      }),
+    ]),
+    serverNotice,
+    tableWrap,
+  ]);
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    renderExplorer();
+  });
+
+  const inspectorGrid = el("div", { class: "two-col" }, [rawFixtureBox, wasmResultBox]);
+
+  const validatorCard = el("div", { class: "card" }, [
+    el("h3", { text: "Section B — Offline refapp-mock-v0 Bundle Validator" }),
+    el("p", {
+      class: "muted",
+      text: "Paste any exported refapp-mock-v0 JSON bundle (from Panel 6 or `cipherrep-refapp --json --out`). Rejects forged mode/crypto/suite_id, missing MOCK banner, or illegal status=\"VALID\" / status=\"CONTINUE\" claims.",
+    }),
+    el("div", { class: "field-group" }, [
+      el("label", { for: "conf-bundle-input", text: "refapp-mock-v0 JSON Bundle" }),
+      bundleTextarea,
+    ]),
+    el("div", { class: "button-row" }, [
+      el("button", {
+        id: "conf-validate-bundle",
+        type: "button",
+        class: "btn btn-primary",
+        text: "Validate Bundle Offline",
+        onClick: () => renderBundleValidation(bundleTextarea.value),
+      }),
+      el("button", {
+        id: "conf-load-valid-sample",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Load Valid Sample Bundle",
+        onClick: () => {
+          const evaluated = evaluateAllScenarios();
+          const sample = {
+            banner: MOCK_BANNER,
+            mode: "MOCK",
+            crypto: "none",
+            suite_id: null,
+            schema: MOCK_SCHEMA,
+            scenario_count: evaluated.length,
+            scenarios: evaluated.map(({ scenario, envelope }) => ({
+              id: scenario.id,
+              title: scenario.title,
+              category: scenario.category,
+              fixture_id: scenario.fixture_id,
+              gap: scenario.gap,
+              blockedBy: scenario.blockedBy,
+              envelope,
+            })),
+          };
+          bundleTextarea.value = JSON.stringify(sample, null, 2);
+          renderBundleValidation(bundleTextarea.value);
+        },
+      }),
+      el("button", {
+        id: "conf-load-forged-sample",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Load Forged Invalid Sample",
+        onClick: () => {
+          const forged = {
+            schema: MOCK_SCHEMA,
+            mode: "REAL",
+            crypto: "none",
+            suite_id: "suite-a",
+            status: "VALID",
+            note: "Tampered bundle missing banner and claiming status=VALID",
+          };
+          bundleTextarea.value = JSON.stringify(forged, null, 2);
+          renderBundleValidation(bundleTextarea.value);
+        },
+      }),
+      el("button", {
+        id: "conf-clear-bundle",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Clear",
+        onClick: () => {
+          bundleTextarea.value = "";
+          clearNode(bundleResultBox);
+          bundleResultBox.appendChild(
+            el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
+          );
+        },
+      }),
+    ]),
+    bundleResultBox,
+  ]);
+
+  bundleResultBox.appendChild(
+    el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
+  );
+
+  container.appendChild(explorerCard);
+  container.appendChild(inspectorGrid);
+  container.appendChild(validatorCard);
+
+  renderExplorer();
+  loadFixtureIndex();
+}

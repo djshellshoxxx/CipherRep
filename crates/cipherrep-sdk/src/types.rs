@@ -677,7 +677,7 @@ impl Provenance {
 
 /// Single rating contribution evaluated by [`crate::evaluate_diversity`]
 /// (`P11-diversity-confidence`, PROVISIONAL).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DiversityContribution {
     /// Opaque non-empty counterparty identifier (compared verbatim with no normalization).
     pub counterparty_id: String,
@@ -685,6 +685,19 @@ pub struct DiversityContribution {
     pub rating: i64,
     /// Issuance provenance; only [`Provenance::Native`] is eligible.
     pub provenance: Provenance,
+}
+
+impl std::fmt::Debug for DiversityContribution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiversityContribution")
+            .field(
+                "counterparty_id",
+                &format_args!("[REDACTED; {} bytes]", self.counterparty_id.len()),
+            )
+            .field("rating", &self.rating)
+            .field("provenance", &self.provenance)
+            .finish()
+    }
 }
 
 /// Candidate policy thresholds for [`crate::evaluate_diversity`]

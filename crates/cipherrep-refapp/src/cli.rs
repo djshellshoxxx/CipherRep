@@ -3,7 +3,6 @@
 //! Zero external CLI dependencies. No network access, no telemetry, and no disk writes unless
 //! an explicit `--out <FILE>` path is supplied by the caller.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,11 +12,11 @@ use crate::envelope::{MOCK_BANNER, RefAppError, verify_output_safety};
 use crate::format::{render_batch, render_envelope};
 use crate::onboarding::run_onboarding;
 use crate::runner::{
-    resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_target, run_messaging_demo,
-    run_pipeline_str, run_pseudonym_preview, run_verify_bundle_str,
+    DEFAULT_MAX_INPUT_BYTES, resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_target,
+    run_messaging_demo, run_pipeline_str, run_pseudonym_preview, run_verify_bundle_str,
 };
 use crate::scenarios::{run_all_scenarios, run_scenario};
-use crate::storage::write_atomic_file;
+use crate::storage::{read_bounded_utf8, write_atomic_file};
 
 /// Package version reported by `--version`.
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -295,10 +294,9 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
             json,
             out,
         } => {
-            let policy_json = fs::read_to_string(policy_path)
-                .map_err(|_| RefAppError::Io("unable to read --policy file".to_owned()))?;
-            let input_json = fs::read_to_string(input_path)
-                .map_err(|_| RefAppError::Io("unable to read --input file".to_owned()))?;
+            let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+            let policy_json = read_bounded_utf8(policy_path, max_bytes, "--policy file")?;
+            let input_json = read_bounded_utf8(input_path, max_bytes, "--input file")?;
             let env = run_check_str(&policy_json, &input_json, *supported_major)?;
             let rendered = render_envelope(&env, *json)?;
             Ok((rendered, out.clone()))
@@ -308,8 +306,8 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
             json,
             out,
         } => {
-            let pipeline_json = fs::read_to_string(input_path)
-                .map_err(|_| RefAppError::Io("unable to read --input pipeline file".to_owned()))?;
+            let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+            let pipeline_json = read_bounded_utf8(input_path, max_bytes, "--input pipeline file")?;
             let env = run_pipeline_str(&pipeline_json)?;
             let rendered = render_envelope(&env, *json)?;
             Ok((rendered, out.clone()))
@@ -352,12 +350,9 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
             json,
             out,
         } => {
-            let raw = fs::read(input_path)
-                .map_err(|_| RefAppError::Io("unable to read --input bundle file".to_owned()))?;
-            let bundle_json = std::str::from_utf8(&raw).map_err(|_| {
-                RefAppError::InvalidInput("bundle input file must be valid UTF-8".to_owned())
-            })?;
-            let env = run_verify_bundle_str(bundle_json)?;
+            let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+            let bundle_json = read_bounded_utf8(input_path, max_bytes, "--input bundle file")?;
+            let env = run_verify_bundle_str(&bundle_json)?;
             let rendered = render_envelope(&env, *json)?;
             Ok((rendered, out.clone()))
         }

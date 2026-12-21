@@ -860,7 +860,10 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         return Ok(invalid_enc());
     };
 
-    // 3. Validate freshness encoding (P02)
+    // 3. Validate freshness & replay-store encoding (P02)
+    if store.has_seen("") {
+        return Ok(invalid_enc());
+    }
     if !is_safe_int(input.now)
         || !is_safe_int(input.presentation.issued_at)
         || !is_safe_int(input.presentation.expires_at)
@@ -881,7 +884,25 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         return Ok(invalid_enc());
     };
 
-    // 4. Validate optional lifecycle traces (P05) up front
+    // 4. Validate arithmetic encoding bounds (R0) BEFORE B15 lifecycle rejection
+    if !(SCALE_MIN..=SCALE_MAX).contains(&policy.threshold) || policy.minimum_count < 1 {
+        return Ok(invalid_enc());
+    }
+    let Ok(n) = u64::try_from(input.ratings.len()) else {
+        return Ok(invalid_enc());
+    };
+    if n > MOCK_MAX_N {
+        return Ok(invalid_enc());
+    }
+    if input
+        .ratings
+        .iter()
+        .any(|r| !is_safe_int(*r) || !(SCALE_MIN..=SCALE_MAX).contains(r))
+    {
+        return Ok(invalid_enc());
+    }
+
+    // 5. Validate optional lifecycle traces (P05) up front
     let mut lifecycle_outcomes = Vec::with_capacity(input.lifecycle_traces.len());
     for trace in &input.lifecycle_traces {
         let refs: Vec<&str> = trace.events.iter().map(String::as_str).collect();
@@ -898,24 +919,6 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             }
             _ => return Ok(invalid_enc()),
         }
-    }
-
-    // 5. Validate arithmetic encoding bounds (R0) up front
-    if !(SCALE_MIN..=SCALE_MAX).contains(&policy.threshold) || policy.minimum_count < 1 {
-        return Ok(invalid_enc());
-    }
-    let Ok(n) = u64::try_from(input.ratings.len()) else {
-        return Ok(invalid_enc());
-    };
-    if n > MOCK_MAX_N {
-        return Ok(invalid_enc());
-    }
-    if input
-        .ratings
-        .iter()
-        .any(|r| !is_safe_int(*r) || !(SCALE_MIN..=SCALE_MAX).contains(r))
-    {
-        return Ok(invalid_enc());
     }
 
     let verifier_input = VerifierGateInput {

@@ -917,14 +917,13 @@ def verify_presentation(
     c_ptr = handle._require_ptr()
     p_ptr = policy._require_ptr()
     lib = handle._lib
-    p_buf, p_len = make_u8_buffer(bytes(inp.presentation))
-    c_buf, c_len = make_u8_buffer(bytes(inp.challenge))
+    # Skip copying opaque presentation/challenge byte payloads for unconditionally blocked D3/D4 ops.
     c_in = CrPresentationInput(
         struct_size=ctypes.sizeof(CrPresentationInput),
-        presentation_bytes=p_buf,
-        presentation_len=p_len,
-        challenge_bytes=c_buf,
-        challenge_len=c_len,
+        presentation_bytes=None,
+        presentation_len=0,
+        challenge_bytes=None,
+        challenge_len=0,
         audience=_encode_c_str(inp.audience, "audience"),
         snapshot_id=_encode_c_str(inp.snapshot.snapshot_id, "snapshot_id"),
         snapshot_epoch=_coerce_i64_or_unsafe(inp.snapshot.epoch, "epoch"),
@@ -945,11 +944,12 @@ def validate_credential(handle: ClientHandle, inp: CredentialInput) -> Verificat
     """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
     c_ptr = handle._require_ptr()
     lib = handle._lib
-    c_buf, c_len = make_u8_buffer(bytes(inp.credential_bytes))
+    _ = inp
+    # Skip copying opaque credential byte payloads for unconditionally blocked D3/D4 ops.
     c_in = CrCredentialInput(
         struct_size=ctypes.sizeof(CrCredentialInput),
-        credential_bytes=c_buf,
-        credential_len=c_len,
+        credential_bytes=None,
+        credential_len=0,
     )
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_validate_credential(c_ptr, ctypes.byref(c_in), ctypes.byref(out))

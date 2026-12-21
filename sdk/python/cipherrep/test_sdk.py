@@ -747,6 +747,46 @@ class PythonSdkTests(unittest.TestCase):
             self.assertEqual(len(freed_ptrs), 1)
             self.assertEqual(len(set(freed_ptrs)), 1)
 
+    def test_w4_aud_015_no_expiry_ttl_and_zero_copy_blocked_d3_d4(self) -> None:
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            # NO_EXPIRY with any explicit ttl fails closed with INVALID / INVALID_ENCODING
+            for bad_ttl in (60, 0, -1):
+                res = cr.evaluate_retention(
+                    handle,
+                    cr.RetentionInput(
+                        record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                        policy=cr.ExpiryPolicy(mode=cr.ExpiryMode.NO_EXPIRY, ttl=bad_ttl),
+                        sent_at=1000,
+                        now=1500,
+                        requested_action=cr.RetentionAction.EVALUATE,
+                    ),
+                )
+                self.assertEqual(res.status, cr.VerifierStatus.INVALID)
+                self.assertEqual(res.reason, cr.ErrorCode.INVALID_ENCODING)
+                self.assertIsNone(res.state)
+
+            # Blocked D3/D4 operations must NOT copy opaque byte payloads into ctypes buffers
+            with mock.patch.object(cr, "make_u8_buffer", side_effect=AssertionError("unexpected payload copy")):
+                with self.assertRaises(cr.CapabilityUnavailableError) as vp_ctx:
+                    cr.verify_presentation(
+                        handle,
+                        policy,
+                        cr.PresentationInput(
+                            presentation=b"x" * 1024,
+                            challenge=b"y" * 256,
+                            audience="verifier-1",
+                            snapshot=cr.SnapshotRef("snap-1", 1, "v1"),
+                            now_unix_seconds=1700000000,
+                        ),
+                    )
+                self.assertEqual(vp_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
+                self.assertEqual(vp_ctx.exception.blocked_by, ("D3", "D4"))
+
+                with self.assertRaises(cr.CapabilityUnavailableError) as vc_ctx:
+                    cr.validate_credential(handle, cr.CredentialInput(credential_bytes=b"z" * 1024))
+                self.assertEqual(vc_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
+                self.assertEqual(vc_ctx.exception.blocked_by, ("D3", "D4"))
+
 
 if __name__ == "__main__":
     unittest.main()

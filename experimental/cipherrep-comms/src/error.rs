@@ -53,6 +53,16 @@ pub enum CommsError {
     MessageExpired,
     /// Attempted to overwrite or mutate an immutable reputation evidence record.
     EvidenceImmutabilityViolation,
+    /// Backup snapshot generation counter is below the minimum accepted generation (rollback rejected).
+    SnapshotRollbackRejected,
+    /// Backup snapshot domain label does not match the target compartment.
+    SnapshotDomainMismatch,
+    /// Backup snapshot framing, record count, or authenticated payload is malformed or truncated.
+    InvalidSnapshot,
+    /// Bounded offline ciphertext delivery queue reached its configured capacity limit.
+    QueueFull,
+    /// Duplicate message identifier rejected by the offline delivery queue.
+    DuplicateMessageId,
     /// Pre-distributed one-time pad material is insufficient or exhausted.
     #[cfg(feature = "experimental-otp-research")]
     KeyExhausted,
@@ -90,6 +100,17 @@ impl fmt::Display for CommsError {
             Self::MessageExpired => f.write_str("conversational message expired and purged"),
             Self::EvidenceImmutabilityViolation => {
                 f.write_str("reputation evidence record is immutable and cannot be overwritten")
+            }
+            Self::SnapshotRollbackRejected => {
+                f.write_str("backup snapshot generation rollback rejected")
+            }
+            Self::SnapshotDomainMismatch => {
+                f.write_str("backup snapshot compartment domain mismatch")
+            }
+            Self::InvalidSnapshot => f.write_str("malformed or truncated backup snapshot"),
+            Self::QueueFull => f.write_str("offline delivery queue is full"),
+            Self::DuplicateMessageId => {
+                f.write_str("duplicate message identifier rejected by offline queue")
             }
             #[cfg(feature = "experimental-otp-research")]
             Self::KeyExhausted => f.write_str("one-time pad key material exhausted"),

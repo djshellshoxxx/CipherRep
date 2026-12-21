@@ -62,12 +62,18 @@ extern "C" {
 /** Gate/fixture-only pass: later checks pending; NEVER authorizes a claim. */
 #define CR_STATUS_CONTINUE                    6
 
+/* ---- Retention expiry policy modes (int32_t) -------------------------- */
+
+#define CR_EXPIRY_NO_EXPIRY                   0
+#define CR_EXPIRY_AFTER_SEND                  1
+#define CR_EXPIRY_AFTER_READ                  2
+
 /* ---- Opaque handle types (incomplete structs) ------------------------- */
 
 typedef struct cr_client cr_client_t;
 typedef struct cr_policy cr_policy_t;
 
-/* ---- Library-allocated buffer ----------------------------------------- */
+/* ---- Library-allocated buffer & caller-owned UTF-8 view --------------- */
 
 /**
  * Library-allocated UTF-8 buffer. When data != NULL, data[len] == '\0'.
@@ -77,6 +83,16 @@ typedef struct cr_buffer {
     uint8_t *data;
     size_t len;
 } cr_buffer_t;
+
+/**
+ * Caller-owned UTF-8 string view (pointer + byte length).
+ * Must be valid UTF-8 and MUST NOT contain embedded NUL ('\0') bytes.
+ * When len == 0, data may be NULL.
+ */
+typedef struct cr_str {
+    const uint8_t *data;
+    size_t len;
+} cr_str_t;
 
 /* ---- Versioned caller-owned structs ----------------------------------- */
 
@@ -126,6 +142,54 @@ typedef struct cr_lifecycle_result {
     cr_buffer_t next_state; /**< Library-allocated; release with cr_free_buffer(). */
     bool idempotent_replay;
 } cr_lifecycle_result_t;
+
+typedef struct cr_lifecycle_trace {
+    size_t struct_size;     /**< Must equal sizeof(cr_lifecycle_trace_t). */
+    cr_str_t machine;       /**< "authorization"|"contribution"|"snapshot"|"presentation" */
+    const cr_str_t *events; /**< Event sequence replayed from machine's initial state. */
+    size_t events_count;
+} cr_lifecycle_trace_t;
+
+typedef struct cr_pipeline_input {
+    size_t struct_size; /**< Must equal sizeof(cr_pipeline_input_t). */
+    int64_t version_major;
+    int64_t version_minor;
+    const cr_str_t *critical_fields;
+    size_t critical_count;
+    cr_str_t policy_id;
+    cr_str_t domain_id;
+    cr_str_t suite_id;
+    cr_str_t audience_id;
+    int64_t issued_at;
+    int64_t expires_at;
+    int64_t snapshot_time;
+    cr_str_t challenge_id;
+    int64_t now;
+    const cr_lifecycle_trace_t *lifecycle_traces;
+    size_t lifecycle_traces_count;
+    const int64_t *ratings;
+    size_t ratings_len;
+} cr_pipeline_input_t;
+
+typedef struct cr_retention_input {
+    size_t struct_size;       /**< Must equal sizeof(cr_retention_input_t). */
+    cr_str_t record_class;    /**< "conversational_message" | "reputation_evidence" */
+    int32_t policy_mode;      /**< CR_EXPIRY_NO_EXPIRY | CR_EXPIRY_AFTER_SEND | CR_EXPIRY_AFTER_READ */
+    int64_t policy_ttl;       /**< Used when policy_mode is AFTER_SEND or AFTER_READ. */
+    int64_t sent_at;
+    bool has_read_at;
+    int64_t read_at;          /**< Used when has_read_at is true. */
+    int64_t now;
+    cr_str_t requested_action; /**< "evaluate" | "purge" */
+} cr_retention_input_t;
+
+typedef struct cr_retention_result {
+    size_t struct_size;      /**< Must equal sizeof(cr_retention_result_t). */
+    int32_t status;          /**< CR_STATUS_CONTINUE or CR_STATUS_INVALID (never CR_STATUS_VALID) */
+    int32_t reason;          /**< 0 if absent, else CR_ERR_* */
+    cr_buffer_t final_state; /**< Library-allocated (NULL if absent); release with cr_free_buffer(). */
+    bool mock;               /**< true for noncryptographic local retention model */
+} cr_retention_result_t;
 
 typedef struct cr_presentation_input {
     size_t struct_size; /**< Must equal sizeof(cr_presentation_input_t). */
@@ -221,6 +285,30 @@ int32_t cr_lifecycle_apply_event(
     const cr_client_t *handle,
     const cr_lifecycle_event_t *event,
     cr_lifecycle_result_t *out_result
+);
+
+/**
+ * Evaluate the full P10 noncryptographic verification pipeline against a loaded policy
+ * and caller-supplied seen_challenges list. All-pass yields CR_STATUS_CONTINUE (never CR_STATUS_VALID).
+ */
+int32_t cr_evaluate_pipeline(
+    const cr_client_t *handle,
+    const cr_policy_t *policy,
+    const cr_pipeline_input_t *input,
+    const cr_str_t *seen_challenges,
+    size_t seen_count,
+    cr_verification_result_t *out_result
+);
+
+/**
+ * Evaluate CR-COM-001 message expiry and evidence retention rules.
+ * On success, out_result->final_state MUST be released with cr_free_buffer().
+ * Never emits CR_STATUS_VALID.
+ */
+int32_t cr_evaluate_retention(
+    const cr_client_t *handle,
+    const cr_retention_input_t *input,
+    cr_retention_result_t *out_result
 );
 
 /** BLOCKED by D3 and D4: always returns CR_ERR_CAPABILITY_UNAVAILABLE. */

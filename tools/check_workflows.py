@@ -40,8 +40,8 @@ REQUIRED_WORKFLOWS = ("docs-validation.yml", "rust-ci.yml")
 ALWAYS_RUN_WORKFLOWS = frozenset({"docs-validation.yml"})
 RUST_PATHS = frozenset({
     "crates/**", "Cargo.*", "rust-toolchain.toml", ".cargo/**",
-    "sdk/**", "apps/**", "branding/**", "CDL-BRANDING.md", "examples/**", "tests/**", "tools/**", "spec/schemas/**",
-    "THIRD-PARTY-NOTICES.md", ".github/workflows/rust-ci.yml",
+    "sdk/**", "apps/**", "branding/**", "CDL-BRANDING.md", "examples/**", "experimental/**", "tests/**", "tools/**",
+    "spec/schemas/**", "THIRD-PARTY-NOTICES.md", ".github/workflows/rust-ci.yml",
 })
 BRANCHES = frozenset({"main", "dev/**"})
 CONCURRENCY_GROUP = "${{ github.workflow }}-${{ github.ref }}"

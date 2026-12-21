@@ -356,6 +356,397 @@ class PythonSdkTests(unittest.TestCase):
                 expected_final = doc["expected"].get("final_state")
                 self.assertEqual(got.final_state, expected_final, str(path))
 
+    def test_evaluate_pipeline_stages_precedence_and_security(self) -> None:
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            base = cr.PipelineInput(
+                version=cr.VersionClaim(major=1, minor=0, critical_fields=["policy-id"]),
+                presented_binding=cr.PresentedBinding(
+                    policy_id="market-trade-v1",
+                    domain_id="marketplace.trade",
+                    suite_id="suite-a",
+                    audience_id="verifier-1",
+                ),
+                presentation=cr.FreshnessPresentation(
+                    issued_at=1000,
+                    expires_at=2000,
+                    snapshot_time=1450,
+                    challenge_id="c-new",
+                ),
+                now=1500,
+                lifecycle_traces=[
+                    cr.PipelineLifecycleTrace(cr.LifecycleMachine.AUTHORIZATION, ["issued", "consumed"]),
+                    cr.PipelineLifecycleTrace(cr.LifecycleMachine.CONTRIBUTION, ["validated", "included"]),
+                ],
+                ratings=[90] * 20,
+            )
+
+            # All-pass yields CONTINUE (never VALID) and never authorizes a claim
+            ok = cr.evaluate_pipeline(handle, policy, base, ["c-old"])
+            self.assertEqual(ok.status, cr.VerifierStatus.CONTINUE)
+            self.assertNotEqual(ok.status, cr.VerifierStatus.VALID)
+            self.assertIsNone(ok.reason)
+            self.assertTrue(ok.mock)
+            self.assertFalse(ok.authorizes_claim)
+
+            # Version failure precedes policy/freshness/lifecycle/arithmetic
+            bad_ver = cr.PipelineInput(
+                version=cr.VersionClaim(major=2, minor=0, critical_fields=["policy-id"]),
+                presented_binding=cr.PresentedBinding("market-trade-v1", "marketplace.trade", "suite-a", "wrong-aud"),
+                presentation=base.presentation,
+                now=2500,
+                lifecycle_traces=base.lifecycle_traces,
+                ratings=base.ratings,
+            )
+            r_ver = cr.evaluate_pipeline(handle, policy, bad_ver, ["c-old"])
+            self.assertEqual(r_ver.status, cr.VerifierStatus.UNSUPPORTED)
+            self.assertEqual(r_ver.reason, cr.ErrorCode.UNSUPPORTED_VERSION)
+
+            # Policy binding failure precedes freshness
+            bad_suite = cr.PipelineInput(
+                version=base.version,
+                presented_binding=cr.PresentedBinding("market-trade-v1", "marketplace.trade", "suite-x", "verifier-1"),
+                presentation=base.presentation,
+                now=2500,
+                lifecycle_traces=base.lifecycle_traces,
+                ratings=base.ratings,
+            )
+            r_suite = cr.evaluate_pipeline(handle, policy, bad_suite, ["c-old"])
+            self.assertEqual(r_suite.status, cr.VerifierStatus.UNSUPPORTED)
+            self.assertEqual(r_suite.reason, cr.ErrorCode.UNSUPPORTED_SUITE)
+
+            # Freshness replay failure precedes lifecycle/arithmetic
+            replayed = cr.PipelineInput(
+                version=base.version,
+                presented_binding=base.presented_binding,
+                presentation=cr.FreshnessPresentation(1000, 2000, 1450, "c-old"),
+                now=1500,
+                lifecycle_traces=base.lifecycle_traces,
+                ratings=[10] * 20,
+            )
+            r_rep = cr.evaluate_pipeline(handle, policy, replayed, ["c-old"])
+            self.assertEqual(r_rep.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(r_rep.reason, cr.ErrorCode.REPLAYED_CHALLENGE)
+
+            # Lifecycle duplicate authorization precedes arithmetic
+            dup_lc = cr.PipelineInput(
+                version=base.version,
+                presented_binding=base.presented_binding,
+                presentation=base.presentation,
+                now=1500,
+                lifecycle_traces=[
+                    cr.PipelineLifecycleTrace(cr.LifecycleMachine.AUTHORIZATION, ["issued", "consumed", "consumed"])
+                ],
+                ratings=[10] * 20,
+            )
+            r_lc = cr.evaluate_pipeline(handle, policy, dup_lc, ["c-old"])
+            self.assertEqual(r_lc.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(r_lc.reason, cr.ErrorCode.DUPLICATE_AUTHORIZATION)
+
+            # B15 undecided lifecycle machine fails closed with CapabilityUnavailableError
+            b15_in = cr.PipelineInput(
+                version=base.version,
+                presented_binding=base.presented_binding,
+                presentation=base.presentation,
+                now=1500,
+                lifecycle_traces=[cr.PipelineLifecycleTrace(cr.LifecycleMachine.SNAPSHOT, ["committed"])],
+                ratings=base.ratings,
+            )
+            with self.assertRaises(cr.CapabilityUnavailableError) as b15_ctx:
+                cr.evaluate_pipeline(handle, policy, b15_in, ["c-old"])
+            self.assertEqual(b15_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
+            self.assertEqual(b15_ctx.exception.blocked_by, ("B15",))
+
+            # Arithmetic failure surfaces when earlier gates pass
+            low_arith = cr.PipelineInput(
+                version=base.version,
+                presented_binding=base.presented_binding,
+                presentation=base.presentation,
+                now=1500,
+                lifecycle_traces=base.lifecycle_traces,
+                ratings=[90] * 19 + [89],
+            )
+            r_arith = cr.evaluate_pipeline(handle, policy, low_arith, ["c-old"])
+            self.assertEqual(r_arith.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(r_arith.reason, cr.ErrorCode.POLICY_MISMATCH)
+
+            # Unsafe integer returns INVALID / INVALID_ENCODING; bool raises InvalidInputError(INVALID_ENCODING)
+            unsafe_in = cr.PipelineInput(
+                version=base.version,
+                presented_binding=base.presented_binding,
+                presentation=base.presentation,
+                now=cr.MAX_SAFE_INT + 1,
+                lifecycle_traces=(),
+                ratings=base.ratings,
+            )
+            r_unsafe = cr.evaluate_pipeline(handle, policy, unsafe_in, [])
+            self.assertEqual(r_unsafe.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(r_unsafe.reason, cr.ErrorCode.INVALID_ENCODING)
+
+            # AUD-006: embedded NUL and lone surrogates fail closed with INVALID_ENCODING
+            nul_binding = cr.PipelineInput(
+                version=base.version,
+                presented_binding=cr.PresentedBinding("market-trade-v1\x00spoof", "marketplace.trade", "suite-a", "verifier-1"),
+                presentation=base.presentation,
+                now=1500,
+                lifecycle_traces=(),
+                ratings=base.ratings,
+            )
+            with self.assertRaises(cr.InvalidInputError) as n1:
+                cr.evaluate_pipeline(handle, policy, nul_binding, [])
+            self.assertEqual(n1.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+            with self.assertRaises(cr.InvalidInputError) as n2:
+                cr.evaluate_pipeline(handle, policy, base, ["c-old\x00extra"])
+            self.assertEqual(n2.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+            surr_ver = cr.PipelineInput(
+                version=cr.VersionClaim(1, 0, ["bad\ud800field"]),
+                presented_binding=base.presented_binding,
+                presentation=base.presentation,
+                now=1500,
+                lifecycle_traces=(),
+                ratings=base.ratings,
+            )
+            with self.assertRaises(cr.InvalidInputError) as s1:
+                cr.evaluate_pipeline(handle, policy, surr_ver, [])
+            self.assertEqual(s1.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+        # AUD-007: max_list_length enforced on seen_challenges and ratings
+        tight = cr.ClientConfig(
+            supported_major=1,
+            capabilities=["clock"],
+            limits=cr.ResourceLimits(max_input_bytes=4096, max_list_length=2),
+            known_critical_fields=[],
+        )
+        with cr.init(tight) as t_handle, cr.load_policy(t_handle, SAMPLE_POLICY) as t_policy:
+            small_in = cr.PipelineInput(
+                version=cr.VersionClaim(1, 0, []),
+                presented_binding=cr.PresentedBinding("market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"),
+                presentation=cr.FreshnessPresentation(1000, 2000, 1450, "c-new"),
+                now=1500,
+                lifecycle_traces=(),
+                ratings=[90, 95],
+            )
+            with self.assertRaises(cr.InvalidInputError) as lim_seen:
+                cr.evaluate_pipeline(t_handle, t_policy, small_in, ["c-1", "c-2", "c-3"])
+            self.assertEqual(lim_seen.exception.code, cr.ErrorCode.INVALID_INPUT)
+
+    def test_evaluate_retention_and_evidence_preservation(self) -> None:
+        with cr.init(default_config()) as handle:
+            # Conversational AfterSend before boundary -> retained, early purge rejected
+            before = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(60),
+                    sent_at=1000,
+                    now=1059,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(before.status, cr.VerifierStatus.CONTINUE)
+            self.assertIsNone(before.reason)
+            self.assertEqual(before.state, cr.RetentionState.RETAINED)
+            self.assertTrue(before.mock)
+            self.assertFalse(before.authorizes_claim)
+
+            early_purge = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(60),
+                    sent_at=1000,
+                    now=1059,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
+            )
+            self.assertEqual(early_purge.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(early_purge.reason, cr.ErrorCode.INVALID_TRANSITION)
+            self.assertIsNone(early_purge.state)
+
+            # AfterSend at boundary -> eligible / purged
+            eligible = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(60),
+                    sent_at=1000,
+                    now=1060,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(eligible.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(eligible.state, cr.RetentionState.EXPIRED_PURGE_ELIGIBLE)
+
+            purged = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(60),
+                    sent_at=1000,
+                    now=1060,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
+            )
+            self.assertEqual(purged.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(purged.state, cr.RetentionState.PURGED)
+
+            # AfterRead: unread stays retained, read + ttl purges
+            ar_unread = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_read(30),
+                    sent_at=1000,
+                    read_at=None,
+                    now=5000,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(ar_unread.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(ar_unread.state, cr.RetentionState.RETAINED)
+
+            ar_purged = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_read(30),
+                    sent_at=1000,
+                    read_at=1020,
+                    now=1050,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
+            )
+            self.assertEqual(ar_purged.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(ar_purged.state, cr.RetentionState.PURGED)
+
+            # CR-COM-001 ReputationEvidence preservation: NoExpiry evaluate retained; expiry/purge -> POLICY_MISMATCH
+            ev_ok = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.REPUTATION_EVIDENCE,
+                    policy=cr.ExpiryPolicy.no_expiry(),
+                    sent_at=1000,
+                    now=5000,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(ev_ok.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(ev_ok.state, cr.RetentionState.RETAINED)
+
+            ev_expiry = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.REPUTATION_EVIDENCE,
+                    policy=cr.ExpiryPolicy.after_read(30),
+                    sent_at=1000,
+                    read_at=1010,
+                    now=5000,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(ev_expiry.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(ev_expiry.reason, cr.ErrorCode.POLICY_MISMATCH)
+            self.assertIsNone(ev_expiry.state)
+
+            ev_purge = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.REPUTATION_EVIDENCE,
+                    policy=cr.ExpiryPolicy.no_expiry(),
+                    sent_at=1000,
+                    now=5000,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
+            )
+            self.assertEqual(ev_purge.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(ev_purge.reason, cr.ErrorCode.POLICY_MISMATCH)
+            self.assertIsNone(ev_purge.state)
+
+            # Safe int boundary no-wrap & unsafe integer -> INVALID / INVALID_ENCODING
+            safe_max = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(100),
+                    sent_at=cr.MAX_SAFE_INT,
+                    now=cr.MAX_SAFE_INT,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(safe_max.status, cr.VerifierStatus.CONTINUE)
+            self.assertEqual(safe_max.state, cr.RetentionState.RETAINED)
+
+            unsafe_ts = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.no_expiry(),
+                    sent_at=cr.MAX_SAFE_INT + 1,
+                    now=cr.MAX_SAFE_INT + 1,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
+            )
+            self.assertEqual(unsafe_ts.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(unsafe_ts.reason, cr.ErrorCode.INVALID_ENCODING)
+
+            # AUD-006: embedded NUL and lone surrogates rejected with INVALID_ENCODING
+            with self.assertRaises(cr.InvalidInputError) as rn:
+                cr.evaluate_retention(
+                    handle,
+                    cr.RetentionInput(
+                        record_class="conversational_message\x00x",
+                        policy=cr.ExpiryPolicy.no_expiry(),
+                        sent_at=1000,
+                        now=1000,
+                        requested_action=cr.RetentionAction.EVALUATE,
+                    ),
+                )
+            self.assertEqual(rn.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+            with self.assertRaises(cr.InvalidInputError) as rs:
+                cr.evaluate_retention(
+                    handle,
+                    cr.RetentionInput(
+                        record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                        policy=cr.ExpiryPolicy.no_expiry(),
+                        sent_at=1000,
+                        now=1000,
+                        requested_action="evaluate\ud800",
+                    ),
+                )
+            self.assertEqual(rs.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+    def test_evaluate_retention_no_double_free_aud_001(self) -> None:
+        """AUD-001 regression: decode failure on evaluate_retention final_state must NEVER double-free."""
+        with cr.init(default_config()) as handle:
+            real_free = handle._lib.cr_free_buffer
+            freed_ptrs: list[int] = []
+
+            def tracking_free(buf: _ffi.CrBuffer) -> None:
+                if buf.data:
+                    freed_ptrs.append(int(buf.data))
+                real_free(buf)
+
+            with (
+                mock.patch.object(handle._lib, "cr_free_buffer", side_effect=tracking_free),
+                mock.patch.object(ctypes, "string_at", return_value=b"\xff\xfe"),
+            ):
+                with self.assertRaises(UnicodeDecodeError):
+                    cr.evaluate_retention(
+                        handle,
+                        cr.RetentionInput(
+                            record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                            policy=cr.ExpiryPolicy.after_send(60),
+                            sent_at=1000,
+                            now=1060,
+                            requested_action=cr.RetentionAction.PURGE,
+                        ),
+                    )
+
+            self.assertEqual(len(freed_ptrs), 1)
+            self.assertEqual(len(set(freed_ptrs)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

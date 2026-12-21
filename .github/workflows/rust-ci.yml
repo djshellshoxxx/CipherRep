@@ -1,4 +1,4 @@
-# rust-ci: native Rust, cross-evaluator conformance, and WASM SDK/Studio checks.
+# rust-ci: native Rust, cross-evaluator conformance, native C/Python/Go SDKs, isolated experimental comms, and WASM SDK/Studio checks.
 #
 # Build discipline: the release conformance runner is built ONCE in job rust, uploaded as an artifact,
 # and reused by job cross-eval via tools/compare_evaluators.py --rust-bin (no second cargo build there).
@@ -23,6 +23,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -39,6 +40,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -151,3 +153,66 @@ jobs:
         run: |
           "$CHROME_BIN" --version
           node --test apps/refapp-web/tests/browser-wasm.test.mjs
+
+  native-sdks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Restore cargo registry and git cache (never target/)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}"
+          restore-keys: "cargo-${{ runner.os }}-"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build cipherrep-ffi shared library
+        run: cargo build -p cipherrep-ffi --locked --jobs 2
+      - name: Compile and run C11 ABI harness
+        run: |
+          gcc --version
+          gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi"
+          "$RUNNER_TEMP/test_c_abi"
+      - name: Python SDK unit and 144-fixture conformance tests
+        run: |
+          CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -m unittest discover -s sdk/python/cipherrep -v
+      - name: Go SDK vet and tests
+        working-directory: sdk/go/cipherrep
+        run: |
+          go version
+          CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" go vet ./...
+          CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" go test -count=1 -v ./...
+
+  experimental-comms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Restore cargo registry and git cache (never target/)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-comms-${{ runner.os }}-${{ hashFiles('experimental/cipherrep-comms/Cargo.lock') }}"
+          restore-keys: "cargo-comms-${{ runner.os }}-"
+      - name: Format check (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo fmt --all -- --check
+      - name: Clippy all features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo clippy --all-targets --all-features --locked --jobs 2 -- -D warnings
+      - name: Tests default features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo test --locked --jobs 2
+      - name: Tests all features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo test --all-features --locked --jobs 2

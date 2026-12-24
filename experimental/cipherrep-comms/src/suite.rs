@@ -5,8 +5,12 @@
 
 use crate::error::CommsError;
 
-/// Experimental protocol version for `cipherrep-comms` v0.
-pub const PROTOCOL_VERSION: u16 = 0;
+/// Experimental protocol version carried by every message and snapshot.
+///
+/// Version 1 replaced version 0 when the conversation and storage key derivations, the static PSK
+/// message and the vault snapshot payload changed. Version 0 data of any kind, including evidence
+/// snapshots, is rejected with [`CommsError::UnsupportedProtocolVersion`]; there is no migration.
+pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Reserved wire identifier representing forbidden plaintext/null mode.
 pub const PLAINTEXT_WIRE_ID: u16 = 0x0000;
@@ -19,9 +23,12 @@ const WIRE_ID_AES256GCM_FS_V0: u16 = 0x0002;
 const WIRE_ID_STATIC_PSK_XCHACHA20_V0: u16 = 0x0003;
 
 /// Domain-separated HKDF labels (`cipherrep.exp.comms.v0.*`).
+///
+/// A `.r2` suffix marks a derivation whose inputs changed in protocol version 1, so it can never
+/// produce the same output as its version 0 predecessor.
 pub mod hkdf_labels {
     /// Initial root key derivation from handshake shared secret.
-    pub const ROOT_INIT: &[u8] = b"cipherrep.exp.comms.v0.root-init";
+    pub const ROOT_INIT: &[u8] = b"cipherrep.exp.comms.v0.root-init.r2";
     /// Diffie-Hellman ratchet root/chain key step.
     pub const DH_RATCHET: &[u8] = b"cipherrep.exp.comms.v0.dh-ratchet";
     /// Symmetric chain key advancement step.
@@ -31,13 +38,13 @@ pub mod hkdf_labels {
     /// Single-use deterministic message AEAD nonce derivation.
     pub const MESSAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.message-nonce";
     /// Purpose-specific vault storage per-message key derivation.
-    pub const STORAGE_WRAP: &[u8] = b"cipherrep.exp.comms.v0.storage-wrap";
+    pub const STORAGE_WRAP: &[u8] = b"cipherrep.exp.comms.v0.storage-wrap.r2";
     /// Purpose-specific vault storage deterministic nonce derivation.
-    pub const STORAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.storage-nonce";
+    pub const STORAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.storage-nonce.r2";
     /// Non-forward-secret static PSK per-message key derivation.
-    pub const STATIC_PSK_MESSAGE_KEY: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-key";
+    pub const STATIC_PSK_MESSAGE_KEY: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-key.r2";
     /// Non-forward-secret static PSK deterministic nonce derivation.
-    pub const STATIC_PSK_MESSAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-nonce";
+    pub const STATIC_PSK_MESSAGE_NONCE: &[u8] = b"cipherrep.exp.comms.v0.static-psk-msg-nonce.r2";
     /// Purpose-specific encrypted conversational vault backup snapshot key derivation.
     pub const VAULT_SNAPSHOT: &[u8] = b"cipherrep.exp.comms.v0.vault-snapshot";
     /// Purpose-specific encrypted immutable evidence ledger backup snapshot key derivation.

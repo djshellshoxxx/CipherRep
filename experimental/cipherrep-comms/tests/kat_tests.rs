@@ -8,11 +8,11 @@ mod common;
 
 use cipherrep_comms::CommsError;
 use cipherrep_comms::aead::{SecretKey, aead_decrypt, aead_encrypt};
-use cipherrep_comms::ratchet::{FsSession, RatchetKeyPair};
+use cipherrep_comms::ratchet::{FsSession, RatchetKeyPair, StaticPskSession};
 use cipherrep_comms::retention::{
     EvidenceId, MessageId, ReputationEvidenceRecord, RetentionPolicy, VaultCompartment,
 };
-use cipherrep_comms::suite::CommSuite;
+use cipherrep_comms::suite::{CommSuite, SuitePolicy};
 use common::DeterministicTestRng;
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -139,7 +139,7 @@ fn kat_fs_session_aes256_gcm_matches_independent_openssl_vector() -> Result<(), 
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "7bfb537c46d0f4475af0f803da2c832b8a9135de6caef9e762ea5e087f7fe80bb7e107f8750b065b6ecb"
+        "0075b2f965c7708c231b745d7cff3fb9b3d142d7b2b074607840379b95ec5f97f5af90d7150fb56be67a"
     );
     assert_eq!(
         bob.decrypt(&msg0)?.as_slice(),
@@ -183,7 +183,7 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "2974ed3eab51d8be8c66c3e6b63d143089ecbe1165c32ce3f88275505d5f12c27d33ff14b5ce878542b2"
+        "c231cf3f7a4cb5ea8496808989871011efdcba33f6801dc425923e2b6a9f01d7f89f32b2c239d2d2834d"
     );
 
     let msg1 = alice.encrypt(
@@ -195,7 +195,7 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     )?;
     assert_eq!(
         to_hex(&msg1.ciphertext),
-        "9191ba1e242dd81a74a871cd552651b33417bd46bdc4fee6a2703656b7875df61e58784dc93f8aa9bda7"
+        "4b0089977acb54674d8199bdae0fa519af8658e3cdec369e029c45994f5c45465c99f3ad411480ddfc7c"
     );
 
     assert_eq!(
@@ -205,6 +205,36 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     assert_eq!(
         bob.decrypt(&msg1)?.as_slice(),
         b"cipherrep-fs-xchacha-msg-1"
+    );
+    Ok(())
+}
+
+#[test]
+fn kat_static_psk_session_matches_independent_openssl_vector() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x03; 32]);
+    let policy = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut alice = StaticPskSession::new(
+        &policy,
+        b"kat-conv-psk-v1".to_vec(),
+        b"kat-alice".to_vec(),
+        SecretKey::from_bytes([0x41; 32]),
+        &mut rng,
+    )?;
+    let msg = alice.encrypt(
+        b"cipherrep-static-psk-msg-0",
+        RetentionPolicy::NoExpiry,
+        1_700_000_000,
+        None,
+    )?;
+    assert_eq!(
+        to_hex(&msg.session_salt),
+        "dbd2ce305038b06fb72df708460c649e904d6703a580df469823443daca6a77d"
+    );
+    assert_eq!(
+        to_hex(&msg.ciphertext),
+        "2efb75918776c90865a6d763c5976c81040bea4466a09d35a13f2f6ce7b16984207ea63bbd012d347251"
     );
     Ok(())
 }

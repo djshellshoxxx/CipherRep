@@ -40,6 +40,8 @@ pub enum CommsError {
     ReplayDetected,
     /// Remote counter jumped beyond `MAX_SKIPPED_KEYS` (DoS protection).
     TooManySkippedMessages,
+    /// The peer has started more static PSK sessions than one receive state can track.
+    PeerSessionLimitReached,
     /// Message counter or epoch overflowed `u64::MAX`.
     CounterOverflow,
     /// HKDF key derivation failed.
@@ -93,6 +95,7 @@ impl fmt::Display for CommsError {
             Self::TooManySkippedMessages => {
                 f.write_str("skipped message count exceeds bounded limit")
             }
+            Self::PeerSessionLimitReached => f.write_str("static PSK peer session limit reached"),
             Self::CounterOverflow => f.write_str("message counter or epoch overflow"),
             Self::KeyDerivationFailed => f.write_str("key derivation failed"),
             Self::InvalidRetentionPolicy => f.write_str("invalid retention policy"),

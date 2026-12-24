@@ -4,7 +4,10 @@ mod common;
 
 use cipherrep_comms::CommsError;
 use cipherrep_comms::aead::{DEFAULT_PADDING_BLOCK_SIZE, SecretKey};
-use cipherrep_comms::ratchet::{FsSession, MAX_SKIPPED_KEYS, RatchetKeyPair, StaticPskSession};
+use cipherrep_comms::ratchet::{
+    FsSession, MAX_SKIPPED_KEYS, MAX_STATIC_PSK_PEER_SESSIONS, RatchetKeyPair,
+    StaticPskReceiveState, StaticPskSession,
+};
 use cipherrep_comms::retention::RetentionPolicy;
 use cipherrep_comms::suite::{CommSuite, SuitePolicy};
 use common::DeterministicTestRng;
@@ -296,6 +299,7 @@ fn non_fs_suite_rejected_by_fs_session_and_gated_in_static_psk() -> Result<(), C
             b"conv".to_vec(),
             b"alice".to_vec(),
             SecretKey::from_bytes([0x77; 32]),
+            &mut rng,
         )
         .err(),
         Some(CommsError::NonForwardSecretNotPermitted)
@@ -310,12 +314,14 @@ fn non_fs_suite_rejected_by_fs_session_and_gated_in_static_psk() -> Result<(), C
         b"conv-psk".to_vec(),
         b"alice".to_vec(),
         SecretKey::from_bytes([0x88; 32]),
+        &mut rng,
     )?;
     let mut receiver = StaticPskSession::new(
         &opt_in,
         b"conv-psk".to_vec(),
         b"bob".to_vec(),
         SecretKey::from_bytes([0x88; 32]),
+        &mut rng,
     )?;
 
     let msg = sender.encrypt(
@@ -361,6 +367,7 @@ fn debug_formatting_redacts_session_and_keypair_secrets() -> Result<(), CommsErr
         b"conv-psk-dbg".to_vec(),
         b"alice".to_vec(),
         SecretKey::from_bytes([0xEFu8; 32]), // decimal 239
+        &mut rng,
     )?;
     let psk_dbg = format!("{psk_sess:?}");
     assert!(psk_dbg.contains("REDACTED"));
@@ -515,6 +522,7 @@ fn tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state() -> Re
 #[test]
 fn static_psk_session_rejects_self_reflection_and_preserves_recv_counter() -> Result<(), CommsError>
 {
+    let mut rng = DeterministicTestRng::from_seed([0x9A; 32]);
     let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
         CommSuite::StaticPskXChaCha20Poly1305V0Exp,
     ])?;
@@ -523,12 +531,14 @@ fn static_psk_session_rejects_self_reflection_and_preserves_recv_counter() -> Re
         b"conv-psk-reflect".to_vec(),
         b"alice".to_vec(),
         SecretKey::from_bytes([0x9Au8; 32]),
+        &mut rng,
     )?;
     let mut bob = StaticPskSession::new(
         &opt_in,
         b"conv-psk-reflect".to_vec(),
         b"bob".to_vec(),
         SecretKey::from_bytes([0x9Au8; 32]),
+        &mut rng,
     )?;
 
     let alice_m0 = alice.encrypt(b"alice-outgoing-0", RetentionPolicy::NoExpiry, 1_000, None)?;
@@ -594,6 +604,7 @@ fn tampering_sent_at_fails_aead_and_preserves_session_state() -> Result<(), Comm
     }
 
     // Same authentication guarantee for StaticPskMessage.
+    let mut rng = DeterministicTestRng::from_seed([0x9B; 32]);
     let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
         CommSuite::StaticPskXChaCha20Poly1305V0Exp,
     ])?;
@@ -602,12 +613,14 @@ fn tampering_sent_at_fails_aead_and_preserves_session_state() -> Result<(), Comm
         b"conv-psk-sent-at".to_vec(),
         b"alice".to_vec(),
         SecretKey::from_bytes([0x9Bu8; 32]),
+        &mut rng,
     )?;
     let mut s_bob = StaticPskSession::new(
         &opt_in,
         b"conv-psk-sent-at".to_vec(),
         b"bob".to_vec(),
         SecretKey::from_bytes([0x9Bu8; 32]),
+        &mut rng,
     )?;
 
     let psk_msg = s_alice.encrypt(
@@ -633,5 +646,210 @@ fn tampering_sent_at_fails_aead_and_preserves_session_state() -> Result<(), Comm
     );
 
     assert_eq!(s_bob.decrypt(&psk_msg)?.as_slice(), b"psk-sent-at-bound");
+    Ok(())
+}
+
+fn psk_session(
+    conversation_id: &[u8],
+    local_id: &[u8],
+    receive_state: &[StaticPskReceiveState],
+    rng: &mut DeterministicTestRng,
+) -> Result<StaticPskSession, CommsError> {
+    let policy = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    StaticPskSession::resume(
+        &policy,
+        conversation_id.to_vec(),
+        local_id.to_vec(),
+        SecretKey::from_bytes([0x5C; 32]),
+        receive_state,
+        rng,
+    )
+}
+
+fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
+    a.iter().zip(b).map(|(x, y)| x ^ y).collect()
+}
+
+#[test]
+fn recreated_static_psk_session_does_not_reuse_keystream() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xA1; 32]);
+    let p1 = b"first run, first message";
+    let p2 = b"second run, message zero";
+    let mut bob = psk_session(b"conv", b"bob", &[], &mut rng)?;
+
+    let m1 = psk_session(b"conv", b"alice", &[], &mut rng)?.encrypt(
+        p1,
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    let m2 = psk_session(b"conv", b"alice", &[], &mut rng)?.encrypt(
+        p2,
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    assert_eq!((m1.counter, m2.counter), (0, 0));
+    assert_ne!(m1.session_salt, m2.session_salt);
+    // Equal key and nonce would make the ciphertext XOR equal the plaintext XOR.
+    assert_ne!(
+        xor(&m1.ciphertext, &m2.ciphertext).get(..p1.len()),
+        Some(xor(p1, p2).as_slice())
+    );
+
+    // A running receiver follows the peer across its restart and still rejects both replays.
+    assert_eq!(bob.decrypt(&m1)?.as_slice(), p1);
+    assert_eq!(bob.decrypt(&m2)?.as_slice(), p2);
+    assert_eq!(bob.decrypt(&m1), Err(CommsError::ReplayDetected));
+    assert_eq!(bob.decrypt(&m2), Err(CommsError::ReplayDetected));
+    Ok(())
+}
+
+#[test]
+fn static_psk_session_salt_is_authenticated() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xA2; 32]);
+    let mut alice = psk_session(b"conv", b"alice", &[], &mut rng)?;
+    let mut bob = psk_session(b"conv", b"bob", &[], &mut rng)?;
+    let msg = alice.encrypt(b"salted", RetentionPolicy::NoExpiry, 1_000, None)?;
+
+    let mut tampered = msg.clone();
+    tampered.session_salt[0] ^= 0x01;
+    assert_eq!(
+        bob.decrypt(&tampered),
+        Err(CommsError::AuthenticationFailed)
+    );
+    assert!(bob.receive_state().is_empty());
+    assert_eq!(bob.decrypt(&msg)?.as_slice(), b"salted");
+    Ok(())
+}
+
+#[test]
+fn static_psk_receive_state_keeps_replay_rejection_across_receiver_restart()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xA3; 32]);
+    let mut alice = psk_session(b"conv", b"alice", &[], &mut rng)?;
+    let mut bob = psk_session(b"conv", b"bob", &[], &mut rng)?;
+    let old = alice.encrypt(b"old", RetentionPolicy::NoExpiry, 1_000, None)?;
+    let fresh = alice.encrypt(b"fresh", RetentionPolicy::NoExpiry, 1_001, None)?;
+    assert_eq!(bob.decrypt(&old)?.as_slice(), b"old");
+
+    let state = bob.receive_state();
+    assert_eq!(
+        state,
+        vec![StaticPskReceiveState {
+            peer_salt: old.session_salt,
+            next_counter: 1,
+        }]
+    );
+    drop(bob);
+
+    let mut resumed = psk_session(b"conv", b"bob", &state, &mut rng)?;
+    assert_eq!(resumed.decrypt(&old), Err(CommsError::ReplayDetected));
+    assert_eq!(resumed.decrypt(&fresh)?.as_slice(), b"fresh");
+
+    // Documented limit: without the persisted state the old message is accepted again.
+    let mut amnesiac = psk_session(b"conv", b"bob", &[], &mut rng)?;
+    assert_eq!(amnesiac.decrypt(&old)?.as_slice(), b"old");
+    Ok(())
+}
+
+#[test]
+fn static_psk_receive_state_is_validated_and_bounded() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xA4; 32]);
+    let entry = |i: usize| {
+        let mut peer_salt = [0u8; 32];
+        for (slot, byte) in peer_salt.iter_mut().zip(i.to_be_bytes()) {
+            *slot = byte;
+        }
+        StaticPskReceiveState {
+            peer_salt,
+            next_counter: 1,
+        }
+    };
+    assert_eq!(
+        psk_session(b"conv", b"bob", &[entry(1), entry(1)], &mut rng).err(),
+        Some(CommsError::InvalidHeader)
+    );
+    let mut state: Vec<_> = (0..=MAX_STATIC_PSK_PEER_SESSIONS).map(entry).collect();
+    assert_eq!(
+        psk_session(b"conv", b"bob", &state, &mut rng).err(),
+        Some(CommsError::PeerSessionLimitReached)
+    );
+
+    // A full table refuses new peer sessions rather than forgetting an old one.
+    let _ = state.pop();
+    let mut bob = psk_session(b"conv", b"bob", &state, &mut rng)?;
+    let msg = psk_session(b"conv", b"alice", &[], &mut rng)?.encrypt(
+        b"one session too many",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    assert_eq!(bob.decrypt(&msg), Err(CommsError::PeerSessionLimitReached));
+    assert_eq!(bob.receive_state(), state);
+    Ok(())
+}
+
+#[test]
+fn conversation_ids_differing_in_trailing_nul_bytes_get_distinct_keys() -> Result<(), CommsError> {
+    let plaintext = b"same plaintext in both conversations";
+
+    // Identical RNG streams leave the conversation ID as the only difference.
+    let psk_ct = |conv: &[u8]| -> Result<Vec<u8>, CommsError> {
+        let mut rng = DeterministicTestRng::from_seed([0xA5; 32]);
+        let msg = psk_session(conv, b"alice", &[], &mut rng)?.encrypt(
+            plaintext,
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+        )?;
+        Ok(msg.ciphertext)
+    };
+    let fs_ct = |conv: &[u8]| -> Result<Vec<u8>, CommsError> {
+        let mut rng = DeterministicTestRng::from_seed([0xA6; 32]);
+        let peer = RatchetKeyPair::generate(&mut rng);
+        let msg = FsSession::init_initiator(
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            conv.to_vec(),
+            b"alice".to_vec(),
+            &SecretKey::from_bytes([0x5D; 32]),
+            peer.public_bytes(),
+            &mut rng,
+        )?
+        .encrypt(plaintext, RetentionPolicy::NoExpiry, 1_000, None, &mut rng)?;
+        Ok(msg.ciphertext)
+    };
+
+    // The AAD differs either way and only affects the tag, so compare the keystream part.
+    let body = ..plaintext.len();
+    assert_ne!(psk_ct(b"conv")?.get(body), psk_ct(b"conv\0")?.get(body));
+    assert_ne!(fs_ct(b"conv")?.get(body), fs_ct(b"conv\0")?.get(body));
+    Ok(())
+}
+
+#[test]
+fn protocol_version_0_messages_are_rejected() -> Result<(), CommsError> {
+    let (mut alice, mut bob, mut a_rng, _b_rng) =
+        establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 0xA7)?;
+    let mut old = alice.encrypt(b"old", RetentionPolicy::NoExpiry, 1_000, None, &mut a_rng)?;
+    old.header.protocol_version = 0;
+    assert_eq!(
+        bob.decrypt(&old),
+        Err(CommsError::UnsupportedProtocolVersion)
+    );
+
+    let mut old_psk = psk_session(b"conv", b"alice", &[], &mut a_rng)?.encrypt(
+        b"old",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+    )?;
+    old_psk.protocol_version = 0;
+    assert_eq!(
+        psk_session(b"conv", b"bob", &[], &mut a_rng)?.decrypt(&old_psk),
+        Err(CommsError::UnsupportedProtocolVersion)
+    );
     Ok(())
 }

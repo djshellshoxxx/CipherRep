@@ -26,8 +26,8 @@ pub use queue::{
     DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_LEN, OfflineQueue, QueuedEnvelope, QueuedPayload,
 };
 pub use ratchet::{
-    FsSession, MAX_SKIPPED_KEYS, RatchetHeader, RatchetKeyPair, RatchetMessage, StaticPskMessage,
-    StaticPskSession,
+    FsSession, MAX_SKIPPED_KEYS, MAX_STATIC_PSK_PEER_SESSIONS, RatchetHeader, RatchetKeyPair,
+    RatchetMessage, StaticPskMessage, StaticPskReceiveState, StaticPskSession,
 };
 pub use retention::{
     EvidenceId, EvidenceLedger, MessageId, PurgeReport, ReputationEvidenceRecord, RetentionPolicy,

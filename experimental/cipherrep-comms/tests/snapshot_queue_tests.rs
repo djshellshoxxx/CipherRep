@@ -863,10 +863,20 @@ fn offline_queue_bounded_dedup_pruning_and_live_session_delivery() -> Result<(),
     ])?;
     let psk_a = SecretKey::from_bytes([0x7Au8; 32]);
     let psk_b = SecretKey::from_bytes([0x7Au8; 32]);
-    let mut s_alice =
-        StaticPskSession::new(&psk_policy, b"psk-conv".to_vec(), b"alice".to_vec(), psk_a)?;
-    let mut s_bob =
-        StaticPskSession::new(&psk_policy, b"psk-conv".to_vec(), b"bob".to_vec(), psk_b)?;
+    let mut s_alice = StaticPskSession::new(
+        &psk_policy,
+        b"psk-conv".to_vec(),
+        b"alice".to_vec(),
+        psk_a,
+        &mut a_rng,
+    )?;
+    let mut s_bob = StaticPskSession::new(
+        &psk_policy,
+        b"psk-conv".to_vec(),
+        b"bob".to_vec(),
+        psk_b,
+        &mut a_rng,
+    )?;
 
     let psk_exp = s_alice.encrypt(
         b"psk-expired",
@@ -1150,6 +1160,7 @@ fn offline_queue_rejects_mismatched_sent_at_and_blocks_expiry_bypass() -> Result
         b"psk-sent-at-q".to_vec(),
         b"alice".to_vec(),
         SecretKey::from_bytes([0x7Bu8; 32]),
+        &mut a_rng,
     )?;
     let psk_msg = s_alice.encrypt(
         b"psk-q-ts",

@@ -136,7 +136,8 @@ pub struct VaultRestoreReport {
     pub generation: u64,
     /// Number of non-expired conversational messages remaining in the restored vault.
     pub restored_count: usize,
-    /// Number of expired conversational messages immediately zeroized and purged during restore.
+    /// Number of conversational messages purged during restore, because they expired or because
+    /// [`VaultCompartment::remove_message`] removed them after they were read.
     pub purged_on_restore: usize,
 }
 
@@ -1018,7 +1019,9 @@ impl VaultCompartment {
     ///
     /// A snapshot copy never makes a read message unread again: the earliest first-read time known
     /// to this vault or the snapshot applies, including for `AfterRead` messages this vault has
-    /// already expired. That record is held in memory and covers the most recent
+    /// already expired. One that was removed with [`VaultCompartment::remove_message`] after it was
+    /// read is left out and counted in `purged_on_restore`, also before its deadline. That record is
+    /// held in memory and covers the most recent
     /// [`MAX_SNAPSHOT_RECORDS`] such messages. It does not survive a restart, so
     /// [`VaultCompartment::import_snapshot`] restores the read state of the snapshot and only
     /// `min_accepted_generation` keeps an older one out.

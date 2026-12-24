@@ -88,9 +88,13 @@ Per `CR-COM-001`, callers MUST distinguish between these two properties:
 
 **Lost messages in an `FsSession`:** a receiver can skip at most `MAX_SKIPPED_KEYS = 64` messages
 and has to receive at least one message of every DH epoch. Otherwise it cannot decrypt anything the
-peer sends later, and a new session has to be established. The ratchet has no message that repairs
-this. Section 4 describes how `OfflineQueue` avoids and reports the case where expired messages
-cause it. Messages lost on the network after they left the queue are not detected.
+peer sends later, and a new session has to be established. This also happens if a session makes a DH
+step without having sent anything since the previous one, or if an initiator steps before its first
+message. `OfflineQueue::peer_reaches_current_epoch` returns `false` in these cases; the ratchet itself
+does not refuse the step. The ratchet has no message that repairs a session. Section 4 describes how
+`OfflineQueue` avoids and reports the case where expired messages cause it. Messages lost on the
+network after they left the queue are not detected unless the caller hands them back with
+`OfflineQueue::requeue_front`.
 
 ## 4. Authenticated Retention & Local-Only Erasure Limits
 
@@ -114,8 +118,11 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
 
 **Explicit local-only erasure limitations:**
 
-- `VaultCompartment::purge_expired(now)` zeroizes and removes **only** the per-message key, nonce,
-  and ciphertext held inside the current in-process `VaultCompartment` instance.
+- `VaultCompartment::purge_expired(now)` and `VaultCompartment::remove_message(id)` zeroize and remove
+  **only** the per-message key, nonce, and ciphertext held inside the current in-process
+  `VaultCompartment` instance. Neither erases the message from snapshots exported earlier or from
+  copies elsewhere. Importing such a snapshot brings a removed message back, and so does restoring it
+  into the same vault, except for an `AfterRead` message that was read before it was removed.
 - `VaultCompartment::export_snapshot` / `import_snapshot` and `EvidenceLedger::export_snapshot` /
   `import_snapshot` encrypt each compartment under separate HKDF-SHA256 keys derived from
   `(backup_key, generation, suite, domain_label)` with distinct domain labels
@@ -137,9 +144,15 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   snapshot is refused with `PlaintextTooLarge` (also an evidence `domain_id` over 64 KiB), and one
   that no longer fits next to the stored records with `CompartmentFull`. Expired messages count until
   they are purged. The evidence ledger is append-only, so a full ledger stays full.
+- `NoExpiry` messages and `AfterRead` messages that were never marked as read do not expire, so they
+  can fill the vault until the caller removes some with `remove_message`. Until then every further
+  message is refused, from all conversations. One message of almost 16 MiB is enough, and
+  `store_message` has no lower limit per message or per peer. Callers that store what peers send have
+  to set such limits themselves.
 - `restore_messages_from_snapshot` keeps the earliest first-read time of a message known to the vault
   or the snapshot, also for `AfterRead` messages that already expired and left the vault (the most
-  recent 65,536 of them). For this, the vault keeps the message ID, sending time, and first-read time
+  recent 65,536 of them). An `AfterRead` message that was removed after it was read is not restored,
+  even before its deadline. For this, the vault keeps the message ID, sending time, and first-read time
   of those messages in memory after their key and content are gone. Nothing of this is written to a
   snapshot. After a restart, `import_snapshot` restores the read state stored in the snapshot, so a
   message that was read after the backup is unread again, and only `min_accepted_generation` can
@@ -158,8 +171,14 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   expiring envelopes, so that a message that does not expire while queued can follow. If the peer can
   no longer follow, `session_reset_required` returns `true` and ratchet messages are refused with
   `SessionResetRequired` until `discard_ratchet_session` is called for a new session. This assumes one
-  queue per session and direction, that popped envelopes arrive, and that messages sent around the
-  queue arrive as well.
+  queue per session and direction, that popped envelopes arrive or are handed back, and that messages
+  sent around the queue arrive as well.
+- A popped envelope that did not arrive goes back with `requeue_front`, under the same count, byte,
+  and duplicate ID limits. The queue then corrects its record of what the peer received. If this
+  happens before anything else is popped or queued, the queue is in the same state as before the pop.
+  If the caller drops a failed envelope instead, the peer may be unable to follow without a signal.
+  The queue remembers as many popped ratchet envelopes as it can hold (at least 1,024 and at most
+  65,536); an older one that comes back can cause a reset that was avoidable.
 - Local purging, restart purge-on-restore, and pre-send queue pruning **cannot** guarantee:
   - deletion on remote peer devices or intermediaries;
   - removal from OS swap/pagefiles, hibernation images, or kernel crash/core dumps;

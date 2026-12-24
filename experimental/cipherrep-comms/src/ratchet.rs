@@ -475,8 +475,9 @@ impl FsSession {
     ///
     /// The peer has to receive at least one message of every epoch. Calling this again before a
     /// message of the current epoch arrived ends the session: neither side can decrypt new messages
-    /// of the other after that. [`crate::OfflineQueue::peer_reaches_current_epoch`] covers the case
-    /// where messages of the current epoch are queued and may expire.
+    /// of the other after that. This includes stepping twice in a row and, for an initiator, stepping
+    /// before the first message. If the messages go through a [`crate::OfflineQueue`], check
+    /// [`crate::OfflineQueue::peer_reaches_current_epoch`] before calling this.
     pub fn ratchet_dh_step<R: RngCore + CryptoRng>(
         &mut self,
         rng: &mut R,

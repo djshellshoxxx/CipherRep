@@ -411,7 +411,7 @@ export function initVerifierPanel(container, announce) {
       return;
     }
     const { envelope, stages, haltSummary } = inspection;
-    markInvalidFields(configInputs, envelope.pipeline_gate === undefined);
+    markInvalidFields(configInputs, envelope.status !== null);
 
     renderPipelineStages(stages, haltSummary);
     renderEnvelopeResult(outputBox, envelope, {
@@ -461,7 +461,7 @@ export function initVerifierPanel(container, announce) {
       rejectInput(err);
       return;
     }
-    markInvalidFields(configInputs, false);
+    markInvalidFields(configInputs, Boolean(envelope.status));
 
     renderStoreView();
     renderEnvelopeResult(outputBox, envelope, {

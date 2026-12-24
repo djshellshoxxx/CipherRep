@@ -296,7 +296,14 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
       invalid: policy.getAttribute('aria-invalid'),
     };
     policy.value = previous;
-    return { reputation, emptyPolicy };
+    // A rejection that comes back as an envelope marks the empty field too.
+    const now = document.querySelector('#vf-now');
+    now.value = '';
+    document.querySelector('#vf-p10-run-btn').click();
+    const emptyNow = now.getAttribute('aria-invalid');
+    now.value = '1500';
+    document.querySelector('#vf-p10-run-btn').click();
+    return { reputation, emptyPolicy, emptyNow, restoredNow: now.getAttribute('aria-invalid') };
   })()`);
   const [emptyThreshold, highThreshold, zeroCount, restored] = badInput.reputation;
   for (const [view, field] of [[emptyThreshold, "rep-threshold-input"], [highThreshold, "rep-threshold-input"], [zeroCount, "rep-mincount-input"]]) {
@@ -312,6 +319,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
   assert.equal(badInput.emptyPolicy.envelope.status, "INVALID");
   assert.equal(badInput.emptyPolicy.envelope.reason, "INVALID_INPUT");
   assert.equal(badInput.emptyPolicy.invalid, "true");
+  assert.equal(badInput.emptyNow, "true");
+  assert.equal(badInput.restoredNow, null);
 
   // The P11 section starts empty, shows the integer counts for a preset and rejects an empty field.
   const diversity = await evaluate(`(() => {

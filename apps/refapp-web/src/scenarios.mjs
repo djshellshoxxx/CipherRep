@@ -7,6 +7,7 @@
 import {
   init,
   load_policy,
+  mockPolicyDocument,
   evaluate_policy,
   negotiate_version,
   check_policy_binding,
@@ -436,7 +437,7 @@ export function evaluateScenario(scenario) {
     if (scenario.category === "R0-arithmetic") {
       const { policyHandle } = load_policy(handle, {
         encoding: "json-utf8",
-        document: JSON.stringify({
+        document: mockPolicyDocument({
           policy_id: "r0-demo",
           threshold: scenario.input.threshold,
           minimum_count: scenario.input.minimum_count,
@@ -477,7 +478,7 @@ export function evaluateScenario(scenario) {
     if (scenario.category === "P02-policy-binding") {
       const { policyHandle } = load_policy(handle, {
         encoding: "json-utf8",
-        document: JSON.stringify(scenario.input.verifier),
+        document: mockPolicyDocument(scenario.input.verifier),
       });
       try {
         const res = check_policy_binding(policyHandle, scenario.input.presentation, {
@@ -509,7 +510,7 @@ export function evaluateScenario(scenario) {
     if (scenario.category === "GAP") {
       const { policyHandle } = load_policy(handle, {
         encoding: "json-utf8",
-        document: JSON.stringify({ policy_id: "gap-probe" }),
+        document: mockPolicyDocument({ policy_id: "gap-probe" }),
       });
       try {
         const gateCheck =

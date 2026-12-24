@@ -8,6 +8,7 @@ import {
   init,
   negotiate_version,
   load_policy,
+  mockPolicyDocument,
   check_policy_binding,
   check_freshness,
   lifecycle_apply_event,
@@ -242,7 +243,7 @@ export function runVerifierInspection({
   try {
     const { policyHandle } = load_policy(handle, {
       encoding: "json-utf8",
-      document: JSON.stringify({
+      document: mockPolicyDocument({
         policy_id: verPolicyId,
         domain_id: verDomainId,
         audience_id: verAudienceId,

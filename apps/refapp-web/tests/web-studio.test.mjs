@@ -14,6 +14,7 @@ import {
   init,
   handle_release,
   load_policy,
+  mockPolicyDocument,
   check_freshness,
   createChallengeStore,
   verify_presentation,
@@ -367,7 +368,7 @@ test("SDK handles, dynamic lifecycle transitions, ChallengeStore replay, and D3/
   });
   const { policyHandle } = load_policy(handle, {
     encoding: "json-utf8",
-    document: JSON.stringify({
+    document: mockPolicyDocument({
       policy_id: "p-1",
       domain_id: "d-1",
       audience_id: "a-1",
@@ -1188,6 +1189,24 @@ test("WS-05: lifecycle traces are replayed by the SDK from its own initial state
     }
     const bridge = await readFile(join(APP_DIR, "src", "sdk-bridge.mjs"), "utf8");
     assert.ok(!bridge.includes("INITIAL_STATES") && !bridge.includes('"P05-lifecycle", JSON.stringify'));
+  } finally {
+    handle_release(handle);
+  }
+});
+
+test("WS-03: load_policy gives the Rust parser the document as written, with no defaults", () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 64 } });
+  try {
+    const complete = mockPolicyDocument();
+    for (const document of [
+      JSON.stringify({ policy_id: "p-partial", threshold: 1 }),
+      complete.replace('{"policy_id"', '{"policy_id":"p-dup","policy_id"'),
+      mockPolicyDocument({ threshold: undefined }),
+    ]) {
+      assert.throws(() => load_policy(handle, { encoding: "json-utf8", document }), SdkError, document);
+      assert.throws(() => load_policy(handle, new TextEncoder().encode(document)), SdkError, document);
+    }
+    handle_release(load_policy(handle, complete).policyHandle);
   } finally {
     handle_release(handle);
   }

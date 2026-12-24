@@ -5,6 +5,7 @@
 import {
   init,
   load_policy,
+  mockPolicyDocument,
   evaluate_policy,
   handle_release,
 } from "../sdk-bridge.mjs";
@@ -66,7 +67,7 @@ export function initReputationPanel(container, announce) {
     try {
       const { policyHandle } = load_policy(handle, {
         encoding: "json-utf8",
-        document: JSON.stringify({
+        document: mockPolicyDocument({
           policy_id: "r0-studio-policy",
           threshold: Number.isInteger(threshold) ? threshold : 90,
           minimum_count: Number.isInteger(minimum_count) ? minimum_count : 1,

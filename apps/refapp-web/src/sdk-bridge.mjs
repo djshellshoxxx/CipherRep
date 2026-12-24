@@ -59,21 +59,14 @@ export function negotiate_version(handle, claim, { fixture_id = null } = {}) {
 }
 export const negotiateVersion = negotiate_version;
 
+/** A complete synthetic policy document for demos, built before any SDK call. */
+export const mockPolicyDocument = (overrides = {}) => JSON.stringify({ policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100, ...overrides });
+
+// The document reaches the Rust strict parser as given (ADR-0011): no parsing or defaults here.
 export function load_policy(handle, document) {
   const rawInput = isObj(document) && document.encoding === "json-utf8" ? document.document : (typeof document === "string" || document instanceof Uint8Array ? document : null);
   if (rawInput === null) throw new SdkError("INVALID_ENCODING", "INVALID_ENCODING", "PolicyDocument must use encoding 'json-utf8'");
-  let policyHandle;
-  try {
-    policyHandle = sdk.loadPolicy(handle, rawInput);
-  } catch (err) {
-    if (!isLiveSdkErr(err) || err.code !== "INVALID_INPUT") throw err;
-    const byteLength = typeof rawInput === "string" ? new TextEncoder().encode(rawInput).byteLength : rawInput.byteLength;
-    if (byteLength > handle.limits.maxInputBytes) throw err;
-    const parsed = sdk.parseStrictIJson(rawInput);
-    const defaults = { policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100 };
-    if (!isObj(parsed) || Object.keys(defaults).every((key) => Object.hasOwn(parsed, key))) throw err;
-    policyHandle = sdk.loadPolicy(handle, JSON.stringify({ ...defaults, ...parsed }));
-  }
+  const policyHandle = sdk.loadPolicy(handle, rawInput);
   policyClientMap.set(policyHandle, handle);
   return { policyHandle, policyId: policyHandle.policyId };
 }

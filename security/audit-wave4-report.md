@@ -1,6 +1,6 @@
 # CipherRep Wave 4 Independent Security & Spec-to-Code Compliance Audit Report
 
-**Status:** Independent automated, static, empirical, and compiler-backed security audit (internal pre-external-review assessment)
+**Status:** AI-assisted internal security review with automated, static, empirical, and compiler-backed checks. Not an external or independent audit.
 **Audit Commit Range:** `23c8bbc..985d682` (103 files changed across Wave 4)
 **Audit Target HEAD:** `985d682`
 **Audit Branch:** `dev/wave4-audit`

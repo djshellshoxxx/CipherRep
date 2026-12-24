@@ -32,12 +32,12 @@ Roles may be combined by one actor. A combined actor learns what each of its rol
 | Authorize: event identifier and eligibility decision | public, own authorization [TC] | public [TC] | conditional: receives eligibility evidence, content undecided (D3) [TC] | unknown (D2, D5) | hidden (draft goal): transaction history [W7] | unknown (D5) | unknown (OD-C10, D2) |
 | Submit and aggregate: individual rating values | conditional: own public; others hidden (draft goal) [TC] | unknown (D2) | conditional: hidden (draft goal) only if the encryption design holds (D3) [TC] | public: part of the holder witness [TC] | hidden (draft goal) [W7, P1] | unknown (D4, D5) | unknown (OD-C10, D2) |
 | Aggregate: exact score or sum | unknown (D5) | unknown (D2, D5) | conditional: computed over ciphertexts (D3) [P7] | public: derivable from the witness [TC] | conditional: hidden (draft goal) unless policy reveals it (D5) [W7, P1] | unknown (D5) | unknown (OD-C10, D2) |
-| Snapshot and present: exact rating count | conditional: a suite may expose it [A5] | conditional: sees its own issuance counts [TC]; total count per suite [A5] | conditional: snapshot holds an encrypted or public count [P5, A5] | public: part of the holder witness [TC] | conditional: hidden by default, a suite may expose it [A5] | unknown (D5) | unknown (OD-C10, D2) |
+| Snapshot and present: exact rating count | conditional: a suite may expose it [A5] | conditional: sees its own issuance counts [TC]; total count per suite [A5] | conditional: snapshot holds an encrypted or public count [P5, A5] | public: part of the holder witness [TC] | conditional: hidden (draft goal) by default, a suite may expose it [A5] | unknown (D5) | unknown (OD-C10, D2) |
 | Present: threshold met and minimum count met | unknown (D5) | unknown (D5) | unknown (D5) | public: builds the proof [W6] | public [W7] | unknown (D5) | unknown (OD-C10, D2) |
 | Present: transaction history, counterparties, rating content | unknown (D5) | conditional: knows the events it authorized [TC]; other history unknown (D2) | unknown (D3) | unknown (D5) | hidden (draft goal) [W7] | unknown (D5) | unknown (OD-C10, D2) |
 | Publish and present: domain and policy ID | unknown (D5) | conditional: its own issuance policy [NI]; verifier policy unknown (D5) | public: snapshot fields [P5] | public: chosen for the presentation [TC] | public [W7] | unknown (D4, D5) | unknown (OD-C10, D2) |
 | Publish and present: snapshot epoch and suite | unknown (D5) | unknown (D5) | public: snapshot fields [P5] | public: snapshot inputs [W6] | public [W7] | unknown (D4, D5) | unknown (OD-C10, D2) |
-| Present: issuer identity or issuer set | public: the issuer of its own authorization [W6] | public: own identity [P5] | unknown (D2) | public: field of its credentials [P5] | conditional: not revealed by default, a trust policy may require it [A6] | unknown (D5) | unknown (OD-C10, D2) |
+| Present: issuer identity or issuer set | public: the issuer of its own authorization [W6] | public: own identity [P5] | unknown (D2) | public: field of its credentials [P5] | conditional: hidden (draft goal) by default, a trust policy may require it [A6] | unknown (D5) | unknown (OD-C10, D2) |
 | Present: linking a holder across verifiers or to an event | unknown (D5) | unknown (D2, D5) | unknown (D5) | conditional: knows its own presentations [TC] | unknown (D5): unlinkability is a SHOULD goal only [P9, A7] | unknown (D5) | unknown (OD-C10, D2) |
 | Revoke and check status: revocation state | unknown (D5, OD-M1) | public: publishes the status source [TC] | public: records revoked contributions [TC] | unknown (D5, OD-M1) | public: applies the status [TC] | unknown (D5, OD-M1) | unknown (OD-C10, D2) |
 | Any operation: IP address, timing, message size | unknown (D5) | unknown (D5) | public: timing and network metadata [TC] | unknown (D5) | conditional: depends on deployment [W7] | public: a proof does not conceal it [W7] | unknown (OD-C10, D2) |
@@ -65,6 +65,8 @@ The code is noncryptographic. The caller supplies every input, so this table say
 | Call | Status and reason | Passed gates | Other returned values |
 |---|---|---|---|
 | SDK `negotiate_version`, `check_policy_binding`, `check_freshness`, `evaluate_pipeline` | CONTINUE, or a rejecting status with a reason code | names of the gates, only on CONTINUE | policy ID (none for the version gate), `mock: true` |
+| SDK `evaluate_pipeline_with_provenance` (Rust only) | as `evaluate_pipeline`, and INVALID with `INVALID_ELIGIBILITY` for a non-native label | as `evaluate_pipeline`, plus `native_provenance` | as `evaluate_pipeline` |
+| SDK `negotiate_version_claim` | accepted or not, with a reason code | none | none |
 | SDK `evaluate_policy` | VALID with `mock: true`, or INVALID with a reason code (OD-S4) | `mock_r0_arithmetic`, only on VALID | policy ID |
 | SDK `lifecycle_replay` | CONTINUE or INVALID with a reason code | none | final state, including `revoked` or `expired` on CONTINUE (OD-S1) |
 | SDK `evaluate_retention` | CONTINUE or INVALID with a reason code | none | retention state on CONTINUE, `mock: true` |
@@ -74,7 +76,7 @@ The code is noncryptographic. The caller supplies every input, so this table say
 | SDK `verify_presentation`, `validate_credential` | error `CAPABILITY_UNAVAILABLE`, blocked by D3 and D4 | none | none |
 | CLI `check` and `pipeline`, to stdout or `--out` | `status` is null on a pass; `arithmetic_gate: PASS` or `pipeline_gate: CONTINUE`. On rejection, status and reason | `checks_passed` on a pass | policy, domain and audience IDs, exact rating count, threshold, minimum count; `check` also echoes the input label; `pipeline` also gives the lifecycle trace count and the fixture ID if present |
 | CLI `run-fixture` | as above, with gate fields per profile | `checks_passed` for arithmetic and diversity passes | fixture ID, profile, final state, expectation match, counts and policy parameters |
-| CLI `messaging-demo` | `lifecycle_gate` CONTINUE or INVALID with a reason | none | record class, policy, timestamps, requested action, final state |
+| CLI `messaging-demo` | `lifecycle_gate` CONTINUE or INVALID with a reason | none | record class, policy, timestamps, requested action, SDK action, final state, whether evidence is preserved |
 
 Other CLI commands are not listed. The CLI summaries leave out rating values, the sum, challenge IDs, the seen-challenge list and counterparty IDs. A reason code still tells the caller which check rejected the input, and the public error detail policy is open (D5).
 

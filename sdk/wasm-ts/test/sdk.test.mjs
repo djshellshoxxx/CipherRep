@@ -19,6 +19,7 @@ import {
   conformanceRun,
   evaluatePipeline,
   evaluatePolicy,
+  evaluateDiversity,
   evaluateRetention,
   handleRelease,
   init,
@@ -689,5 +690,51 @@ describe("CipherRep WASM/TS SDK v0", () => {
     );
 
     handle.free();
+  });
+});
+
+describe("typed P11 diversity evaluation", () => {
+  const camel = (s) => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+  const keys = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [camel(k), v]));
+
+  it("matches all 22 diversity fixtures and never authorizes a claim", () => {
+    const dir = join(FIXTURES_DIR, "diversity");
+    const handle = init(DEFAULT_CONFIG);
+    let ran = 0;
+    for (const name of readdirSync(dir)) {
+      const { fixture_id: id, input, expected } = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      const res = evaluateDiversity(handle, {
+        contributions: Array.isArray(input.contributions) ? input.contributions.map(keys) : input.contributions,
+        policy: keys(input.policy),
+      });
+      assert.deepEqual([res.status, res.reason, res.mock], [expected.status, expected.reason ?? null, true], id);
+      ran += 1;
+    }
+    assert.equal(ran, 22);
+    handle.free();
+  });
+
+  it("reports integer metrics and enforces the list limit", () => {
+    const row = (counterpartyId, rating) => ({ counterpartyId, rating, provenance: "native" });
+    const input = {
+      contributions: [row("cp-a", 90), row("cp-a", 90), row("cp-b", 0)],
+      policy: {
+        minUniqueCounterparties: 2, repeatK: 2, minRepeatCounterparties: 1,
+        perCounterpartyCap: 1, minSaturatedDepth: 2, minTotalRatings: 3,
+      },
+    };
+    const handle = init(DEFAULT_CONFIG);
+    const res = evaluateDiversity(handle, input);
+    assert.deepEqual(
+      [res.uniqueCounterparties, res.repeatCounterparties, res.saturatedDepth, res.totalRatings],
+      [2, 1, 2, 3],
+    );
+    handle.free();
+    const tight = init({
+      supportedMajor: 1, knownCriticalFields: [], capabilities: [],
+      limits: { maxInputBytes: 64, maxListLength: 1 },
+    });
+    assert.throws(() => evaluateDiversity(tight, input), (e) => e.code === "INVALID_INPUT");
+    tight.free();
   });
 });

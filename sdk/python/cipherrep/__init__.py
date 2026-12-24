@@ -34,6 +34,9 @@ from ._ffi import (
     CrPresentedBinding,
     CrRetentionInput,
     CrRetentionResult,
+    CrDiversityContribution,
+    CrDiversityInput,
+    CrDiversityResult,
     CrVerificationResult,
     consume_utf8_buffer,
     free_buffer,
@@ -448,6 +451,55 @@ class RetentionResult:
     @property
     def authorizes_claim(self) -> bool:
         """Always False: local retention evaluation never authorizes a CipherRep claim."""
+        return False
+
+
+class Provenance(str, Enum):
+    """Issuance provenance; only NATIVE is eligible (P11, PROVISIONAL)."""
+
+    NATIVE = "native"
+    IMPORTED = "imported"
+    LEGACY = "legacy"
+    EXTERNAL = "external"
+    WRAPPED = "wrapped"
+
+
+@dataclass(frozen=True)
+class DiversityContribution:
+    """One rating row. The counterparty id is omitted from repr."""
+
+    counterparty_id: str = field(repr=False)
+    rating: int
+    provenance: Provenance | str
+
+
+@dataclass(frozen=True)
+class DiversityPolicy:
+    """Candidate diversity thresholds (P11, PROVISIONAL)."""
+
+    min_unique_counterparties: int
+    repeat_k: int
+    min_repeat_counterparties: int
+    per_counterparty_cap: int
+    min_saturated_depth: int
+    min_total_ratings: int
+
+
+@dataclass(frozen=True)
+class DiversityResult:
+    """Candidate integer metrics; not fraud probabilities, never proof of non-collusion."""
+
+    status: VerifierStatus
+    reason: ErrorCode | None
+    unique_counterparties: int
+    repeat_counterparties: int
+    saturated_depth: int
+    total_ratings: int
+    mock: bool = True
+
+    @property
+    def authorizes_claim(self) -> bool:
+        """Always False: diversity checks never authorize a CipherRep claim."""
         return False
 
 
@@ -908,6 +960,49 @@ def evaluate_retention(handle: ClientHandle, retention_input: RetentionInput) ->
         raise
 
 
+def evaluate_diversity(
+    handle: ClientHandle,
+    contributions: Sequence[DiversityContribution],
+    policy: DiversityPolicy,
+) -> DiversityResult:
+    """Evaluate P11 candidate diversity metrics (passing is CONTINUE, never VALID)."""
+    c_ptr = handle._require_ptr()
+    lib = handle._lib
+
+    rows = (CrDiversityContribution * len(contributions))()
+    buffers = []
+    for row, item in zip(rows, contributions):
+        label = item.provenance.value if isinstance(item.provenance, Provenance) else item.provenance
+        id_view, id_buf = make_cr_str(_encode_c_str(item.counterparty_id, "counterparty_id"))
+        prov_view, prov_buf = make_cr_str(_encode_c_str(label, "provenance"))
+        buffers += (id_buf, prov_buf)
+        row.struct_size = ctypes.sizeof(CrDiversityContribution)
+        row.counterparty_id = id_view
+        row.rating = _coerce_i64_or_unsafe(item.rating, "rating")
+        row.provenance = prov_view
+
+    c_in = CrDiversityInput(
+        struct_size=ctypes.sizeof(CrDiversityInput),
+        contributions=rows if contributions else None,
+        contributions_count=len(rows),
+        **{
+            name: _coerce_i64_or_unsafe(getattr(policy, name), name)
+            for name in DiversityPolicy.__dataclass_fields__
+        },
+    )
+    out = CrDiversityResult(struct_size=ctypes.sizeof(CrDiversityResult))
+    _raise_for_rc(lib, lib.cr_evaluate_diversity(c_ptr, ctypes.byref(c_in), ctypes.byref(out)))
+    return DiversityResult(
+        status=_STATUS_BY_NUM.get(out.status, VerifierStatus.INVALID),
+        reason=_decode_error_code(lib, out.reason) if out.reason != 0 else None,
+        unique_counterparties=out.unique_counterparties,
+        repeat_counterparties=out.repeat_counterparties,
+        saturated_depth=out.saturated_depth,
+        total_ratings=out.total_ratings,
+        mock=bool(out.mock),
+    )
+
+
 def verify_presentation(
     handle: ClientHandle,
     policy: PolicyHandle,
@@ -1032,6 +1127,11 @@ __all__ = [
     "check_freshness",
     "check_policy_binding",
     "conformance_run",
+    "DiversityContribution",
+    "DiversityPolicy",
+    "DiversityResult",
+    "Provenance",
+    "evaluate_diversity",
     "evaluate_pipeline",
     "evaluate_policy",
     "evaluate_retention",

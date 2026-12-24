@@ -787,6 +787,52 @@ class PythonSdkTests(unittest.TestCase):
                 self.assertEqual(vc_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
                 self.assertEqual(vc_ctx.exception.blocked_by, ("D3", "D4"))
 
+    def test_evaluate_diversity_matches_diversity_fixtures(self) -> None:
+        ran = 0
+        with cr.init(default_config()) as handle:
+            for path in sorted((FIXTURES_DIR / "diversity").glob("*.json")):
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                contributions = doc["input"]["contributions"]
+                if not isinstance(contributions, list):
+                    continue  # not expressible through the typed API
+                with self.subTest(doc["fixture_id"]):
+                    res = cr.evaluate_diversity(
+                        handle,
+                        [cr.DiversityContribution(**c) for c in contributions],
+                        cr.DiversityPolicy(**doc["input"]["policy"]),
+                    )
+                    self.assertEqual(res.status.value, doc["expected"]["status"])
+                    self.assertEqual(res.reason.value if res.reason else None, doc["expected"].get("reason"))
+                    self.assertTrue(res.mock)
+                    self.assertFalse(res.authorizes_claim)
+                ran += 1
+        self.assertEqual(ran, 21)
+
+    def test_evaluate_diversity_metrics_limits_and_redaction(self) -> None:
+        native = cr.Provenance.NATIVE
+        rows = [
+            cr.DiversityContribution("cp-a", 90, native),
+            cr.DiversityContribution("cp-a", 90, native),
+            cr.DiversityContribution("cp-b", 0, native),
+        ]
+        policy = cr.DiversityPolicy(2, 2, 1, 1, 2, 3)
+        self.assertNotIn("cp-a", repr(rows))
+        with cr.init(default_config()) as handle:
+            res = cr.evaluate_diversity(handle, rows, policy)
+            self.assertEqual(
+                (res.unique_counterparties, res.repeat_counterparties, res.saturated_depth, res.total_ratings),
+                (2, 1, 2, 3),
+            )
+            unsafe = [cr.DiversityContribution("cp-a", cr.MAX_SAFE_INT + 1, native)]
+            res = cr.evaluate_diversity(handle, unsafe, policy)
+            self.assertEqual(res.reason, cr.ErrorCode.INVALID_ENCODING)
+            with self.assertRaises(cr.InvalidInputError):
+                cr.evaluate_diversity(handle, [cr.DiversityContribution("cp\x00a", 1, native)], policy)
+        tight = cr.ClientConfig(supported_major=1, capabilities=[], limits=cr.ResourceLimits(max_input_bytes=64, max_list_length=1))
+        with cr.init(tight) as handle:
+            with self.assertRaises(cr.InvalidInputError):
+                cr.evaluate_diversity(handle, rows, policy)
+
 
 if __name__ == "__main__":
     unittest.main()

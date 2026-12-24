@@ -190,6 +190,39 @@ export interface RetentionResult {
   readonly mock: boolean;
 }
 
+export type Provenance = "native" | "imported" | "legacy" | "external" | "wrapped";
+
+export interface DiversityContribution {
+  counterpartyId: string;
+  rating: number;
+  provenance: Provenance;
+}
+
+export interface DiversityPolicy {
+  minUniqueCounterparties: number;
+  repeatK: number;
+  minRepeatCounterparties: number;
+  perCounterpartyCap: number;
+  minSaturatedDepth: number;
+  minTotalRatings: number;
+}
+
+export interface DiversityInput {
+  contributions: readonly DiversityContribution[];
+  policy: DiversityPolicy;
+}
+
+/** Candidate integer metrics; not fraud probabilities or proof of non-collusion. */
+export interface DiversityResult {
+  readonly status: VerifierStatus;
+  readonly reason: ErrorCode | null;
+  readonly uniqueCounterparties: number;
+  readonly repeatCounterparties: number;
+  readonly saturatedDepth: number;
+  readonly totalRatings: number;
+  readonly mock: boolean;
+}
+
 export interface ConformanceResult {
   readonly fixtureId: string;
   readonly status: VerifierStatus;
@@ -288,6 +321,11 @@ export function evaluateRetention(
   handle: ClientHandle,
   input: RetentionInput
 ): RetentionResult;
+/** PROVISIONAL P11 candidate metrics. Passing is CONTINUE, never VALID. */
+export function evaluateDiversity(
+  handle: ClientHandle,
+  input: DiversityInput
+): DiversityResult;
 /** BLOCKED by D3 and D4: always throws CipherRepError("CAPABILITY_UNAVAILABLE"). */
 export function verifyPresentation(
   handle: ClientHandle,

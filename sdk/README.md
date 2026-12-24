@@ -11,4 +11,6 @@ The [v0 contract](contracts/contract.v0.json) defines the language-neutral API. 
 | [Go](go/cipherrep/README.md) | cgo adapter over the C ABI |
 | [EVM](evm/README.md) | Interface stub blocked by D3 |
 
+Typed pipeline, retention and P11 diversity evaluation (all provisional) are available on the Rust, TypeScript, C, Python and Go targets.
+
 `verify_presentation` and `validate_credential` report `CAPABILITY_UNAVAILABLE` while D3 and D4 are open. D5 governs privacy, freshness and revocation claims. Packages are private or have publication disabled, and first-party code is `UNLICENSED`.

@@ -8,11 +8,12 @@
 #![deny(missing_docs)]
 
 use cipherrep_sdk::{
-    self as sdk, ClientConfig, ClientHandle, CredentialInput, ExpiryPolicy, FreshnessPresentation,
-    LifecycleEventInput, LifecycleMachine, OpaqueBytes, PipelineInput, PipelineLifecycleTrace,
-    PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput, PresentedBindingInput,
-    RecordClass, ResourceLimits, RetentionAction, RetentionInput, SdkError, SdkErrorCode,
-    SnapshotRef, VecReplayStore, VerificationResult,
+    self as sdk, ClientConfig, ClientHandle, CredentialInput, DiversityContribution,
+    DiversityPolicy, ExpiryPolicy, FreshnessPresentation, LifecycleEventInput, LifecycleMachine,
+    OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument, PolicyEncoding,
+    PolicyHandle, PresentationInput, PresentedBindingInput, Provenance, RecordClass,
+    ResourceLimits, RetentionAction, RetentionInput, SdkError, SdkErrorCode, SnapshotRef,
+    VecReplayStore, VerificationResult,
 };
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -149,6 +150,43 @@ fn retention(v: &Value) -> BindingResult<RetentionInput> {
         now: number(v, "now")?,
         requested_action: RetentionAction::from_label(&string(v, "requestedAction")?)
             .ok_or_else(encoding)?,
+    })
+}
+
+fn diversity(v: &Value) -> BindingResult<(Vec<DiversityContribution>, DiversityPolicy)> {
+    let rows = field(v, "contributions")?
+        .as_array()
+        .ok_or_else(encoding)?
+        .iter()
+        .map(|row| {
+            Ok(DiversityContribution {
+                counterparty_id: string(row, "counterpartyId")?,
+                rating: number(row, "rating")?,
+                provenance: Provenance::from_label(&string(row, "provenance")?)
+                    .ok_or_else(encoding)?,
+            })
+        })
+        .collect::<BindingResult<Vec<_>>>()?;
+    let p = field(v, "policy")?;
+    Ok((
+        rows,
+        DiversityPolicy {
+            min_unique_counterparties: number(p, "minUniqueCounterparties")?,
+            repeat_k: number(p, "repeatK")?,
+            min_repeat_counterparties: number(p, "minRepeatCounterparties")?,
+            per_counterparty_cap: number(p, "perCounterpartyCap")?,
+            min_saturated_depth: number(p, "minSaturatedDepth")?,
+            min_total_ratings: number(p, "minTotalRatings")?,
+        },
+    ))
+}
+
+fn diversity_value(status: &str, reason: Option<&str>, metrics: [u64; 4]) -> Value {
+    let [unique, repeat, depth, total] = metrics;
+    json!({
+        "status": status, "reason": reason, "uniqueCounterparties": unique,
+        "repeatCounterparties": repeat, "saturatedDepth": depth,
+        "totalRatings": total, "mock": true,
     })
 }
 
@@ -314,6 +352,9 @@ impl WasmClient {
                     json!({ "status": "INVALID", "reason": "INVALID_ENCODING", "state": null, "mock": true }),
                 );
             }
+            Err(_) if operation == "evaluateDiversity" => {
+                return Ok(diversity_value("INVALID", Some("INVALID_ENCODING"), [0; 4]));
+            }
             Err(e) => return Err(e),
         };
         match operation {
@@ -347,6 +388,23 @@ impl WasmClient {
                         "status": r.status.as_str(), "reason": r.reason.map(SdkErrorCode::as_str),
                         "state": r.state.map(|s| s.as_str()), "mock": r.mock,
                     })
+                })
+            }
+            "evaluateDiversity" => {
+                let Ok((rows, policy)) = diversity(&v) else {
+                    return Ok(diversity_value("INVALID", Some("INVALID_ENCODING"), [0; 4]));
+                };
+                sdk::evaluate_diversity(&self.inner, &rows, &policy).map(|r| {
+                    diversity_value(
+                        r.status.as_str(),
+                        r.reason.map(SdkErrorCode::as_str),
+                        [
+                            r.unique_counterparties,
+                            r.repeat_counterparties,
+                            r.saturated_depth,
+                            r.total_ratings,
+                        ],
+                    )
                 })
             }
             _ => Err(SdkError::new(

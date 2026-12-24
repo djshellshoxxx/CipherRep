@@ -191,6 +191,36 @@ typedef struct cr_retention_result {
     bool mock;               /**< true (1) for noncryptographic local retention model */
 } cr_retention_result_t;
 
+typedef struct cr_diversity_contribution {
+    size_t struct_size;       /**< Must equal sizeof(cr_diversity_contribution_t). */
+    cr_str_t counterparty_id; /**< Opaque identifier, compared verbatim. */
+    int64_t rating;           /**< 0..100 inclusive. */
+    cr_str_t provenance;      /**< "native", "imported", "legacy", "external", "wrapped". */
+} cr_diversity_contribution_t;
+
+typedef struct cr_diversity_input {
+    size_t struct_size;       /**< Must equal sizeof(cr_diversity_input_t). */
+    const cr_diversity_contribution_t *contributions;
+    size_t contributions_count;
+    int64_t min_unique_counterparties;
+    int64_t repeat_k;
+    int64_t min_repeat_counterparties;
+    int64_t per_counterparty_cap;
+    int64_t min_saturated_depth;
+    int64_t min_total_ratings;
+} cr_diversity_input_t;
+
+typedef struct cr_diversity_result {
+    size_t struct_size;       /**< Must equal sizeof(cr_diversity_result_t). */
+    int32_t status;           /**< CONTINUE or INVALID; never VALID. */
+    int32_t reason;           /**< 0 if absent, else CR_ERR_*. */
+    uint64_t unique_counterparties;
+    uint64_t repeat_counterparties;
+    uint64_t saturated_depth;
+    uint64_t total_ratings;
+    bool mock;                /**< true (1) for noncryptographic candidate metrics */
+} cr_diversity_result_t;
+
 typedef struct cr_presentation_input {
     size_t struct_size; /**< Must equal sizeof(cr_presentation_input_t). */
     const uint8_t *presentation_bytes;
@@ -309,6 +339,17 @@ int32_t cr_evaluate_retention(
     const cr_client_t *handle,
     const cr_retention_input_t *input,
     cr_retention_result_t *out_result
+);
+
+/**
+ * Evaluate P11-diversity-confidence candidate metrics (PROVISIONAL, noncryptographic).
+ * Passing returns CR_STATUS_CONTINUE, never CR_STATUS_VALID. The result owns no buffers.
+ * Identifier and provenance bytes count toward max_input_bytes.
+ */
+int32_t cr_evaluate_diversity(
+    const cr_client_t *handle,
+    const cr_diversity_input_t *input,
+    cr_diversity_result_t *out_result
 );
 
 /** BLOCKED by D3 and D4: always returns CR_ERR_CAPABILITY_UNAVAILABLE. */

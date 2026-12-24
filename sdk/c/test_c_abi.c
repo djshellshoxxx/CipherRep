@@ -1070,6 +1070,12 @@ static void test_binding_and_freshness_argument_errors(void) {
     assert(cr_check_freshness(client, policy, &pres, 1500, NULL, 0, &res) == CR_OK);
     assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING);
 
+    /* An empty seen entry is a malformed replay list, as in the pipeline. */
+    const char *seen_empty[] = {"c-old", ""};
+    pres.challenge_id = "c-new";
+    assert(cr_check_freshness(client, policy, &pres, 1500, seen_empty, 2, &res) == CR_OK);
+    assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING);
+
     cr_policy_free(policy);
     cr_handle_free(small);
     cr_handle_free(tiny);

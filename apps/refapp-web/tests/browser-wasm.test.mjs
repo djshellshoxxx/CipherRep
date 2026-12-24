@@ -129,6 +129,8 @@ async function openStudio(t, { artifactFailure, overrides = {} } = {}) {
   evaluate.closeServer = closeServer;
   evaluate.setViewport = (width, height) =>
     send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
+  evaluate.setReducedMotion = () =>
+    send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, sessionId);
   const expected = artifactFailure ? "CAPABILITY_UNAVAILABLE" : "Rust/WASM SDK loaded";
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await evaluate(`document.querySelector("#studio-sdk-status")?.textContent.includes(${JSON.stringify(expected)})`)) {
@@ -393,8 +395,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
         latencyText,
         expectedCell: row.cells[2].textContent.trim(),
         actualCell: row.cells[3].textContent.trim(),
-        rawFixture: JSON.parse(pres[0].textContent),
-        wasmResult: JSON.parse(pres[1].textContent),
+        rawFixture: JSON.parse(pres[1].textContent),
+        wasmResult: JSON.parse(pres[0].textContent),
       };
     })()`);
     if (confState) break;
@@ -670,4 +672,75 @@ test("Chromium requests only the local server and keeps typed input out of stora
   })()`);
   assert.ok(offline.report.includes("REJECTED"));
   assert.equal(offline.lifecycle.lifecycle_gate, "CONTINUE");
+});
+
+test("Chromium keeps results in view after row and preset clicks, with one button name per row", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  await evaluate.setReducedMotion();
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) break;
+    await delay(50);
+  }
+  // Top edge of the result box inside the window, and the ID cell and button of one row inside the table box.
+  await evaluate(`(() => {
+    globalThis.inView = (node) => { const r = node.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight - 40; };
+    globalThis.inBox = (node, box) => {
+      const a = node.getBoundingClientRect(), b = box.getBoundingClientRect();
+      return a.left >= b.left - 1 && a.right <= b.right + 1;
+    };
+  })()`);
+
+  for (const [width, height] of [[1280, 900], [390, 844]]) {
+    await evaluate.setViewport(width, height);
+    for (const [panel, result] of [["panel-scenarios", ".result-panel"], ["panel-conformance", ".two-col .result-panel"]]) {
+      const state = await evaluate(`(async () => {
+        document.querySelector('[data-panel-target="${panel}"]').click();
+        const root = document.querySelector('#${panel}');
+        const wrap = () => root.querySelector('.table-wrap');
+        const buttons = () => Array.from(wrap().querySelectorAll('tbody button'));
+        const names = buttons().map((b) => b.getAttribute('aria-label'));
+        const ids = Array.from(wrap().querySelectorAll('tbody tr'), (tr) => tr.cells[0].textContent);
+        wrap().scrollIntoView();
+        const row = buttons()[1].closest('tr');
+        const sideBySide = inBox(row.cells[0], wrap()) && inBox(buttons()[1], wrap());
+        buttons().at(-1).focus();
+        const scrolled = wrap().scrollTop;
+        document.activeElement.click();
+        for (let i = 0; i < 100 && !root.querySelector('${result}').textContent.includes(ids.at(-1)); i++) await new Promise((r) => setTimeout(r, 50));
+        return {
+          names: names.every((name, i) => name?.includes(ids[i])) && new Set(names).size === names.length,
+          sideBySide,
+          region: [wrap().getAttribute('role'), wrap().tabIndex, Boolean(wrap().getAttribute('aria-label'))],
+          capped: wrap().clientHeight < innerHeight && wrap().scrollHeight > wrap().clientHeight,
+          kept: scrolled > 0 && Math.abs(wrap().scrollTop - scrolled) < 2,
+          focused: document.activeElement === buttons().at(-1),
+          resultInView: inView(root.querySelector('${result}')),
+        };
+      })()`);
+      assert.deepEqual(state, {
+        names: true, sideBySide: true, region: ["region", 0, true], capped: true, kept: true, focused: true, resultInView: true,
+      }, `${panel} at ${width}x${height}`);
+    }
+
+    // Reduced motion is on, so the result must already be in view when the click handler returns.
+    for (const label of ["DS-005:", "DS-021 ", "Test validate_credential", "Preset: P10 Full Pass", "Run Pre-Gates"]) {
+      const seen = await evaluate(`(() => {
+        document.querySelector('[data-panel-target="panel-verifier"]').click();
+        scrollTo(0, 0);
+        const panel = document.querySelector('#panel-verifier');
+        Array.from(panel.querySelectorAll('button')).find((b) => b.textContent.startsWith('${label}')).click();
+        return inView(panel.querySelector('#panel-verifier-body > .result-panel'));
+      })()`);
+      assert.equal(seen, true, `${label} at ${width}x${height}`);
+    }
+  }
+
+  const pending = await evaluate(`(() => {
+    const read = (panel) => JSON.parse(document.querySelector(panel + ' .result-panel .json-preview').textContent).gate_pending;
+    document.querySelector('[data-panel-target="panel-lifecycle"]').click();
+    Array.from(document.querySelectorAll('#panel-lifecycle button')).find((b) => b.textContent.startsWith('DS-015')).click();
+    return read('#panel-lifecycle');
+  })()`);
+  assert.deepEqual(pending, ["D5-revocation-and-freshness-policy"]);
+  assert.deepEqual(evaluate.consoleErrors, []);
 });

@@ -578,7 +578,7 @@ export function initConformancePanel(container, announce) {
     placeholder: "Filter by fixture ID (e.g. arithmetic-spec-pass or fresh-)",
   });
   const serverNotice = el("div", { class: "callout", role: "status" });
-  const tableWrap = el("div", { class: "table-wrap" });
+  const tableWrap = el("div", { class: "table-wrap table-scroll", role: "region", tabindex: "0", "aria-label": "Conformance fixtures" });
   const rawFixtureBox = el("div", { class: "result-panel" });
   const wasmResultBox = el("div", { class: "result-panel" });
 
@@ -744,6 +744,7 @@ export function initConformancePanel(container, announce) {
   }
 
   function renderCatalog() {
+    const { scrollTop, scrollLeft } = tableWrap;
     clearNode(summaryHeader);
     clearNode(filterRow);
     clearNode(serverNotice);
@@ -830,6 +831,7 @@ export function initConformancePanel(container, announce) {
               class: "btn btn-secondary",
               "data-focus-key": `run:${item.path}`,
               text: "Run in Rust/WASM",
+              "aria-label": `Run in Rust/WASM: ${item.id}`,
               onClick: () => {
                 runSingleFixture(item);
               },
@@ -859,6 +861,7 @@ export function initConformancePanel(container, announce) {
       tbody,
     ]);
     tableWrap.appendChild(table);
+    tableWrap.scrollTo(scrollLeft, scrollTop);
     renderInspector();
   }
 
@@ -947,7 +950,7 @@ export function initConformancePanel(container, announce) {
     renderExplorer();
   });
 
-  const inspectorGrid = el("div", { class: "two-col" }, [rawFixtureBox, wasmResultBox]);
+  const inspectorGrid = el("div", { class: "two-col" }, [wasmResultBox, rawFixtureBox]);
 
   container.appendChild(explorerCard);
   container.appendChild(inspectorGrid);

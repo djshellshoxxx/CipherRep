@@ -762,6 +762,51 @@ kbd {
   background: var(--studio-info-bg);
 }
 
+/* Long row lists scroll on their own, so the result below them stays close. The first column names
+   the row and the last holds its button; both stay put when the table scrolls sideways. */
+.table-scroll {
+  max-height: min(55vh, 30rem);
+  overflow: auto;
+  scroll-padding: 3rem 9rem 0.5rem;
+}
+
+.table-scroll .data-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.table-scroll th,
+.table-scroll td:first-child,
+.table-scroll td:last-child {
+  position: sticky;
+  background: var(--cdl-panel);
+}
+
+.table-scroll th {
+  top: 0;
+  z-index: 1;
+  background: var(--cdl-bg);
+}
+
+.table-scroll th:first-child,
+.table-scroll td:first-child {
+  left: 0;
+}
+
+.table-scroll th:last-child,
+.table-scroll td:last-child {
+  right: 0;
+}
+
+.table-scroll th:first-child,
+.table-scroll th:last-child {
+  z-index: 2;
+}
+
+.table-scroll .row-selected td {
+  background: var(--studio-info-bg);
+}
+
 /* Shared Footer */
 .cdl-brand {
   justify-content: space-between;
@@ -821,5 +866,24 @@ kbd {
   .nav-tab {
     width: 100%;
     justify-content: center;
+  }
+
+  .table-scroll {
+    scroll-padding-inline: 7rem;
+  }
+
+  .table-scroll th,
+  .table-scroll td {
+    padding: 8px 6px;
+  }
+
+  .table-scroll td:first-child {
+    max-width: 9rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .table-scroll td:last-child {
+    max-width: 8rem;
   }
 }

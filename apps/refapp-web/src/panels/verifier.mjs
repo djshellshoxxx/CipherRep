@@ -399,6 +399,12 @@ export function initVerifierPanel(container, announce) {
     if (haltSummary) pipelineStageView.appendChild(el("p", { class: "muted", text: haltSummary }));
   }
 
+  // The result box is below the whole form, so a click has to bring it into view.
+  function showResult() {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    outputBox.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+  }
+
   // Only SDK errors are reported as rejected input; renderSdkError rethrows the rest.
   function rejectInput(err) {
     renderSdkError(outputBox, err);
@@ -559,6 +565,7 @@ export function initVerifierPanel(container, announce) {
     const env = evaluateScenario(sc);
     renderStoreView();
     renderEnvelopeResult(outputBox, env, { heading: `${sc.id}: ${sc.title}` });
+    showResult();
     announce(`Loaded preset ${sc.id}: ${env.status} ${env.reason || ""}`);
   }
 
@@ -573,6 +580,7 @@ export function initVerifierPanel(container, announce) {
       renderEnvelopeResult(outputBox, env, {
         heading: "validate_credential (Fail-Closed D3/D4 Gate)",
       });
+      showResult();
       announce("validate_credential blocked pending D3 and D4");
     } finally {
       handle_release(handle);
@@ -618,6 +626,7 @@ export function initVerifierPanel(container, announce) {
               onClick: () => {
                 const env = evaluateScenario(sc);
                 renderEnvelopeResult(outputBox, env, { heading: `${sc.id} — ${sc.gap}` });
+                showResult();
                 announce(`${sc.id} blocked by ${env.blockedBy.join(", ")}`);
               },
             });
@@ -662,13 +671,19 @@ export function initVerifierPanel(container, announce) {
           type: "button",
           class: "btn btn-primary",
           text: "Run Pre-Gates + verify_presentation (Dry Run)",
-          onClick: () => runFullInspection({ recordChallenge: false }),
+          onClick: () => {
+            runFullInspection({ recordChallenge: false });
+            showResult();
+          },
         }),
         el("button", {
           type: "button",
           class: "btn btn-secondary",
           text: "Run & Record Challenge in ChallengeStore (Test Replay)",
-          onClick: () => runFullInspection({ recordChallenge: true }),
+          onClick: () => {
+            runFullInspection({ recordChallenge: true });
+            showResult();
+          },
         }),
       ]),
     ])
@@ -698,7 +713,10 @@ export function initVerifierPanel(container, announce) {
           type: "button",
           class: "btn btn-primary",
           text: "Run Full P10 Pipeline",
-          onClick: runP10Pipeline,
+          onClick: () => {
+            runP10Pipeline();
+            showResult();
+          },
         }),
         el("button", {
           type: "button",
@@ -707,6 +725,7 @@ export function initVerifierPanel(container, announce) {
           onClick: () => {
             resetP10Defaults();
             runP10Pipeline();
+            showResult();
           },
         }),
         el("button", {
@@ -718,6 +737,7 @@ export function initVerifierPanel(container, announce) {
             p10MachineSel.value = "authorization";
             p10EventsInp.value = "issued, consumed, consumed";
             runP10Pipeline();
+            showResult();
           },
         }),
         el("button", {
@@ -728,6 +748,7 @@ export function initVerifierPanel(container, announce) {
             resetP10Defaults();
             p10RatingsInp.value = [...Array(19).fill(90), 89].join(", ");
             runP10Pipeline();
+            showResult();
           },
         }),
       ]),

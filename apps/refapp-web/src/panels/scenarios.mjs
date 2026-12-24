@@ -58,7 +58,7 @@ export function initScenariosPanel(container, announce) {
 
   const summaryBox = el("div", { class: "card" });
   const filterRow = el("div", { class: "button-row", role: "group", "aria-label": "Filter demo scenarios" });
-  const tableWrap = el("div", { class: "table-wrap" });
+  const tableWrap = el("div", { class: "table-wrap table-scroll", role: "region", tabindex: "0", "aria-label": "Demo scenario results" });
   const detailBox = el("div", { class: "result-panel" });
 
   function render() {
@@ -66,6 +66,7 @@ export function initScenariosPanel(container, announce) {
   }
 
   function renderResults() {
+    const { scrollTop, scrollLeft } = tableWrap;
     clearNode(summaryBox);
     clearNode(filterRow);
     clearNode(tableWrap);
@@ -123,6 +124,7 @@ export function initScenariosPanel(container, announce) {
             class: "btn btn-secondary",
             "data-focus-key": `inspect:${scenario.id}`,
             text: "Inspect",
+            "aria-label": `Inspect ${scenario.id}`,
             onClick: () => {
               selectedId = scenario.id;
               render();
@@ -149,6 +151,7 @@ export function initScenariosPanel(container, announce) {
       tbody,
     ]);
     tableWrap.appendChild(table);
+    tableWrap.scrollTo(scrollLeft, scrollTop);
 
     const activeEntry =
       lastRun.find((r) => r.scenario.id === selectedId) || lastRun[0];

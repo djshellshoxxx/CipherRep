@@ -113,8 +113,8 @@ export function initScenariosPanel(container, announce) {
         el("td", { class: "mono", text: scenario.fixture_id || "(none — GAP)" }),
         el("td", {}, [outcomeBadgeFor(scenario, envelope)]),
         el("td", {}, [
-          scenario.gap
-            ? badge(`${scenario.gap} [${scenario.blockedBy.join(", ")}]`, "gap")
+          envelope.blockedBy?.length
+            ? badge(`${scenario.gap ?? "pending"} [${envelope.blockedBy.join(", ")}]`, "gap")
             : badge("Unblocked gate", "neutral"),
         ]),
         el("td", {}, [

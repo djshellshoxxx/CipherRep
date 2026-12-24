@@ -17,6 +17,7 @@ import {
   validate_credential,
   handle_release,
   buildMockEnvelope,
+  pendingGates,
   MOCK_BANNER,
   MOCK_SCHEMA,
 } from "./sdk-bridge.mjs";
@@ -502,8 +503,7 @@ export function evaluateScenario(scenario) {
         ...(scenario.gap
           ? {
               gap: scenario.gap,
-              blockedBy: scenario.blockedBy,
-              gate_pending: `${scenario.blockedBy.join("_")}_VERIFIER_MAPPING`,
+              ...pendingGates(scenario.blockedBy),
             }
           : {}),
       };
@@ -532,8 +532,8 @@ export function evaluateScenario(scenario) {
           fixture_id: null,
           scenario_id: scenario.id,
           gap: scenario.gap,
-          blockedBy: scenario.blockedBy,
-          gate_pending: `${scenario.gap}_BLOCKED_BY_${scenario.blockedBy.join("_")}`,
+          // `blockedBy` in the table is the primary blocker; verification itself also waits on D3 and D4.
+          ...pendingGates([...new Set([...scenario.blockedBy, "D3", "D4"])]),
           suggested_status: scenario.input.suggestedStatus,
           suggested_reason: scenario.input.suggestedReason,
           sdk_gate_result: {

@@ -87,7 +87,7 @@ const GUIDED_DEMO_STEPS = [
     id: "DS-023",
     label: "3. Blocked Crypto Gate (DS-023)",
     explain: (env) =>
-      `Signature/proof verification stopped fail-closed at ${env.gap} (${env.gate_pending}) with sdk status="${env.sdk_gate_result?.status}" / reason="${env.sdk_gate_result?.reason}" pending ${(env.blockedBy || []).join(" & ")}.`,
+      `Signature/proof verification stopped fail-closed at ${env.gap} (${env.gate_pending.join(", ")}) with sdk status="${env.sdk_gate_result?.status}" / reason="${env.sdk_gate_result?.reason}" pending ${(env.blockedBy || []).join(" & ")}.`,
   },
 ];
 

@@ -618,7 +618,7 @@ export function initVerifierPanel(container, announce) {
               onClick: () => {
                 const env = evaluateScenario(sc);
                 renderEnvelopeResult(outputBox, env, { heading: `${sc.id} — ${sc.gap}` });
-                announce(`${sc.id} blocked by ${sc.blockedBy.join(", ")}`);
+                announce(`${sc.id} blocked by ${env.blockedBy.join(", ")}`);
               },
             });
           }),

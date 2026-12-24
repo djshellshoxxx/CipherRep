@@ -21,6 +21,16 @@
       "fixture_id": "arithmetic-spec-pass-1800-of-20",
       "profile": "R0-arithmetic",
       "arithmetic_gate": "PASS",
+      "blocking_decisions": [
+        "D1",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
       "checks_passed": [
         "mock_r0_arithmetic"
       ],
@@ -43,7 +53,6 @@
       "fixture_id": "arithmetic-spec-fail-1799-of-20",
       "profile": "R0-arithmetic",
       "reason": "POLICY_MISMATCH",
-      "arithmetic_gate": "FAIL",
       "summary": {
         "scenario_title": "Threshold not met (one point short)",
         "category": "R0-arithmetic",
@@ -63,7 +72,6 @@
       "fixture_id": "arithmetic-min-count-not-met",
       "profile": "R0-arithmetic",
       "reason": "POLICY_MISMATCH",
-      "arithmetic_gate": "FAIL",
       "summary": {
         "scenario_title": "Minimum count not met",
         "category": "R0-arithmetic",
@@ -83,7 +91,6 @@
       "fixture_id": "arithmetic-empty-set-fails",
       "profile": "R0-arithmetic",
       "reason": "POLICY_MISMATCH",
-      "arithmetic_gate": "FAIL",
       "summary": {
         "scenario_title": "Empty set",
         "category": "R0-arithmetic",
@@ -288,7 +295,7 @@
         "D5"
       ],
       "gate_pending": [
-        "D5_VERIFIER_MAPPING"
+        "D5-revocation-and-freshness-policy"
       ],
       "summary": {
         "scenario_title": "Authorization issued then revoked",
@@ -353,7 +360,7 @@
         "D5"
       ],
       "gate_pending": [
-        "D5_VERIFIER_MAPPING"
+        "D5-revocation-and-freshness-policy"
       ],
       "summary": {
         "scenario_title": "Authorization expires unused",
@@ -380,7 +387,7 @@
         "D5"
       ],
       "gate_pending": [
-        "D5_VERIFIER_MAPPING"
+        "D5-revocation-and-freshness-policy"
       ],
       "summary": {
         "scenario_title": "Included contribution later revoked",
@@ -401,7 +408,6 @@
       "fixture_id": "arithmetic-rating-out-of-range-high",
       "profile": "R0-arithmetic",
       "reason": "INVALID_ENCODING",
-      "arithmetic_gate": "FAIL",
       "summary": {
         "scenario_title": "Rating out of range",
         "category": "R0-arithmetic",
@@ -420,10 +426,14 @@
       "status": null,
       "gap": "GAP-D",
       "blocking_decisions": [
-        "D1"
+        "D1",
+        "D3",
+        "D4"
       ],
       "gate_pending": [
-        "GAP-D_BLOCKED_BY_D1"
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
       ],
       "summary": {
         "scenario_title": "Omitted rating (incomplete snapshot)",
@@ -449,10 +459,14 @@
       "status": null,
       "gap": "GAP-R",
       "blocking_decisions": [
-        "D5"
+        "D5",
+        "D3",
+        "D4"
       ],
       "gate_pending": [
-        "GAP-R_BLOCKED_BY_D5"
+        "D5-revocation-and-freshness-policy",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
       ],
       "summary": {
         "scenario_title": "Credential revoked",
@@ -482,7 +496,8 @@
         "D4"
       ],
       "gate_pending": [
-        "GAP-C_BLOCKED_BY_D3_D4"
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
       ],
       "summary": {
         "scenario_title": "Invalid signature or proof",
@@ -509,10 +524,13 @@
       "gap": "GAP-C",
       "blocking_decisions": [
         "D1",
-        "D3"
+        "D3",
+        "D4"
       ],
       "gate_pending": [
-        "GAP-C_BLOCKED_BY_D1_D3"
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
       ],
       "summary": {
         "scenario_title": "Aggregate does not match committed set",
@@ -538,10 +556,14 @@
       "status": null,
       "gap": "GAP-T",
       "blocking_decisions": [
-        "D2"
+        "D2",
+        "D3",
+        "D4"
       ],
       "gate_pending": [
-        "GAP-T_BLOCKED_BY_D2"
+        "D2-trust-model-and-custodians",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
       ],
       "summary": {
         "scenario_title": "Trust data unavailable",

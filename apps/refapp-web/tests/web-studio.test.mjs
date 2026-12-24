@@ -271,6 +271,17 @@ test("All 25 scenarios (DS-001..DS-025) evaluate accurately via sdk-bridge.mjs",
   }
 });
 
+test("R0 envelopes name the pending gates on a pass and carry no arithmetic_gate on a failure", () => {
+  const byId = new Map(DEMO_SCENARIOS.map((sc) => [sc.id, evaluateScenario(sc)]));
+  const pass = byId.get("DS-001");
+  assert.deepEqual(pass.blockedBy, ["D1", "D3", "D4"]);
+  assert.deepEqual(pass.gate_pending, ["D1-eligible-set-completeness", "D3-cryptographic-verification", "D4-canonical-wire"]);
+  for (const id of ["DS-002", "DS-003", "DS-004", "DS-020"]) {
+    assert.equal(byId.get(id).arithmetic_gate, undefined, id);
+    assert.equal(byId.get(id).gate_pending, undefined, id);
+  }
+});
+
 test("P10 end-to-end pipeline returns CONTINUE with gate_pending [D3, D4] and never VALID", () => {
   const handle = init({
     supportedMajor: 1,

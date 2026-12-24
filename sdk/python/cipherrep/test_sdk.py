@@ -1,4 +1,4 @@
-"""Unit and 176-fixture conformance tests for the CipherRep Python C-ABI binding."""
+"""Unit and 177-fixture conformance tests for the CipherRep Python C-ABI binding."""
 
 from __future__ import annotations
 
@@ -340,11 +340,11 @@ class PythonSdkTests(unittest.TestCase):
             self.assertEqual(vc_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
             self.assertEqual(vc_ctx.exception.blocked_by, ("D3", "D4"))
 
-    def test_conformance_matches_all_166_fixtures(self) -> None:
+    def test_conformance_matches_all_fixtures(self) -> None:
         files = sorted(
             p for p in FIXTURES_DIR.rglob("*.json") if "schema" not in p.relative_to(FIXTURES_DIR).parts
         )
-        self.assertEqual(len(files), 176)
+        self.assertEqual(len(files), 177)
         with cr.init(default_config()) as handle:
             for path in files:
                 raw = path.read_bytes()
@@ -937,8 +937,8 @@ class LifecycleReplayTests(unittest.TestCase):
         with cr.init(default_config()) as handle:
             for path in sorted(FIXTURES_DIR.rglob("*.json")):
                 doc = json.loads(path.read_text(encoding="utf-8"))
-                if doc.get("profile") != "P05-lifecycle":
-                    continue
+                if doc.get("profile") != "P05-lifecycle" or doc["fixture_id"] == "life-unknown-member":
+                    continue  # a typed call has no place for an extra member
                 machine = doc["input"]["machine"]
                 if machine not in ("authorization", "contribution"):
                     continue

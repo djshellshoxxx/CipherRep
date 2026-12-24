@@ -48,6 +48,8 @@ jobs:
         run: python3 -I tools/validate_sdk_contracts.py
       - name: SDK contract validator regression tests
         run: python3 -I sdk/contracts/tests/test_validate_sdk_contracts.py
+      - name: EVM interface stub check (text only, no compiler)
+        run: python3 -I sdk/evm/test_interface.py
       - name: Cross-evaluator comparator unit tests
         run: python3 -I tools/test_compare_evaluators.py
       - name: C header and Rust FFI drift check

@@ -123,6 +123,7 @@
         "life-events-not-list",
         "life-machine-not-string",
         "life-unknown-machine",
+        "life-unknown-member",
         "life-unknown-state",
         "pipe-encoding-arithmetic-rating-high",
         "pipe-encoding-expires-equals-issued",

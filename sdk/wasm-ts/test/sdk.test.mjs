@@ -442,9 +442,9 @@ describe("CipherRep WASM/TS SDK v0", () => {
     handle.free();
   });
 
-  it("matches all 176 checked-in conformance fixtures identically", () => {
+  it("matches all 177 checked-in conformance fixtures identically", () => {
     const files = [...walkFixtures(FIXTURES_DIR)];
-    assert.equal(files.length, 176);
+    assert.equal(files.length, 177);
     const handle = init(DEFAULT_CONFIG);
     for (const file of files) {
       const bytes = readFileSync(file);
@@ -748,6 +748,7 @@ describe("lifecycle replay through the Rust facade", () => {
     for (const name of readdirSync(dir)) {
       const { fixture_id: id, input, expected } = JSON.parse(readFileSync(join(dir, name), "utf8"));
       if (input.machine !== "authorization" && input.machine !== "contribution") continue;
+      if (id === "life-unknown-member") continue; // a typed call has no place for an extra member
       if (!Array.isArray(input.events)) {
         // Not expressible as a typed call: rejected like any other bad field type.
         assert.throws(() => lifecycleReplay(handle, input.machine, input.events), (e) => e.code === expected.reason, id);

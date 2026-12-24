@@ -29,24 +29,34 @@ const NOT_EXPRESSIBLE: &[&str] = &[
     "div-encoding-contributions-not-list",
     "div-encoding-unknown-provenance",
     "fresh-negative-max-age",
+    "fresh-presentation-unknown-member",
     "fresh-time-not-integer",
+    "fresh-unknown-member",
+    "fresh-verifier-unknown-member",
     "gate-critical-non-string-entry",
     "gate-critical-not-list",
     "gate-known-critical-non-string-entry",
     "gate-known-critical-null",
     "gate-known-critical-string",
+    "gate-local-unknown-member",
     "gate-major-array",
     "gate-major-boolean",
     "gate-major-null",
     "gate-major-string",
+    "gate-message-unknown-member",
     "gate-minor-not-integer",
     "gate-missing-minor",
+    "gate-unknown-member",
     "life-events-not-list",
     "life-machine-not-string",
+    "life-unknown-member",
     "pipe-encoding-lifecycle-null",
     "policy-id-not-string",
     "policy-missing-audience",
+    "policy-presentation-unknown-member",
     "policy-suite-missing",
+    "policy-unknown-member",
+    "policy-verifier-unknown-member",
 ];
 
 /// Observed or expected `(status, reason, final_state)`.
@@ -141,7 +151,10 @@ fn machine(v: &Value) -> Option<LifecycleMachine> {
 }
 
 fn run_version(input: &Value) -> Option<Verdict> {
+    keys(input, &["local", "message"])?;
     let (local, message) = (&input["local"], &input["message"]);
+    keys(local, &["major", "known_critical"])?;
+    keys(message, &["major", "minor", "critical"])?;
     let known = match local.get("known_critical") {
         None => Vec::new(),
         Some(v) => texts(v)?,
@@ -164,9 +177,16 @@ fn run_version(input: &Value) -> Option<Verdict> {
 
 fn run_binding(input: &Value) -> Option<Verdict> {
     let handle = client(1, Vec::new())?;
+    keys(input, &["verifier", "presentation"])?;
     let verifier = &input["verifier"];
+    let members = ["policy_id", "domain_id", "audience_id", "allowed_suites"];
+    keys(verifier, &members)?;
+    keys(
+        &input["presentation"],
+        &["policy_id", "domain_id", "suite_id", "audience_id"],
+    )?;
     // Every verifier member must be present; `policy` defaults are for freshness only.
-    for member in ["policy_id", "domain_id", "audience_id", "allowed_suites"] {
+    for member in members {
         verifier.get(member)?;
     }
     let policy = policy(&handle, verifier, &json!(0), &json!(1), &json!(0))?;
@@ -178,7 +198,13 @@ fn run_binding(input: &Value) -> Option<Verdict> {
 
 fn run_freshness(input: &Value) -> Option<Verdict> {
     let handle = client(1, Vec::new())?;
+    keys(input, &["now", "verifier", "presentation"])?;
     let verifier = &input["verifier"];
+    keys(verifier, &["max_snapshot_age", "seen_challenges"])?;
+    keys(
+        &input["presentation"],
+        &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
+    )?;
     let policy = policy(
         &handle,
         &json!({}),
@@ -199,6 +225,7 @@ fn run_freshness(input: &Value) -> Option<Verdict> {
 
 fn run_lifecycle(input: &Value) -> Option<Verdict> {
     let handle = client(1, Vec::new())?;
+    keys(input, &["machine", "events"])?;
     let events = texts(&input["events"])?;
     let events: Vec<&str> = events.iter().map(String::as_str).collect();
     let res = lifecycle_replay(&handle, machine(&input["machine"])?, &events).unwrap();

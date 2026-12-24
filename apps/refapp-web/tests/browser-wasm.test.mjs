@@ -143,13 +143,13 @@ async function fixture(path) {
   return JSON.parse(await readFile(new URL(`../../../tests/fixtures/${path}.json`, import.meta.url), "utf8"));
 }
 
-test("Chromium instantiates the Rust/WASM SDK, matches all 176 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
+test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
   const evaluate = await openStudio(t);
   assert.equal(await evaluate("studioWasmInstances"), 1);
   const root = new URL("../../../tests/fixtures/", import.meta.url);
   const paths = (await readdir(root, { recursive: true })).map((path) => path.replaceAll("\\", "/"))
     .filter((path) => path.endsWith(".json") && !path.startsWith("schema/")).sort();
-  assert.equal(paths.length, 176);
+  assert.equal(paths.length, 177);
   const documents = await Promise.all(paths.map((path) => readFile(new URL(path, root), "utf8")));
   const expectedFixtures = documents.map((document) => JSON.parse(document));
   const { backend, results } = await evaluate(`(async () => {
@@ -359,10 +359,10 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 176 approved fixtures
   let fixtureRowCount = 0;
   for (let attempt = 0; attempt < 100; attempt++) {
     fixtureRowCount = await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length`);
-    if (fixtureRowCount === 176) break;
+    if (fixtureRowCount === 177) break;
     await delay(50);
   }
-  assert.equal(fixtureRowCount, 176, "Panel 7 must load all 176 fixtures from /api/fixtures");
+  assert.equal(fixtureRowCount, 177, "Panel 7 must load all 177 fixtures from /api/fixtures");
 
   // Filter by R0-arithmetic and run arithmetic-spec-pass-1800-of-20 live in Rust/WASM
   await evaluate(`(() => {
@@ -405,7 +405,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 176 approved fixtures
   assert.equal(confState.wasmResult.arithmetic_gate, "PASS");
   assert.equal(confState.wasmResult.status, null);
 
-  // Run Filtered Suite in Rust/WASM on P05-lifecycle (22 fixtures)
+  // Run Filtered Suite in Rust/WASM on P05-lifecycle (23 fixtures)
   await evaluate(`(() => {
     const search = document.querySelector('#conf-search-input');
     search.value = '';
@@ -417,12 +417,12 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 176 approved fixtures
   for (let attempt = 0; attempt < 100; attempt++) {
     suiteMatched = await evaluate(`(() => {
       const panel = document.querySelector('#panel-conformance');
-      return panel.textContent.includes('Matched: 22/22') && panel.textContent.includes('22 MATCH, 0 MISMATCH');
+      return panel.textContent.includes('Matched: 23/23') && panel.textContent.includes('23 MATCH, 0 MISMATCH');
     })()`);
     if (suiteMatched) break;
     await delay(50);
   }
-  assert.equal(suiteMatched, true, "Filtered suite run for P05-lifecycle must report 22/22 MATCH");
+  assert.equal(suiteMatched, true, "Filtered suite run for P05-lifecycle must report 23/23 MATCH");
 
   // Reloading the index drops fixture text and results read before it.
   await evaluate(`Array.from(document.querySelectorAll('#panel-conformance button')).find((b) => b.textContent === 'Reload Fixture Index').click()`);
@@ -531,7 +531,7 @@ test("Chromium keeps keyboard focus across re-renders, wires tab ARIA and handle
   const evaluate = await openStudio(t);
   // The fixture index loads and announces on its own; wait so it cannot interleave below.
   for (let attempt = 0; attempt < 200; attempt++) {
-    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 166`)) break;
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) break;
     await delay(50);
   }
 

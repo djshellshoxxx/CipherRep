@@ -17,7 +17,7 @@ Targets checked by default:
 
 Note on `cipherrep-sdk` integration tests: `tests/sdk_contract.rs` includes two tests
 (`error_model_matches_contract_v0_json_verbatim` and
-`conformance_run_matches_all_166_checked_in_fixtures`) that read repo-level paths
+`conformance_run_matches_all_checked_in_fixtures`) that read repo-level paths
 `../../sdk/contracts/contract.v0.json` and `../../tests/fixtures`. In the isolated
 workspace (which intentionally omits all repo files outside the 5 extracted crates),
 `cipherrep-sdk` runs:
@@ -67,7 +67,7 @@ FORBIDDEN_OPTIONAL_CRATES = frozenset({
 
 SDK_REPO_DEPENDENT_TESTS = (
     "error_model_matches_contract_v0_json_verbatim",
-    "conformance_run_matches_all_166_checked_in_fixtures",
+    "conformance_run_matches_all_checked_in_fixtures",
 )
 
 # SDK integration test files that read repo-level fixtures as a whole; they run in the normal

@@ -214,9 +214,13 @@ jobs:
           "$RUNNER_TEMP/test_c_abi"
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi_asan"
           "$RUNNER_TEMP/test_c_abi_asan"
-      - name: Python SDK unit and 176-fixture conformance tests
+      - name: Python SDK unit and 177-fixture conformance tests
         run: |
           CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -I -m unittest discover -s sdk/python/cipherrep -v
+      - name: Local native install and Rust source bundle tests
+        run: |
+          python3 -I tools/test_install_native.py
+          python3 -I tools/test_package_rust_sdk.py
       - name: Go format check
         run: |
           out="$(gofmt -l sdk/go examples)"

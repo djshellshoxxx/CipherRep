@@ -19,6 +19,8 @@ Fixture files MUST clearly distinguish arithmetic/mock fixtures from cryptograph
 
 ## Fixture inventory (mock/noncryptographic; counts from `tests/fixtures/`)
 
+This table records the 0.2 additions as they stood then. Later profiles and fixtures are not in it. For current counts, run `tools/validate_schemas.py`, which prints one line per profile.
+
 | profile | directory | fixtures before | added (fixture_version 0.2) | total |
 |---|---|---|---|---|
 | R0-arithmetic | `arithmetic/` | 14 | 7 | 21 |

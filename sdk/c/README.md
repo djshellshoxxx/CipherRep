@@ -42,3 +42,23 @@ gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_abi.c \
   -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$(pwd)/target/debug" -o /tmp/test_c_abi
 /tmp/test_c_abi
 ```
+
+## Local Install (Linux)
+
+Installs the header, shared and static libraries, pkg-config and CMake files into a prefix you choose. The output is UNLICENSED, not for redistribution, and PROVISIONAL / NONCRYPTOGRAPHIC.
+
+```bash
+python3 -I tools/install_native.py --prefix "$HOME/.local/cipherrep"
+export PKG_CONFIG_PATH="$HOME/.local/cipherrep/lib/pkgconfig"
+libdir="$(pkg-config --variable=libdir cipherrep)"
+
+# Shared library
+cc -std=c11 sdk/c/test_c_abi.c $(pkg-config --cflags --libs cipherrep) \
+  -Wl,-rpath,"$libdir" -o /tmp/test_c_abi_shared
+
+# Static library
+cc -std=c11 sdk/c/test_c_abi.c $(pkg-config --cflags cipherrep) "$libdir/libcipherrep_ffi.a" \
+  $(pkg-config --static --libs-only-l cipherrep | sed 's/-lcipherrep_ffi//') -o /tmp/test_c_abi_static
+```
+
+With CMake, pass `-DCMAKE_PREFIX_PATH=$HOME/.local/cipherrep`, then use `find_package(CipherRep 0.1 CONFIG REQUIRED)` and link `CipherRep::cipherrep` or `CipherRep::cipherrep_static`. The shared library has no SONAME.

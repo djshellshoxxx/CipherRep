@@ -122,6 +122,9 @@ func TestLifecycleReplayMatchesLifecycleFixtures(t *testing.T) {
 	}
 	replayed := 0
 	for _, path := range files {
+		if filepath.Base(path) == "life-unknown-member.json" {
+			continue // a typed call has no place for an extra member
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)

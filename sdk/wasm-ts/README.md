@@ -24,7 +24,25 @@ node --test sdk/wasm-ts/test/sdk.test.mjs
 The helper checks the CLI version, builds the locked Rust workspace target and
 writes generated ESM, WASM and declarations to `sdk/wasm-ts/pkg/`. Generated build
 output is untracked; source, Cargo lockfile and the pinned toolchain reproduce it.
-Copy `src/` and generated `pkg/` together when consuming the package externally.
+To use the package outside this repository, build it, then pack and install the tarball locally. It stays private and UNLICENSED, and is PROVISIONAL / NONCRYPTOGRAPHIC.
+
+```sh
+python3 tools/build_wasm.py
+mkdir -p /tmp/cipherrep-dist
+(cd sdk/wasm-ts && npm pack --offline --pack-destination /tmp/cipherrep-dist)
+npm install --offline /tmp/cipherrep-dist/cipherrep-sdk-v0-0.1.0.tgz   # in the consumer project
+```
+
+In Node, resolve the WASM file through the `./wasm` export:
+
+```js
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { loadWasm } from '@cipherrep/sdk-v0';
+
+const wasmPath = createRequire(import.meta.url).resolve('@cipherrep/sdk-v0/wasm');
+await loadWasm({ moduleOrPath: await readFile(wasmPath) });
+```
 
 ## Explicit initialization
 

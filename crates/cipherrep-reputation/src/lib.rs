@@ -11,7 +11,8 @@
 pub mod diversity;
 
 pub use diversity::{
-    DiversityContribution, DiversityEvaluation, DiversityPolicy, Provenance, evaluate_diversity,
+    DiversityContribution, DiversityEvaluation, DiversityPolicy, Provenance,
+    check_native_provenance, evaluate_diversity,
 };
 
 use cipherrep_types::{Outcome, Reason, Status};

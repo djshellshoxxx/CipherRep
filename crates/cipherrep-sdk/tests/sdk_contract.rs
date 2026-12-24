@@ -16,10 +16,10 @@ use cipherrep_sdk::{
     ReplayLookup, ReplayStore, ResourceLimits, RetentionAction, RetentionInput, RetentionState,
     SdkErrorCode, SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim,
     check_freshness, check_policy_binding, conformance_run, conformance_run_bytes,
-    evaluate_diversity, evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release,
-    init, lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document,
-    negotiate_version, negotiate_version_claim, policy_release, validate_credential,
-    verify_presentation,
+    evaluate_diversity, evaluate_pipeline, evaluate_pipeline_with_provenance, evaluate_policy,
+    evaluate_retention, handle_release, init, lifecycle_apply_event, lifecycle_replay, load_policy,
+    load_policy_document, negotiate_version, negotiate_version_claim, policy_release,
+    validate_credential, verify_presentation,
 };
 
 fn default_config() -> ClientConfig {
@@ -1316,4 +1316,90 @@ fn replay_store_answers_agree_between_freshness_and_pipeline() {
     for res in both(1500, &VecReplayStore(vec![String::new()])) {
         assert_eq!(res.unwrap().reason, Some(SdkErrorCode::InvalidEncoding));
     }
+}
+
+#[test]
+fn pipeline_with_provenance_counts_only_native_ratings() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let store = SliceReplayStore(&[]);
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: Vec::new(),
+        ratings: vec![95; 20],
+    };
+    let run = |input: &PipelineInput, provenance: &[Provenance]| {
+        evaluate_pipeline_with_provenance(&handle, &policy, input, provenance, &store).unwrap()
+    };
+    let native = vec![Provenance::Native; 20];
+
+    let pass = run(&input, &native);
+    assert_eq!(pass.status, VerifierStatus::Continue);
+    assert!(pass.mock);
+    assert_eq!(
+        pass.checks_passed,
+        [
+            "version_gate",
+            "policy_binding",
+            "freshness",
+            "native_provenance",
+            "mock_r0_arithmetic"
+        ]
+    );
+    let plain = evaluate_pipeline(&handle, &policy, &input, &store).unwrap();
+    assert!(!plain.checks_passed.iter().any(|c| c == "native_provenance"));
+
+    for &other in Provenance::ALL.iter().filter(|p| !p.is_native()) {
+        let mut mixed = native.clone();
+        mixed[19] = other;
+        for labels in [vec![other; 20], mixed] {
+            let res = run(&input, &labels);
+            assert_eq!(res.status, VerifierStatus::Invalid, "{other:?}");
+            assert_eq!(res.reason, Some(SdkErrorCode::InvalidEligibility));
+            assert!(res.checks_passed.is_empty());
+        }
+    }
+
+    for wrong_length in [&native[..19], &[]] {
+        let res = run(&input, wrong_length);
+        assert_eq!(res.reason, Some(SdkErrorCode::InvalidEncoding));
+    }
+
+    // Provenance is judged before the threshold, and lifecycle before provenance.
+    let imported = vec![Provenance::Imported; 20];
+    let mut low = input.clone();
+    low.ratings = vec![10; 20];
+    assert_eq!(
+        run(&low, &native).reason,
+        Some(SdkErrorCode::PolicyMismatch)
+    );
+    assert_eq!(
+        run(&low, &imported).reason,
+        Some(SdkErrorCode::InvalidEligibility)
+    );
+    low.lifecycle_traces = vec![PipelineLifecycleTrace {
+        machine: LifecycleMachine::Authorization,
+        events: vec!["consumed".to_owned()],
+    }];
+    assert_eq!(
+        run(&low, &imported).reason,
+        Some(SdkErrorCode::InvalidTransition)
+    );
 }

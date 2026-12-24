@@ -30,8 +30,8 @@ use cipherrep_lifecycle::{
 };
 use cipherrep_reputation::{
     DiversityContribution as CoreDiversityContribution, DiversityPolicy as CoreDiversityPolicy,
-    MOCK_MAX_N, Provenance as CoreProvenance, SCALE_MAX, SCALE_MIN, evaluate,
-    evaluate_diversity as core_evaluate_diversity,
+    MOCK_MAX_N, Provenance as CoreProvenance, SCALE_MAX, SCALE_MIN, check_native_provenance,
+    evaluate, evaluate_diversity as core_evaluate_diversity,
 };
 use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
@@ -864,6 +864,8 @@ pub fn conformance_run_bytes(
 /// [`VerifierStatus::Continue`] with `reason: None` and `mock: true` — NEVER
 /// [`VerifierStatus::Valid`]. Cryptographic checks remain blocked by D1/D3/D4.
 ///
+/// Rating provenance is not checked here; see [`evaluate_pipeline_with_provenance`].
+///
 /// The lifecycle gate checks that each trace is a legal path from the initial state. It
 /// does not judge whether the final state is eligible: a legal trace ending in a state
 /// such as `revoked` or `rejected` passes.
@@ -878,6 +880,39 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
     input: &PipelineInput,
+    store: &S,
+) -> Result<VerificationResult, SdkError> {
+    pipeline_inner(handle, policy, input, None, store)
+}
+
+/// [`evaluate_pipeline`] with the native-only provenance rule applied to the counted ratings
+/// (`spec/native-issuance-policy.md`, PROVISIONAL).
+///
+/// `provenance[i]` describes `input.ratings[i]`. The labels are caller-declared and are not
+/// proven; the result stays `mock: true` and is never [`VerifierStatus::Valid`].
+///
+/// The rule runs after the lifecycle gate and before the arithmetic gate: any non-native
+/// label yields `INVALID / INVALID_ELIGIBILITY`. A passing result lists `native_provenance`
+/// in `checks_passed`. A `provenance` length different from the ratings length yields
+/// `INVALID / INVALID_ENCODING`.
+///
+/// # Errors
+/// Returns the same errors as [`evaluate_pipeline`].
+pub fn evaluate_pipeline_with_provenance<S: ReplayStore + ?Sized>(
+    handle: &ClientHandle,
+    policy: &PolicyHandle,
+    input: &PipelineInput,
+    provenance: &[Provenance],
+    store: &S,
+) -> Result<VerificationResult, SdkError> {
+    pipeline_inner(handle, policy, input, Some(provenance), store)
+}
+
+fn pipeline_inner<S: ReplayStore + ?Sized>(
+    handle: &ClientHandle,
+    policy: &PolicyHandle,
+    input: &PipelineInput,
+    provenance: Option<&[Provenance]>,
     store: &S,
 ) -> Result<VerificationResult, SdkError> {
     if input.version.critical_fields.len() > handle.max_list_length {
@@ -1036,6 +1071,9 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     {
         return Ok(invalid_enc());
     }
+    if provenance.is_some_and(|p| p.len() != input.ratings.len()) {
+        return Ok(invalid_enc());
+    }
 
     // 5. Validate optional lifecycle traces (P05) up front
     let mut lifecycle_outcomes = Vec::with_capacity(input.lifecycle_traces.len());
@@ -1054,6 +1092,14 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             }
             _ => return Ok(invalid_enc()),
         }
+    }
+
+    // The core runs these after its own gates and stops at the first rejection, so
+    // provenance follows lifecycle and precedes arithmetic.
+    if let Some(labels) = provenance {
+        lifecycle_outcomes.push(check_native_provenance(
+            labels.iter().map(|&p| core_provenance(p)),
+        ));
     }
 
     let verifier_input = VerifierGateInput {
@@ -1081,6 +1127,9 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         ];
         if !input.lifecycle_traces.is_empty() {
             passed.push("lifecycle".to_owned());
+        }
+        if provenance.is_some() {
+            passed.push("native_provenance".to_owned());
         }
         passed.push("mock_r0_arithmetic".to_owned());
         passed
@@ -1174,6 +1223,16 @@ pub fn evaluate_retention(
     })
 }
 
+fn core_provenance(provenance: Provenance) -> CoreProvenance {
+    match provenance {
+        Provenance::Native => CoreProvenance::Native,
+        Provenance::Imported => CoreProvenance::Imported,
+        Provenance::Legacy => CoreProvenance::Legacy,
+        Provenance::External => CoreProvenance::External,
+        Provenance::Wrapped => CoreProvenance::Wrapped,
+    }
+}
+
 /// Evaluate `P11-diversity-confidence` candidate relationship-diversity metrics and
 /// native-issuance eligibility (`spec/relationship-diversity-confidence.md`,
 /// `spec/native-issuance-policy.md`, PROVISIONAL).
@@ -1239,13 +1298,7 @@ pub fn evaluate_diversity(
         if !is_safe_int(contrib.rating) {
             return Ok(invalid_enc());
         }
-        let core_prov = match contrib.provenance {
-            Provenance::Native => CoreProvenance::Native,
-            Provenance::Imported => CoreProvenance::Imported,
-            Provenance::Legacy => CoreProvenance::Legacy,
-            Provenance::External => CoreProvenance::External,
-            Provenance::Wrapped => CoreProvenance::Wrapped,
-        };
+        let core_prov = core_provenance(contrib.provenance);
         core_contribs.push(CoreDiversityContribution {
             counterparty_id: contrib.counterparty_id.as_str(),
             rating: contrib.rating,

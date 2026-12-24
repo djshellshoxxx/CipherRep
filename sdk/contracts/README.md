@@ -18,7 +18,7 @@ Files:
 
 The [Rust facade](../../crates/cipherrep-sdk) is the public reference implementation for noncryptographic behavior. Bindings delegate to that facade directly or through the C ABI. Independent evaluators serve the conformance suite.
 
-- The **C ABI** is the portable base. Python and Go bind to it. Python uses a C-ABI-backed extension; Go uses cgo over the C ABI.
+- The **C ABI** is the portable base. Python and Go bind to it. Python uses a `ctypes` loader; Go uses cgo.
 - **WASM/TypeScript** uses a generated WebAssembly binding over the Rust facade under [ADR-0011](../../docs/adr/0011-rust-wasm-binding.md).
 - **Rust** is the reference crate that exposes the core API directly.
 - **EVM verifier** is an optional interface stub only. It is blocked until D3 selects a suite that is verifiable on-chain.
@@ -93,7 +93,7 @@ Contract 0.2.0 adds operations and optional fields only. Three original operatio
 
 ## Stability policy
 
-- **No unstable internal types as public API.** Types from the Rust core that are not listed in `contract.v0.json` are not exported to any binding. Bindings expose only contract types.
+- **No unstable internal types as public API.** Types from the Rust core are not exported to any binding. Bindings expose contract types and the helpers listed in `helperSymbols`.
 - **Semver rules.** Major: changes cryptographic meaning, removes an operation or error code, or changes a type shape. Minor: compatible additions only (new optional fields, new non-critical operations, new codes flagged `proposed`). Patch: documentation and non-behavioral fixes.
 - **Critical fields.** An unknown critical field is rejected with `UNSUPPORTED_CRITICAL_FIELD`; it is never ignored. Version is checked before critical fields.
 - **No global state.** Every operation depends only on its arguments and explicit handles.

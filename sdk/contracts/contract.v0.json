@@ -1585,7 +1585,7 @@
     "cAbi": {
       "outBuffers": "Caller-allocated out buffers with capacity in and length out; or library-allocated buffers released only by the matching explicit free function. Each function documents which applies.",
       "handles": "Opaque handles only; no struct layout is exposed. Handle use after free is undefined behavior at the ABI level and must be rejected by the Rust core where detectable.",
-      "errorStrings": "No secret material in error text. Error details are copied into caller-owned buffers."
+      "errorStrings": "No secret material in error text. The only error text is the static code, category and status labels owned by the library."
     },
     "threadSafety": "Each handle is not thread-safe unless a target document says otherwise. Shared immutable policy handles may be read concurrently. No implicit locking is promised.",
     "globalState": "None. No process-wide initialization, registries or caches; every operation depends only on its arguments and explicit handles.",

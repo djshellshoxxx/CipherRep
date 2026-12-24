@@ -19,7 +19,8 @@ Checks the language-neutral SDK contract under sdk/contracts/:
   * targetOverrides only narrow an operation (add blockers); the effective status per
     target is checked against that target's operation table row.
   * every target doc in sdk/contracts/targets/ has the required sections and one table row
-    per operation whose status and blocker cells match the effective contract status.
+    per operation whose status and blocker cells match the effective contract status. A
+    non-evm target doc must not claim that no crate, package, module or header exists.
 Exit status is 1 on any finding (fail closed). Use --root DIR to validate a copy, for
 mutation tests. Contains no cryptographic code.
 """
@@ -410,6 +411,7 @@ def check_contract(root, findings):
     return contract
 
 
+STALE_ABSENCE_RE = re.compile(r"No (crate|package|module|header)\b[^.]*exists")
 ROW_RE = re.compile(r"^\|\s*`([a-z_]+)`\s*\|([^|\n]*)\|([^|\n]*)\|\s*$", re.M)
 
 
@@ -445,6 +447,8 @@ def check_targets(root, contract, findings):
                     findings.append(f"{rel}: row for `{oid}` blockers {sorted(got)} do not match contract {sorted(want_blockers)}")
             elif cell_blockers != "none" or want_blockers:
                 findings.append(f"{rel}: row for `{oid}` must show no blockers")
+        if name != "evm" and STALE_ABSENCE_RE.search(text):
+            findings.append(f"{rel}: claims that a shipped crate, package, module or header does not exist")
         if "CONTRACT-ONLY" not in text:
             findings.append(f"{rel}: must state maturity label CONTRACT-ONLY")
 

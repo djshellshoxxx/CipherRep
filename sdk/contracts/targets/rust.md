@@ -1,6 +1,6 @@
 # Target: Rust (reference)
 
-Status: CONTRACT-ONLY. No crate exists on `main`. This document defines the reference mapping that every other target binds to.
+Status: PROVISIONAL / NONCRYPTOGRAPHIC implementation at [crates/cipherrep-sdk](../../../crates/cipherrep-sdk). Contract maturity: CONTRACT-ONLY.
 
 Contract source: [contract.v0.json](../contract.v0.json). Architecture: [README](../README.md).
 
@@ -26,9 +26,10 @@ Contract source: [contract.v0.json](../contract.v0.json). Architecture: [README]
 
 ## Packaging
 
-- Proposed: one reference crate that exposes the contract types and operations, plus the CR-ENG-002 module manifest (`cipherrep.module.json`). Crate names are not final; the module map proposes up to eight crates and conflicts with `crates/README.md` (not reconciled).
-- Pure Rust, no network, no environment reads, no filesystem access in the public API. Capabilities (clock, entropy, storage) are passed in explicitly.
-- Dependencies must be declared; test-only dependencies must not leak into the runtime closure.
+- The crate is `cipherrep-sdk`, a member of the repository workspace, with a CR-ENG-002 module manifest ([cipherrep.module.json](../../../crates/cipherrep-sdk/cipherrep.module.json)). Publication is disabled and the code is `UNLICENSED`.
+- [package_rust_sdk.py](../../../tools/package_rust_sdk.py) writes a source archive of the crate and its workspace dependencies for local consumers.
+- No network, environment reads or filesystem access in the public API. Capabilities are passed in explicitly.
+- Besides the contract operations, the crate has the helpers listed under `helperSymbols`. `evaluate_pipeline_with_provenance` is an additive Rust-only helper.
 
 ## Type mapping
 
@@ -44,7 +45,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Architecture: [README]
 | `list:T` | `Vec<T>` |
 | `ref:T` | the named struct from the contract |
 
-Contract types are the only public types. Internal core types are not re-exported.
+Public types are the contract types and the facade's helper types. Internal core types are not re-exported.
 
 ## Error mapping
 
@@ -69,7 +70,8 @@ Contract types are the only public types. Internal core types are not re-exporte
 
 ## Supported platforms
 
-- Declared target (not tested): native Linux, Windows and macOS; `wasm32-unknown-unknown` for the browser binding source. No platform has evidence yet.
+- The [CI workflow](../../../.github/workflows/rust-ci.yml) builds and tests the workspace on `ubuntu-latest` with the toolchain in `rust-toolchain.toml`, and builds the `wasm32-unknown-unknown` binding.
+- No evidence for Windows, macOS or other platforms.
 
 ## Blocked
 
@@ -80,5 +82,6 @@ Contract types are the only public types. Internal core types are not re-exporte
 
 ## Conformance harness
 
-- The Rust runner executes every fixture under `tests/fixtures/` (arithmetic, freshness, lifecycle, policy, version-gate, schema) and produces the reference status and reason per fixture.
+- The `cipherrep-conformance` runner executes the fixtures under `tests/fixtures/` and produces the reference status and reason per fixture.
+- The facade tests [sdk_contract.rs](../../../crates/cipherrep-sdk/tests/sdk_contract.rs) and [typed_fixture_parity.rs](../../../crates/cipherrep-sdk/tests/typed_fixture_parity.rs) run the checked-in fixtures through `conformance_run` and the typed operations.
 - Other targets must report the same status and reason for every fixture. The Rust output is the expected value.

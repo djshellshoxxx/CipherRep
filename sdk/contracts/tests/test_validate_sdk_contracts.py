@@ -226,6 +226,11 @@ class ContractFixture(unittest.TestCase):
         self.mutate_contract(lambda c: c["types"]["GateResult"]["fields"]["status"].update(typo=True))
         self.assertFinding("unexpected key 'typo'")
 
+    # R13: no target doc may deny a shipped implementation
+    def test_stale_absence_claim_fails(self):
+        self.mutate_text("sdk/contracts/targets/rust.md", "## Operations", "No crate exists on `main`.\n\n## Operations")
+        self.assertFinding("rust.md: claims that a shipped crate")
+
 
 if __name__ == "__main__":
     unittest.main()

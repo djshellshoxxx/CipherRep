@@ -11,11 +11,12 @@ export const SdkError = sdk.CipherRepError;
 export const loadWasm = sdk.loadWasm;
 export const parseStrictIJson = sdk.parseStrictIJson;
 
-const INITIAL_STATES = Object.freeze({ authorization: "created", contribution: "submitted", snapshot: "collecting", presentation: "requested" });
 const policyClientMap = new WeakMap();
 const releasedHandles = new WeakSet();
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isLiveSdkErr = (e) => e instanceof SdkError && !e.message.includes("already freed");
+const isBlockedSdkErr = (e) => e instanceof SdkError && e.code === "CAPABILITY_UNAVAILABLE" && e.blockedBy.length > 0;
+const blockedLifecycleEnvelope = (err, fixture_id) => buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", status: "INDETERMINATE", reason: err.code, blocked: true, blockedBy: [...err.blockedBy], final_state: null, note: err.message });
 
 export const buildMockEnvelope = ({ fixture_id = null, ...rest } = {}) => ({
   banner: MOCK_BANNER, mode: "MOCK", crypto: "none", suite_id: null, schema: MOCK_SCHEMA, fixture_id, ...rest,
@@ -58,21 +59,14 @@ export function negotiate_version(handle, claim, { fixture_id = null } = {}) {
 }
 export const negotiateVersion = negotiate_version;
 
+/** A complete synthetic policy document for demos, built before any SDK call. */
+export const mockPolicyDocument = (overrides = {}) => JSON.stringify({ policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100, ...overrides });
+
+// The document reaches the Rust strict parser as given (ADR-0011): no parsing or defaults here.
 export function load_policy(handle, document) {
   const rawInput = isObj(document) && document.encoding === "json-utf8" ? document.document : (typeof document === "string" || document instanceof Uint8Array ? document : null);
   if (rawInput === null) throw new SdkError("INVALID_ENCODING", "INVALID_ENCODING", "PolicyDocument must use encoding 'json-utf8'");
-  let policyHandle;
-  try {
-    policyHandle = sdk.loadPolicy(handle, rawInput);
-  } catch (err) {
-    if (!isLiveSdkErr(err) || err.code !== "INVALID_INPUT") throw err;
-    const byteLength = typeof rawInput === "string" ? new TextEncoder().encode(rawInput).byteLength : rawInput.byteLength;
-    if (byteLength > handle.limits.maxInputBytes) throw err;
-    const parsed = sdk.parseStrictIJson(rawInput);
-    const defaults = { policy_id: "policy-unspecified", domain_id: "marketplace.trade", audience_id: "verifier-1", allowed_suites: ["suite-a"], threshold: 90, minimum_count: 1, max_snapshot_age: 100 };
-    if (!isObj(parsed) || Object.keys(defaults).every((key) => Object.hasOwn(parsed, key))) throw err;
-    policyHandle = sdk.loadPolicy(handle, JSON.stringify({ ...defaults, ...parsed }));
-  }
+  const policyHandle = sdk.loadPolicy(handle, rawInput);
   policyClientMap.set(policyHandle, handle);
   return { policyHandle, policyId: policyHandle.policyId };
 }
@@ -140,27 +134,30 @@ export function check_freshness(handle, { now, verifier, presentation, challenge
 }
 export const checkFreshness = check_freshness;
 
+// A trace always starts at the machine's initial state, which only Rust knows.
+function replayLifecycle(handle, { machine, events, currentState }, fixture_id) {
+  const invalid = (reason) => buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason, sdk_error_alias: reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
+  if (currentState !== undefined && currentState !== null) return invalid("INVALID_INPUT");
+  try {
+    const res = sdk.lifecycleReplay(handle, machine, events);
+    return res.status === "CONTINUE"
+      ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
+      : invalid(res.reason);
+  } catch (err) {
+    if (isBlockedSdkErr(err)) return blockedLifecycleEnvelope(err, fixture_id);
+    if (isLiveSdkErr(err)) return invalid(err.code);
+    throw err;
+  }
+}
+
 export function lifecycle_apply_event(handle, input, { fixture_id = null } = {}) {
   if (!isObj(input) || typeof input.machine !== "string") return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: "INVALID_ENCODING" });
-  if (Array.isArray(input.events)) {
-    if ((input.machine === "authorization" || input.machine === "contribution") && !input.currentState) {
-      const res = sdk.conformanceRun(handle, "P05-lifecycle", JSON.stringify({ fixture_id: fixture_id || "lc", input: { machine: input.machine, events: input.events } }));
-      return res.status === "CONTINUE"
-        ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
-        : buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: res.reason, sdk_error_alias: res.reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
-    }
-    let state = typeof input.currentState === "string" ? input.currentState : INITIAL_STATES[input.machine];
-    for (const ev of input.events) {
-      const step = lifecycle_apply_event(handle, { machine: input.machine, currentState: state, event: ev }, { fixture_id });
-      if (step.lifecycle_gate !== "CONTINUE") return step;
-      state = step.final_state;
-    }
-    return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: state, nextState: state, idempotentReplay: false, reason: null });
-  }
+  if (Array.isArray(input.events)) return replayLifecycle(handle, input, fixture_id);
   try {
     const res = sdk.lifecycleApplyEvent(handle, { machine: input.machine, currentState: input.currentState, event: input.event });
     return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.nextState, nextState: res.nextState, idempotentReplay: res.idempotentReplay, reason: null });
   } catch (err) {
+    if (isBlockedSdkErr(err)) return blockedLifecycleEnvelope(err, fixture_id);
     if (isLiveSdkErr(err)) {
       const reason = err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? "DUPLICATE_AUTHORIZATION" : err.code === "INVALID_TRANSITION" ? "INVALID_TRANSITION" : "INVALID_ENCODING";
       return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, rejected_at_state: input.currentState, rejected_event: input.event, reason, sdk_error_alias: err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? err.code : null });
@@ -170,8 +167,19 @@ export function lifecycle_apply_event(handle, input, { fixture_id = null } = {})
 }
 export const lifecycleApplyEvent = lifecycle_apply_event;
 
-export const getAllowedLifecycleEvents = (handle, machine, currentState, candidateEvents) =>
-  candidateEvents.filter((ev) => { try { sdk.lifecycleApplyEvent(handle, { machine, currentState, event: ev }); return true; } catch { return false; } });
+export function getAllowedLifecycleEvents(handle, machine, currentState, candidateEvents) {
+  const allowed = [];
+  for (const event of candidateEvents) {
+    try {
+      sdk.lifecycleApplyEvent(handle, { machine, currentState, event });
+      allowed.push(event);
+    } catch (err) {
+      if (isBlockedSdkErr(err)) return { allowed: [], blockedBy: [...err.blockedBy] };
+      if (!isLiveSdkErr(err) || (err.code !== "INVALID_TRANSITION" && err.code !== "AUTHORIZATION_ALREADY_CONSUMED")) throw err;
+    }
+  }
+  return { allowed, blockedBy: [] };
+}
 
 export function verify_presentation(handle, policyHandle, input, { fixture_id = null } = {}) {
   const checksPassed = [];
@@ -214,6 +222,25 @@ export function evaluatePipeline(handle, policyHandle, input, seenChallenges = [
     blocked: cont,
     blockedBy: cont ? ["D3", "D4"] : [],
     gate_pending: cont ? ["D3", "D4"] : null,
+  });
+}
+
+// P11 candidate metrics. A pass is CONTINUE with owner gates open, never a score.
+export function evaluateDiversity(handle, input, { fixture_id = null } = {}) {
+  const res = sdk.evaluateDiversity(handle, input);
+  const cont = res.status === "CONTINUE";
+  return buildMockEnvelope({
+    fixture_id,
+    contract: "P11-diversity-confidence",
+    diversity_gate: cont ? "CONTINUE" : "INVALID",
+    status: cont ? null : res.status,
+    reason: res.reason,
+    uniqueCounterparties: res.uniqueCounterparties,
+    repeatCounterparties: res.repeatCounterparties,
+    saturatedDepth: res.saturatedDepth,
+    totalRatings: res.totalRatings,
+    authorizesClaim: false,
+    ...(cont ? { blocked: true, blockedBy: ["D1", "D3", "D4"], gate_pending: ["D1", "D3", "D4"] } : {}),
   });
 }
 

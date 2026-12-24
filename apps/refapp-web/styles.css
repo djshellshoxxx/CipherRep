@@ -13,7 +13,8 @@
   --studio-gap-bg: #292010;
   --studio-focus: var(--cdl-secondary);
   --studio-input-bg: #0b0e13;
-  --studio-on-primary: #ffffff;
+  --studio-on-primary: #0e1116;
+  --studio-control-border: #6b7484;
 }
 
 [data-theme="light"] {
@@ -36,6 +37,7 @@
   --studio-focus: #0a6370;
   --studio-input-bg: #ffffff;
   --studio-on-primary: #ffffff;
+  --studio-control-border: #6b7686;
 }
 
 [data-theme="high-contrast"] {
@@ -58,6 +60,7 @@
   --studio-focus: #ffff00;
   --studio-input-bg: #000000;
   --studio-on-primary: #000000;
+  --studio-control-border: #ffffff;
 }
 
 *,
@@ -209,7 +212,7 @@ kbd {
   align-items: center;
   gap: 6px;
   padding: 4px;
-  border: 1px solid var(--cdl-border);
+  border: 1px solid var(--studio-control-border);
   border-radius: 8px;
   background: var(--cdl-bg);
 }
@@ -325,7 +328,7 @@ kbd {
   align-items: center;
   min-height: 44px;
   padding: 8px 14px;
-  border: 1px solid var(--cdl-border);
+  border: 1px solid var(--studio-control-border);
   border-radius: 6px;
   background: var(--cdl-bg);
   color: var(--cdl-text);
@@ -344,6 +347,10 @@ kbd {
   background: var(--cdl-primary);
   border-color: var(--cdl-primary);
   color: var(--studio-on-primary);
+}
+
+.shortcut-bar[hidden] {
+  display: none;
 }
 
 .shortcut-bar {
@@ -476,7 +483,7 @@ kbd {
   width: 100%;
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid var(--cdl-border);
+  border: 1px solid var(--studio-control-border);
   border-radius: 6px;
   background: var(--studio-input-bg);
   color: var(--cdl-text);
@@ -485,6 +492,10 @@ kbd {
 
 .field-range {
   padding: 0;
+}
+
+.field-input[aria-invalid="true"] {
+  border: 2px solid var(--studio-danger);
 }
 
 .conf-textarea {
@@ -529,7 +540,7 @@ kbd {
   min-height: 44px;
   padding: 8px 14px;
   border-radius: 6px;
-  border: 1px solid var(--cdl-border);
+  border: 1px solid var(--studio-control-border);
   font: 600 14px/1.2 var(--cdl-font);
   cursor: pointer;
 }
@@ -779,6 +790,16 @@ kbd {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* System colours replace the fills, so keep selection visible with a border. */
+@media (forced-colors: active) {
+  .nav-tab[aria-selected="true"],
+  .theme-btn[aria-pressed="true"],
+  .btn[aria-pressed="true"],
+  .btn[aria-current="step"] {
+    border: 3px solid Highlight;
   }
 }
 

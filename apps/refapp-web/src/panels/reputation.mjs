@@ -5,13 +5,132 @@
 import {
   init,
   load_policy,
+  mockPolicyDocument,
   evaluate_policy,
+  evaluateDiversity,
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
 
 const PRESETS = ["DS-001", "DS-002", "DS-003", "DS-004", "DS-020"];
+
+const DIVERSITY_FIELDS = [
+  ["minUniqueCounterparties", "Minimum unique counterparties"],
+  ["repeatK", "Repeat threshold k"],
+  ["minRepeatCounterparties", "Minimum repeat counterparties"],
+  ["perCounterpartyCap", "Per-counterparty cap"],
+  ["minSaturatedDepth", "Minimum saturated depth"],
+  ["minTotalRatings", "Minimum total ratings"],
+];
+
+const nativeRows = (ids, ratings) => ids.flatMap((id) => ratings.map((r) => `${id},${r},native`)).join("\n");
+
+/** Synthetic inputs copied from P11 fixtures. The policy values are test data, not advice. */
+export const DIVERSITY_PRESETS = Object.freeze([
+  {
+    label: "20 counterparties x 5",
+    fixture_id: "div-balanced-20x5-continue",
+    rows: nativeRows(Array.from({ length: 20 }, (_, i) => `cp-${String(i + 1).padStart(2, "0")}`), [80, 85, 90, 95, 100]),
+    policy: { minUniqueCounterparties: 20, repeatK: 2, minRepeatCounterparties: 20, perCounterpartyCap: 5, minSaturatedDepth: 100, minTotalRatings: 100 },
+  },
+  {
+    label: "1 counterparty x 100",
+    fixture_id: "div-concentrated-1x100-policy-mismatch",
+    rows: nativeRows(["cp-only"], Array(100).fill(95)),
+    policy: { minUniqueCounterparties: 5, repeatK: 2, minRepeatCounterparties: 1, perCounterpartyCap: 5, minSaturatedDepth: 20, minTotalRatings: 20 },
+  },
+]);
+
+/** One `counterpartyId,rating,provenance` row per line. Identifiers are not trimmed; Rust judges the values. */
+export function parseContributions(text) {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    const [counterpartyId, rating = "", ...rest] = line.split(",");
+    return {
+      counterpartyId,
+      rating: /^-?\d+$/.test(rating.trim()) ? Number(rating.trim()) : Number.NaN,
+      provenance: rest.join(",").trim(),
+    };
+  });
+}
+
+function createDiversitySection(announce) {
+  const rowsInput = el("textarea", { id: "rep-div-rows", class: "field-input conf-textarea", rows: "6" });
+  const policyInputs = DIVERSITY_FIELDS.map(([key]) => el("input", { id: `rep-div-${key}`, type: "number", class: "field-input" }));
+  const metrics = el("div");
+  const resultBox = el("div", { class: "result-panel" });
+
+  function run(fixtureId = null) {
+    clearNode(metrics);
+    const policy = Object.fromEntries(DIVERSITY_FIELDS.map(([key], i) => [key, intField(policyInputs[i])]));
+    const handle = init({ supportedMajor: 1, capabilities: ["mock-eval"], limits: { maxInputBytes: 65536, maxListLength: 1024 } });
+    let envelope;
+    try {
+      envelope = evaluateDiversity(handle, { contributions: parseContributions(rowsInput.value), policy }, { fixture_id: fixtureId });
+    } catch (err) {
+      renderSdkError(resultBox, err);
+      markInvalidFields(policyInputs, true);
+      announce(`Input rejected: ${err.code}`);
+      return;
+    } finally {
+      handle_release(handle);
+    }
+
+    // The SDK reports zero counts for input it could not decode, so none are shown then.
+    const undecoded = envelope.reason === "INVALID_ENCODING";
+    markInvalidFields(policyInputs, undecoded);
+    if (!undecoded) {
+      metrics.appendChild(
+        el("dl", { class: "kv-grid" }, [
+          ["Unique counterparties", envelope.uniqueCounterparties],
+          ["Repeat counterparties", envelope.repeatCounterparties],
+          ["Saturated depth", envelope.saturatedDepth],
+          ["Total ratings", envelope.totalRatings],
+        ].flatMap(([term, value]) => [el("dt", { text: term }), el("dd", { text: value })]))
+      );
+    }
+    renderEnvelopeResult(resultBox, envelope, { heading: "P11 Diversity Gate Output" });
+    announce(`diversity_gate ${envelope.diversity_gate}${envelope.reason ? ` ${envelope.reason}` : ""}`);
+  }
+
+  return el("div", { class: "card", id: "rep-diversity-section" }, [
+    el("h3", { text: "Counterparty Diversity Candidate Metrics (P11, evaluateDiversity)" }),
+    el("p", {
+      class: "muted",
+      text: "Candidate integer counts over synthetic rows. Not a score, a fraud probability or evidence of independence. A pass is diversity_gate: CONTINUE with D1, D3 and D4 open. Enter your own policy values or load a synthetic preset; no policy is recommended.",
+    }),
+    el(
+      "div",
+      { class: "button-row", role: "group", "aria-label": "Synthetic diversity presets" },
+      DIVERSITY_PRESETS.map((preset) =>
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: `Synthetic preset: ${preset.label}`,
+          onClick: () => {
+            rowsInput.value = preset.rows;
+            DIVERSITY_FIELDS.forEach(([key], i) => { policyInputs[i].value = String(preset.policy[key]); });
+            run(preset.fixture_id);
+          },
+        })
+      )
+    ),
+    el("div", { class: "form-grid" }, [
+      el("div", { class: "field-group field-span" }, [
+        el("label", { for: "rep-div-rows", text: "Contributions (one counterpartyId,rating,provenance per line)" }),
+        rowsInput,
+      ]),
+      ...DIVERSITY_FIELDS.map(([key, label], i) =>
+        el("div", { class: "field-group" }, [el("label", { for: `rep-div-${key}`, text: label }), policyInputs[i]])
+      ),
+    ]),
+    el("div", { class: "button-row" }, [
+      el("button", { type: "button", class: "btn btn-primary", text: "Evaluate P11 Diversity Gate", onClick: () => run() }),
+    ]),
+    metrics,
+    resultBox,
+  ]);
+}
 
 export function initReputationPanel(container, announce) {
   const ratingsInput = el("input", {
@@ -54,8 +173,8 @@ export function initReputationPanel(container, announce) {
 
   function evaluateCurrent() {
     const ratings = parseRatings(ratingsInput.value);
-    const threshold = Number(thresholdInput.value);
-    const minimum_count = Number(minCountInput.value);
+    const threshold = intField(thresholdInput);
+    const minimum_count = intField(minCountInput);
 
     const handle = init({
       supportedMajor: 1,
@@ -66,10 +185,10 @@ export function initReputationPanel(container, announce) {
     try {
       const { policyHandle } = load_policy(handle, {
         encoding: "json-utf8",
-        document: JSON.stringify({
+        document: mockPolicyDocument({
           policy_id: "r0-studio-policy",
-          threshold: Number.isInteger(threshold) ? threshold : 90,
-          minimum_count: Number.isInteger(minimum_count) ? minimum_count : 1,
+          threshold,
+          minimum_count,
         }),
       });
       try {
@@ -81,11 +200,19 @@ export function initReputationPanel(container, announce) {
       } finally {
         handle_release(policyHandle);
       }
+    } catch (err) {
+      renderSdkError(outputBox, err);
+      clearNode(mathSummary);
+      clearNode(disclosureCard);
+      markInvalidFields([thresholdInput, minCountInput], true);
+      announce(`Input rejected: ${err.code}`);
+      return;
     } finally {
       handle_release(handle);
     }
 
-    renderMathBreakdown(ratings, threshold, minimum_count, envelope);
+    markInvalidFields([thresholdInput, minCountInput], false);
+    renderMathBreakdown(ratings, minimum_count, envelope);
     renderDisclosureSummary(envelope);
     renderEnvelopeResult(outputBox, envelope, {
       heading: "R0 Threshold Gate Output",
@@ -97,12 +224,9 @@ export function initReputationPanel(container, announce) {
     );
   }
 
-  function renderMathBreakdown(ratings, threshold, minimum_count, envelope) {
+  function renderMathBreakdown(ratings, minimum_count, envelope) {
     clearNode(mathSummary);
     const n = ratings.length;
-    const validIntegers = ratings.every((r) => Number.isInteger(r) && r >= 0 && r <= 100);
-    const s = validIntegers ? ratings.reduce((a, b) => a + b, 0) : null;
-    const required = Number.isInteger(threshold) ? threshold * n : null;
 
     mathSummary.appendChild(el("h3", { text: "Exact Integer Check (Profile R0)" }));
     mathSummary.appendChild(
@@ -115,10 +239,6 @@ export function initReputationPanel(container, announce) {
     const grid = el("dl", { class: "kv-grid" }, [
       el("dt", { text: "Count (N)" }),
       el("dd", { text: `${n} (requires N >= ${minimum_count} and N > 0)` }),
-      el("dt", { text: "Sum (S)" }),
-      el("dd", { text: s !== null ? `${s} (bounds: 0 <= S <= ${100 * n})` : "Invalid integer rating present" }),
-      el("dt", { text: "Required Sum (T * N)" }),
-      el("dd", { text: required !== null ? `${threshold} * ${n} = ${required}` : "Invalid threshold" }),
       el("dt", { text: "Gate Result" }),
       el("dd", {}, [
         badge(
@@ -221,6 +341,7 @@ export function initReputationPanel(container, announce) {
   container.appendChild(mathSummary);
   container.appendChild(disclosureCard);
   container.appendChild(outputBox);
+  container.appendChild(createDiversitySection(announce));
 
   evaluateCurrent();
 }

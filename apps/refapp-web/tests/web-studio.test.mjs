@@ -14,6 +14,7 @@ import {
   init,
   handle_release,
   load_policy,
+  mockPolicyDocument,
   check_freshness,
   createChallengeStore,
   verify_presentation,
@@ -22,10 +23,13 @@ import {
   evaluateRetention,
   evaluate_retention,
   getAllowedLifecycleEvents,
+  lifecycleApplyEvent,
+  evaluateDiversity,
   conformanceRun,
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios } from "../src/scenarios.mjs";
 import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
+import { DIVERSITY_PRESETS, parseContributions } from "../src/panels/reputation.mjs";
 import { validateMockBundle, evaluateFixtureWithWasm } from "../src/panels/conformance.mjs";
 import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
 
@@ -366,7 +370,7 @@ test("SDK handles, dynamic lifecycle transitions, ChallengeStore replay, and D3/
   });
   const { policyHandle } = load_policy(handle, {
     encoding: "json-utf8",
-    document: JSON.stringify({
+    document: mockPolicyDocument({
       policy_id: "p-1",
       domain_id: "d-1",
       audience_id: "a-1",
@@ -377,7 +381,7 @@ test("SDK handles, dynamic lifecycle transitions, ChallengeStore replay, and D3/
   // Dynamic lifecycle transition query via SDK
   assert.deepEqual(
     getAllowedLifecycleEvents(handle, "authorization", "issued", ["issued", "consumed", "expired", "revoked"]),
-    ["consumed", "expired", "revoked"]
+    { allowed: ["consumed", "expired", "revoked"], blockedBy: [] }
   );
 
   // ChallengeStore replay detection
@@ -1140,3 +1144,257 @@ test("W4-AUD-012: symlinked schema dir is rejected with 403 and malformed JSON d
 });
 
 
+
+test("WS-01: snapshot and presentation lifecycle report the B15 block, never CONTINUE or a terminal state", () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 64 } });
+  try {
+    for (const [machine, currentState, event] of [["snapshot", "collecting", "committed"], ["presentation", "requested", "generated"]]) {
+      for (const input of [{ machine, events: [] }, { machine, events: [event] }, { machine, currentState, event }]) {
+        const env = lifecycleApplyEvent(handle, input);
+        assert.equal(env.lifecycle_gate, "INVALID", JSON.stringify(input));
+        assert.equal(env.status, "INDETERMINATE");
+        assert.equal(env.reason, "CAPABILITY_UNAVAILABLE");
+        assert.equal(env.blocked, true);
+        assert.deepEqual(env.blockedBy, ["B15"]);
+        assert.equal(env.final_state, null);
+        assert.equal(validateMockBundle(env).valid, true);
+      }
+      assert.deepEqual(getAllowedLifecycleEvents(handle, machine, currentState, [event]), { allowed: [], blockedBy: ["B15"] });
+    }
+    assert.throws(() => getAllowedLifecycleEvents(handle, "authorization", "nonsense", ["issued"]), SdkError);
+  } finally {
+    handle_release(handle);
+  }
+});
+
+test("WS-05: lifecycle traces are replayed by the SDK from its own initial state", async () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 4 } });
+  const replay = (input) => lifecycleApplyEvent(handle, input);
+  try {
+    assert.equal(replay({ machine: "authorization", events: [] }).final_state, "created");
+    assert.equal(replay({ machine: "contribution", events: [] }).final_state, "submitted");
+    assert.equal(replay({ machine: "authorization", events: ["issued", "consumed"] }).final_state, "consumed");
+    const twice = replay({ machine: "authorization", events: ["issued", "consumed", "consumed"] });
+    assert.equal(twice.reason, "DUPLICATE_AUTHORIZATION");
+    assert.equal(twice.sdk_error_alias, "AUTHORIZATION_ALREADY_CONSUMED");
+    for (const [input, reason] of [
+      [{ machine: "authorization", events: ["nonsense"] }, "INVALID_ENCODING"],
+      [{ machine: "authorization", events: [7] }, "INVALID_ENCODING"],
+      [{ machine: "nonsense", events: [] }, "INVALID_INPUT"],
+      [{ machine: "authorization", events: Array(5).fill("issued") }, "INVALID_INPUT"],
+      [{ machine: "authorization", currentState: "issued", events: ["consumed"] }, "INVALID_INPUT"],
+    ]) {
+      const env = replay(input);
+      assert.equal(env.lifecycle_gate, "INVALID", JSON.stringify(input));
+      assert.equal(env.reason, reason, JSON.stringify(input));
+      assert.equal(env.final_state, null);
+    }
+    const bridge = await readFile(join(APP_DIR, "src", "sdk-bridge.mjs"), "utf8");
+    assert.ok(!bridge.includes("INITIAL_STATES") && !bridge.includes('"P05-lifecycle", JSON.stringify'));
+  } finally {
+    handle_release(handle);
+  }
+});
+
+test("WS-03: load_policy gives the Rust parser the document as written, with no defaults", () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 64 } });
+  try {
+    const complete = mockPolicyDocument();
+    for (const document of [
+      JSON.stringify({ policy_id: "p-partial", threshold: 1 }),
+      complete.replace('{"policy_id"', '{"policy_id":"p-dup","policy_id"'),
+      mockPolicyDocument({ threshold: undefined }),
+    ]) {
+      assert.throws(() => load_policy(handle, { encoding: "json-utf8", document }), SdkError, document);
+      assert.throws(() => load_policy(handle, new TextEncoder().encode(document)), SdkError, document);
+    }
+    handle_release(load_policy(handle, complete).policyHandle);
+  } finally {
+    handle_release(handle);
+  }
+});
+
+test("WS-06: P10 stage badges come only from the SDK checksPassed list", () => {
+  const params = {
+    localMajor: 1, msgMajor: 1, msgMinor: 0, criticalFields: ["policy-id"],
+    verPolicyId: "p-1", verDomainId: "d-1", verAudienceId: "a-1", allowedSuitesText: "suite-a",
+    presPolicyId: "p-1", presDomainId: "d-1", presAudienceId: "a-1", presSuiteId: "suite-a",
+    now: 1500, issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, maxSnapshotAge: 100,
+    challengeId: "c-1", machine: "authorization", events: ["issued"],
+    ratings: Array(20).fill(90), threshold: 90, minimumCount: 20,
+  };
+  const pass = runP10Inspection(params);
+  assert.deepEqual(pass.stages.map((s) => s.badgeText), ["CONTINUE", "CONTINUE", "CONTINUE", "CONTINUE", "PASS -> CONTINUE", "gate_pending: D3, D4"]);
+  assert.equal(pass.haltSummary, null);
+  assert.equal(runP10Inspection({ ...params, machine: "none" }).stages[3].badgeText, "SKIPPED");
+
+  // A rating that fails encoding used to leave every earlier stage marked CONTINUE.
+  for (const change of [{ ratings: [101] }, { presPolicyId: "other" }, { events: ["issued", "consumed", "consumed"] }]) {
+    const halted = runP10Inspection({ ...params, ...change });
+    assert.ok(halted.stages.every((s) => s.badgeText === "not reported"), JSON.stringify(change));
+    assert.equal(halted.haltSummary, `SDK halted: ${halted.envelope.status} / ${halted.envelope.reason}`);
+  }
+});
+
+test("WS-07: diversity presets match their P11 fixtures and envelopes stay mock-only", async () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 1024 } });
+  try {
+    for (const preset of DIVERSITY_PRESETS) {
+      const fixture = JSON.parse(await readFile(join(REPO_ROOT, "tests", "fixtures", "diversity", `${preset.fixture_id}.json`), "utf8"));
+      const contributions = parseContributions(preset.rows);
+      assert.deepEqual(contributions, fixture.input.contributions.map((c) => ({ counterpartyId: c.counterparty_id, rating: c.rating, provenance: c.provenance })));
+      const env = evaluateDiversity(handle, { contributions, policy: preset.policy });
+      assert.equal(env.diversity_gate, fixture.expected.status);
+      assert.equal(env.reason, fixture.expected.reason ?? null);
+      assert.equal(env.status, fixture.expected.status === "CONTINUE" ? null : fixture.expected.status);
+      assert.equal(env.authorizesClaim, false);
+      assert.deepEqual(env.gate_pending, env.diversity_gate === "CONTINUE" ? ["D1", "D3", "D4"] : undefined);
+      assert.equal(validateMockBundle(JSON.stringify(env)).valid, true);
+    }
+    const [balanced] = DIVERSITY_PRESETS;
+    const env = evaluateDiversity(handle, { contributions: parseContributions("cp-01,,native"), policy: balanced.policy });
+    assert.equal(env.reason, "INVALID_ENCODING");
+    assert.equal(validateMockBundle(env).valid, true);
+  } finally {
+    handle_release(handle);
+  }
+});
+
+test("apps-1: the bundle validator rejects unknown keys and nested overclaims", () => {
+  const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER };
+  const forged = [
+    { ...header, verified: true, result: "VALID", signature: "ok" },
+    { ...header, verifier_result: "VALID" },
+    { ...header, authorizesClaim: true },
+    { ...header, summary: { status: ["VALID"], mode: "PRODUCTION" } },
+    { ...header, summary: { status: "ACCEPTED" } },
+    { ...header, summary: { mode: "PRODUCTION" } },
+    { ...header, summary: { authorizesClaim: true } },
+    { ...header, summary: { status: "ACTIVE" } },
+    { ...header, scenario_count: 1, scenarios: [{ id: "x", verified: true, envelope: { ...header } }] },
+    { ...header, results: [{ verified: true }] },
+  ];
+  for (const bundle of forged) {
+    assert.equal(validateMockBundle(JSON.stringify(bundle)).valid, false, JSON.stringify(bundle));
+  }
+});
+
+function rawHostGet(port, path, headers, setHost = true) {
+  return new Promise((resolvePromise, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, headers, setHost }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolvePromise({ statusCode: res.statusCode, type: res.headers["content-type"], body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function withStudioServer(fn) {
+  const server = createStudioServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    await fn(server.address().port);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+}
+
+test("apps-5: only loopback Host names with the bound port are answered", async () => {
+  await withStudioServer(async (port) => {
+    for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `LocalHost:${port}`, `[::1]:${port}`]) {
+      assert.equal((await rawHostGet(port, "/api/fixtures", { Host: host })).statusCode, 200, host);
+    }
+    for (const host of [`attacker.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, `localhost.attacker.example:${port}`]) {
+      for (const path of ["/", "/api/fixtures", "/api/fixture/arithmetic/arithmetic-spec-pass-1800-of-20.json", "/src/app.mjs", "/sdk/wasm-ts/src/index.mjs"]) {
+        assert.equal((await rawHostGet(port, path, { Host: host })).statusCode, 403, `${host} ${path}`);
+      }
+    }
+    assert.equal((await rawHostGet(port, "/", {}, false)).statusCode, 400, "HTTP/1.1 without Host");
+  });
+});
+
+test("error pages carry the CDL identity for navigation and stay plain text for other callers", async () => {
+  await withStudioServer(async (port) => {
+    const host = `127.0.0.1:${port}`;
+    const page = await rawHostGet(port, "/nope.html", { Host: host, Accept: "text/html,*/*" });
+    assert.equal(page.statusCode, 403);
+    assert.match(page.type, /^text\/html/);
+    for (const part of ["<svg ", "https://djshellshoxxx.github.io/circuitdriftlabs/\"", "https://djshellshoxxx.github.io/circuitdriftlabs/#projects\"", "/branding/cdl-theme.css"]) {
+      assert.ok(page.body.includes(part), part);
+    }
+    const api = await rawHostGet(port, "/api/fixture/arithmetic/missing.json", { Host: host, Accept: "*/*" });
+    assert.equal(api.statusCode, 404);
+    assert.match(api.type, /^text\/plain/);
+    assert.equal(api.body, "Not Found");
+  });
+});
+
+test("apps-6: the fixture catalog shows files added to and removed from a profile directory", async () => {
+  const name = `zz-catalog-${process.pid}.json`;
+  const file = join(REPO_ROOT, "tests", "fixtures", "arithmetic", name);
+  await withStudioServer(async (port) => {
+    const listed = async () => JSON.parse((await rawHttpGet(port, "/api/fixtures")).body).fixtures.some((f) => f.path === `arithmetic/${name}`);
+    assert.equal(await listed(), false);
+    try {
+      await writeFile(file, "{}");
+      assert.equal(await listed(), true);
+    } finally {
+      await unlink(file);
+    }
+    assert.equal(await listed(), false);
+  });
+});
+
+// WCAG 2.x relative luminance and contrast ratio of two #rrggbb colours.
+function contrast(a, b) {
+  const luminance = (hex) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test("theme tokens keep 4.5:1 for text and 3:1 for control borders in all three themes", async () => {
+  const brand = await readFile(join(APP_DIR, "branding", "cdl-theme.css"), "utf8");
+  const studio = await readFile(join(APP_DIR, "styles.css"), "utf8");
+  const tokens = (css, selector) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, selector);
+    const block = css.slice(start, css.indexOf("}", start));
+    return Object.fromEntries([...block.matchAll(/(--[a-z-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)].map((m) => [m[1], m[2]]));
+  };
+  const dark = { ...tokens(brand, ":root"), ...tokens(studio, ":root") };
+  const themes = {
+    dark,
+    light: { ...dark, ...tokens(studio, '[data-theme="light"]') },
+    "high-contrast": { ...dark, ...tokens(studio, '[data-theme="high-contrast"]') },
+  };
+  const textPairs = [
+    ["--studio-on-primary", "--cdl-primary"],
+    ...["--cdl-text", "--cdl-muted", "--cdl-secondary"].flatMap((fg) => [[fg, "--cdl-bg"], [fg, "--cdl-panel"]]),
+    ["--cdl-text", "--studio-input-bg"],
+    ["--studio-danger", "--studio-danger-bg"],
+    ["--cdl-success", "--studio-success-bg"],
+    ["--cdl-warning", "--studio-warning-bg"],
+    ["--cdl-secondary", "--studio-info-bg"],
+    ["--studio-gap", "--studio-gap-bg"],
+  ];
+  for (const [name, theme] of Object.entries(themes)) {
+    for (const [fg, bg] of textPairs) {
+      assert.ok(contrast(theme[fg], theme[bg]) >= 4.5, `${name}: ${fg} on ${bg}`);
+    }
+    for (const bg of ["--cdl-bg", "--cdl-panel", "--studio-input-bg"]) {
+      assert.ok(contrast(theme["--studio-control-border"], theme[bg]) >= 3, `${name}: control border on ${bg}`);
+    }
+  }
+  for (const selector of [".theme-switcher", ".nav-tab", ".btn", ".field-input,\n.field-range"]) {
+    const start = studio.indexOf(`\n${selector} {`);
+    assert.ok(studio.slice(start, studio.indexOf("}", start)).includes("var(--studio-control-border)"), selector);
+  }
+});

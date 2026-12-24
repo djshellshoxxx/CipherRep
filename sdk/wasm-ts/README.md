@@ -56,6 +56,24 @@ negative zero, unsafe integers, float notation and malformed UTF-8 retain their
 strict-parser meaning. `transport.mjs` retains the public strict JSON utility and
 error metadata from the original target; it contains no protocol algorithms.
 
+## Lifecycle replay
+
+`lifecycleReplay(client, machine, events)` passes a list of event labels to the
+Rust facade and returns `{ status, reason, finalState }`, starting from the
+machine's initial state. An empty list reports that state. A second consume
+reports `DUPLICATE_AUTHORIZATION`, matching the `P05-lifecycle` fixtures, whereas
+`lifecycleApplyEvent` throws `AUTHORIZATION_ALREADY_CONSUMED`. This is a WASM/TS
+extension; `contract.v0.json` does not define it.
+
+## Input limits
+
+The WASM adapter throws `INVALID_INPUT` for a request whose JSON transport is far
+larger than `limits` allows, before decoding it. This is a coarse bound and not
+the `maxInputBytes` budget, which only the Rust facade applies. `lifecycleReplay`,
+`evaluatePolicy` and `evaluateDiversity` check `maxListLength` before decoding
+list items. Under a `no_expiry` retention policy, a `ttl` other than absent,
+`null` or `0` yields `INVALID / INVALID_ENCODING`.
+
 ## Capability limits
 
 - `verifyPresentation` and `validateCredential` call the Rust facade and always

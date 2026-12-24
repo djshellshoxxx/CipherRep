@@ -7,6 +7,7 @@ import { evaluateAllScenarios } from "../scenarios.mjs";
 import {
   el,
   clearNode,
+  preserveFocus,
   badge,
   renderEnvelopeResult,
   downloadJsonFile,
@@ -62,6 +63,10 @@ export function initScenariosPanel(container, announce) {
   const detailBox = el("div", { class: "result-panel" });
 
   function render() {
+    preserveFocus(container, renderResults);
+  }
+
+  function renderResults() {
     clearNode(summaryBox);
     clearNode(filterRow);
     clearNode(tableWrap);
@@ -82,6 +87,7 @@ export function initScenariosPanel(container, announce) {
       filterRow.appendChild(
         el("button", {
           type: "button",
+          "data-focus-key": `filter:${f.id}`,
           class: activeFilter === f.id ? "btn btn-primary" : "btn btn-secondary",
           "aria-pressed": activeFilter === f.id ? "true" : "false",
           text: f.label,
@@ -116,6 +122,7 @@ export function initScenariosPanel(container, announce) {
           el("button", {
             type: "button",
             class: "btn btn-secondary",
+            "data-focus-key": `inspect:${scenario.id}`,
             text: "Inspect",
             onClick: () => {
               selectedId = scenario.id;

@@ -10,15 +10,16 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, badge } from "../ui-components.mjs";
 
 const LC_PRESETS = ["DS-015", "DS-016", "DS-017", "DS-018", "DS-019"];
 
+// Event button labels only. Rust owns states and transitions.
 const LIFECYCLE_UI_CATALOG = Object.freeze({
-  authorization: { start: "created", events: ["issued", "consumed", "expired", "revoked"] },
-  contribution: { start: "submitted", events: ["validated", "included", "rejected", "superseded", "revoked"] },
-  snapshot: { start: "collecting", events: ["committed", "active", "superseded", "expired"] },
-  presentation: { start: "requested", events: ["generated", "verified", "rejected", "expired"] },
+  authorization: ["issued", "consumed", "expired", "revoked"],
+  contribution: ["validated", "included", "rejected", "superseded", "revoked"],
+  snapshot: ["committed", "active", "superseded", "expired"],
+  presentation: ["generated", "verified", "rejected", "expired"],
 });
 
 function deterministicMockLabel(seed) {
@@ -33,9 +34,8 @@ function deterministicMockLabel(seed) {
 
 export function initLifecyclePanel(container, announce) {
   let selectedMachine = "authorization";
-  let currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
-  let history = [currentState];
-  let activeFixtureId = null;
+  let currentState = null;
+  let history = [];
 
   const machineSelect = el(
     "select",
@@ -84,8 +84,15 @@ export function initLifecyclePanel(container, announce) {
     return withClient((handle) => lifecycle_apply_event(handle, inputPayload, { fixture_id: fixtureId }));
   }
 
+  // Sets the state the SDK reports for an empty trace; null when the machine is blocked.
+  function resetMachine() {
+    const env = runSdkLifecycle({ machine: selectedMachine, events: [] });
+    currentState = env.final_state;
+    history = [currentState];
+    return env;
+  }
+
   function applySingleEvent(ev) {
-    activeFixtureId = null;
     const envelope = runSdkLifecycle(
       { machine: selectedMachine, currentState, event: ev },
       null
@@ -107,9 +114,7 @@ export function initLifecyclePanel(container, announce) {
   function runPreset(sc) {
     selectedMachine = sc.input.machine;
     machineSelect.value = selectedMachine;
-    activeFixtureId = sc.fixture_id;
-    currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
-    history = [currentState];
+    resetMachine();
 
     const envelope = runSdkLifecycle(sc.input, sc.fixture_id);
     if (envelope.lifecycle_gate === "CONTINUE") {
@@ -135,23 +140,32 @@ export function initLifecyclePanel(container, announce) {
   }
 
   function renderStateControls() {
+    preserveFocus(stateDisplay, renderStateCard);
+  }
+
+  function renderStateCard() {
     clearNode(stateDisplay);
-    const machineMeta = LIFECYCLE_UI_CATALOG[selectedMachine];
-    const allowedFromHere = withClient((handle) =>
-      getAllowedLifecycleEvents(handle, selectedMachine, currentState, machineMeta.events)
+    const events = LIFECYCLE_UI_CATALOG[selectedMachine];
+    const { allowed: allowedFromHere, blockedBy } = withClient((handle) =>
+      getAllowedLifecycleEvents(handle, selectedMachine, currentState ?? "", events)
     );
+    const blocked = blockedBy.length > 0;
+    const blockers = blockedBy.join(", ");
 
     stateDisplay.appendChild(
       el("div", { class: "card-header" }, [
         el("h3", { text: `State Machine: ${selectedMachine}` }),
-        badge(`Current state: ${currentState}`, allowedFromHere.length === 0 ? "warning" : "info"),
+        blocked
+          ? badge(`blocked: ${blockers}`, "gap")
+          : badge(`Current state: ${currentState}`, allowedFromHere.length === 0 ? "warning" : "info"),
       ])
     );
     stateDisplay.appendChild(
       el("p", {
         class: "muted",
-        text:
-          allowedFromHere.length === 0
+        text: blocked
+          ? `The ${selectedMachine} transition table is undecided (owner decision ${blockers}). No state or transition is reported.`
+          : allowedFromHere.length === 0
             ? "Terminal state reached: any further event will be rejected (terminal-state absorption or duplicate-consume)."
             : `Valid next transitions from "${currentState}": ${allowedFromHere.join(", ")}. Trigger any event below to test acceptance or fail-closed rejection.`,
       })
@@ -161,38 +175,41 @@ export function initLifecyclePanel(container, announce) {
       "div",
       { class: "button-row", role: "group", "aria-label": "Apply lifecycle event" },
       [
-        ...machineMeta.events.map((ev) =>
+        ...events.map((ev) =>
           el("button", {
             type: "button",
             class: allowedFromHere.includes(ev) ? "btn btn-primary" : "btn btn-secondary",
+            "data-focus-key": `event:${ev}`,
             text: `Apply: ${ev}`,
+            disabled: blocked,
             onClick: () => applySingleEvent(ev),
           })
         ),
         el("button", {
           type: "button",
           class: "btn btn-secondary",
+          "data-focus-key": "event:reset",
           text: "Reset Machine",
           onClick: () => {
-            currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
-            history = [currentState];
-            activeFixtureId = null;
+            const env = resetMachine();
             renderStateControls();
-            const env = runSdkLifecycle(
-              { machine: selectedMachine, currentState, events: [] },
-              null
-            );
             renderEnvelopeResult(outputBox, env, { heading: "Lifecycle Initial State" });
-            announce(`Reset ${selectedMachine} machine to ${currentState}`);
+            announce(
+              env.blocked
+                ? `${selectedMachine} machine blocked pending ${env.blockedBy.join(", ")}`
+                : `Reset ${selectedMachine} machine to ${currentState}`
+            );
           },
         }),
       ]
     );
 
     stateDisplay.appendChild(eventButtons);
-    stateDisplay.appendChild(
-      el("p", { class: "mono-trace", text: `Trace: ${history.join(" ")}` })
-    );
+    if (!blocked) {
+      stateDisplay.appendChild(
+        el("p", { class: "mono-trace", text: `Trace: ${history.join(" ")}` })
+      );
+    }
   }
 
   function renderDomainPreview() {
@@ -228,11 +245,8 @@ export function initLifecyclePanel(container, announce) {
 
   machineSelect.addEventListener("change", () => {
     selectedMachine = machineSelect.value;
-    currentState = LIFECYCLE_UI_CATALOG[selectedMachine].start;
-    history = [currentState];
-    activeFixtureId = null;
+    const env = resetMachine();
     renderStateControls();
-    const env = runSdkLifecycle({ machine: selectedMachine, currentState, events: [] }, null);
     renderEnvelopeResult(outputBox, env, { heading: "Lifecycle Initial State" });
   });
 
@@ -245,7 +259,7 @@ export function initLifecyclePanel(container, announce) {
     el("div", { class: "panel-intro" }, [
       el("h2", { text: "3. Pseudonymous Identity & Lifecycle Workbench" }),
       el("p", {
-        text: "Step through authorization, contribution, snapshot, and presentation state machines. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
+        text: "Step through the authorization and contribution state machines. Snapshot and presentation are blocked pending owner decision B15. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
       }),
     ])
   );
@@ -300,8 +314,8 @@ export function initLifecyclePanel(container, announce) {
   );
   container.appendChild(domainPreviewBox);
 
+  const initialEnv = resetMachine();
   renderStateControls();
   renderDomainPreview();
-  const initialEnv = runSdkLifecycle({ machine: selectedMachine, currentState, events: [] }, activeFixtureId);
   renderEnvelopeResult(outputBox, initialEnv, { heading: "Lifecycle Gate Output" });
 }

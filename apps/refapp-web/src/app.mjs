@@ -12,7 +12,7 @@ import { initLifecyclePanel } from "./panels/lifecycle.mjs";
 import { initVerifierPanel } from "./panels/verifier.mjs";
 import { initMessagingPanel } from "./panels/messaging.mjs";
 import { initScenariosPanel } from "./panels/scenarios.mjs";
-import { initConformancePanel } from "./panels/conformance.mjs";
+import { initConformancePanel, initBundleValidator } from "./panels/conformance.mjs";
 
 const THEME_STORAGE_KEY = "cdl-refapp-theme";
 const VALID_THEMES = new Set(["dark", "light", "high-contrast"]);
@@ -78,10 +78,15 @@ async function bootstrap() {
   document.documentElement.classList.add("js-enabled");
 
   const liveRegion = document.getElementById("studio-live-region");
+  // A live region is often not re-read when its text does not change, so empty it first.
+  let announceFrame = 0;
   const announce = (msg) => {
-    if (liveRegion) {
+    if (!liveRegion) return;
+    cancelAnimationFrame(announceFrame);
+    liveRegion.textContent = "";
+    announceFrame = requestAnimationFrame(() => {
       liveRegion.textContent = msg;
-    }
+    });
   };
 
   // Theme switcher
@@ -98,7 +103,18 @@ async function bootstrap() {
   try {
     await loadWasm();
   } catch {
-    sdkStatus.textContent = "Rust/WASM SDK unavailable (CAPABILITY_UNAVAILABLE). Interactive evaluations are disabled.";
+    sdkStatus.textContent =
+      "Rust/WASM SDK unavailable (CAPABILITY_UNAVAILABLE). Interactive evaluations are disabled; the offline bundle validator in section 7 still works.";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.id = "studio-sdk-retry";
+    retry.className = "btn btn-secondary";
+    retry.textContent = "Retry loading SDK";
+    retry.addEventListener("click", () => window.location.reload());
+    sdkStatus.after(retry);
+    // Tabs and shortcuts are not wired on this path.
+    document.querySelector(".shortcut-bar").hidden = true;
+    initBundleValidator(document.getElementById("panel-conformance-body"), announce, { canLoadValidSample: false });
     return;
   }
 
@@ -107,7 +123,19 @@ async function bootstrap() {
     const el = document.getElementById(`${id}-body`);
     if (!el) return;
     const headingId = document.getElementById(id).getAttribute("aria-labelledby");
-    initFn(el, announce);
+    const title = el.querySelector("h2").textContent;
+    try {
+      initFn(el, announce);
+    } catch (err) {
+      console.error(err);
+      const heading = document.createElement("h2");
+      heading.textContent = title;
+      const notice = document.createElement("div");
+      notice.className = "callout callout-warning";
+      notice.setAttribute("role", "alert");
+      notice.textContent = "This workbench failed to start. The other workbenches are not affected.";
+      el.replaceChildren(heading, notice);
+    }
     el.querySelector("h2").id = headingId;
   };
 
@@ -126,6 +154,14 @@ async function bootstrap() {
 
   if (navList) {
     navList.setAttribute("role", "tablist");
+  }
+
+  // Set only once panels are wired, so the unenhanced markup stays a plain list of links.
+  for (const tab of tabs) {
+    const panelId = tab.getAttribute("data-panel-target");
+    tab.closest("li").setAttribute("role", "presentation");
+    tab.id = `tab-${panelId}`;
+    tab.setAttribute("aria-controls", panelId);
   }
 
   function activatePanel(panelId, { focusTab = false, updateHash = false } = {}) {
@@ -179,13 +215,15 @@ async function bootstrap() {
 
   // Global keyboard shortcuts: Alt+1..Alt+7 jump to panels; Escape closes open disclosures
   document.addEventListener("keydown", (ev) => {
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-7]$/.test(ev.key)) {
-      const idx = Number(ev.key) - 1;
+    // ev.code, not ev.key: Option changes the typed character on macOS.
+    const digit = /^(?:Digit|Numpad)([1-7])$/.exec(ev.code)?.[1];
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && digit) {
+      const idx = Number(digit) - 1;
       const targetId = PANEL_IDS[idx];
       if (targetId && tabs[idx]) {
         ev.preventDefault();
         activatePanel(targetId, { focusTab: true, updateHash: true });
-        announce(`Shortcut Alt+${ev.key}: Opened ${tabs[idx].textContent.trim()}`);
+        announce(`Shortcut Alt+${digit}: Opened ${tabs[idx].textContent.trim()}`);
       }
       return;
     }

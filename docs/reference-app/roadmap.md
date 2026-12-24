@@ -16,7 +16,7 @@ Owner decisions D1 to D5 are defined in [docs/decision-register.md](../decision-
 | Stage | Proposed name | Maps to | Blocked by | Allowed to claim |
 |---|---|---|---|---|
 | R-A | Plan baseline | PLAN.md M0; docs only (no phase of docs/implementation-roadmap.md is a docs phase) | none | "Plan documents exist. Nothing is implemented." |
-| R-B | Noncryptographic demo app | PLAN.md M0 (arithmetic, lifecycle, conformance); no crypto | owner items A (layer map / ADR-0010 missing) and W (dependency policy); review of PROVISIONAL reasons recommended | "A MOCK demo runs the R0, policy, freshness, version and lifecycle gates on fixtures." |
+| R-B | Noncryptographic demo app | PLAN.md M0 (arithmetic, lifecycle, conformance); no crypto | owner items A (layer map / ADR-0010 not accepted) and W (dependency policy); review of PROVISIONAL reasons recommended | "A MOCK demo runs the R0, policy, freshness, version and lifecycle gates on fixtures." |
 | R-C | Decision gate | PLAN.md M1; Phase 0 and Phase 1 decisions | owner decisions D1 to D5 | "Decisions are recorded in ADRs." No product claim. |
 | R-D | Protocol alpha verifier | PLAN.md M2; implementation Phase 2 | D3, D4, D1, D5 | "Alpha. Rejects the negative vectors. Not for production." |
 | R-E | Interoperable beta | PLAN.md M3; implementation Phases 4 and 5 | R-D complete, D2 | "Two implementations agree on the published vectors." |
@@ -35,7 +35,7 @@ Owner decisions D1 to D5 are defined in [docs/decision-register.md](../decision-
 
 ## R-B: Noncryptographic demo app (PROPOSED)
 
-- **Entry:** R-A exit. Owner approves the crate name and layer (PROVISIONAL map) and the dependency policy. Owner item A must also be closed: `docs/adr/0010-rust-workspace-crate-layout.md` is cited by `crates/layers.json` but is not on this branch. The owner either supplies ADR-0010 or accepts the PROVISIONAL map in `crates/README.md` in writing.
+- **Entry:** R-A exit. Owner approves the crate name and layer (PROVISIONAL map) and the dependency policy. Owner item A must also be closed: `docs/adr/0010-rust-workspace-crate-layout.md` is cited by `crates/layers.json` and is PROPOSED, not accepted. The owner either accepts ADR-0010 or accepts the PROVISIONAL map in `crates/README.md` in writing.
 - **Scope:** `cipherrep-refapp` CLI and library over existing crates. MOCK outputs only. No network, no persistence beyond explicit `--out`.
 - **Allowed claim:** "A MOCK demo of the noncryptographic gates." Not "a demonstration of privacy", "of security" or "of a reputation proof".
 - **Blocked by:** owner items A and W (see Entry). Review of PROVISIONAL reason codes is recommended but not a hard block for a MOCK demo.

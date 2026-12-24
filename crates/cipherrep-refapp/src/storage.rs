@@ -135,7 +135,7 @@ where
     }
     let existing = inspect_out_target(target_path)?;
 
-    let (tmp_path, mut file) = create_unique_sibling_temp(parent)?;
+    let (tmp_path, mut file) = create_unique_sibling_temp(parent, existing.as_ref())?;
     let write_res = (|| -> io::Result<()> {
         if let Some(meta) = &existing {
             keep_permissions(&file, meta)?;
@@ -220,7 +220,25 @@ fn temp_entropy_seed(parent: &Path, pid: u32, seq: u64) -> u64 {
     splitmix64(state ^ parent_addr)
 }
 
-fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, File), RefAppError> {
+/// Options for the temporary sibling. When it replaces an existing file it starts owner-only, so
+/// it is never readable by anyone the final mode excludes; a new file gets the umask default.
+fn temp_open_options(existing: Option<&Metadata>) -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = existing;
+    options
+}
+
+fn create_unique_sibling_temp(
+    parent: &Path,
+    existing: Option<&Metadata>,
+) -> Result<(PathBuf, File), RefAppError> {
     let pid = std::process::id();
     let base_seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut state = temp_entropy_seed(parent, pid, base_seq);
@@ -237,11 +255,7 @@ fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, File), RefAppEr
         let tmp_path = parent.join(format!(
             ".cipherrep-refapp-{pid}-{suffix_a:016x}{suffix_b:016x}.tmp"
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-        {
+        match temp_open_options(existing).open(&tmp_path) {
             Ok(file) => return Ok((tmp_path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => {
@@ -425,6 +439,26 @@ mod tests {
             assert_eq!(after & 0o777, mode);
         }
         assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_sibling_is_owner_only_before_the_final_mode_is_applied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDirGuard::new("temp-mode");
+        let target = dir.path().join("out.json");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o664)).unwrap();
+        let mode_of = |file: &File| file.metadata().unwrap().permissions().mode() & 0o777;
+
+        let existing = fs::metadata(&target).unwrap();
+        let (_, replacing) = create_unique_sibling_temp(dir.path(), Some(&existing)).unwrap();
+        assert_eq!(mode_of(&replacing) & 0o077, 0);
+
+        // A new target keeps whatever the umask gives an ordinary file.
+        let ordinary = File::create(dir.path().join("ordinary")).unwrap();
+        let (_, fresh) = create_unique_sibling_temp(dir.path(), None).unwrap();
+        assert_eq!(mode_of(&fresh), mode_of(&ordinary));
     }
 
     #[cfg(unix)]

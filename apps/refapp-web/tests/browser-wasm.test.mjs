@@ -8,6 +8,9 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createStudioServer } from "../server.mjs";
 
+// A cold runner can take well over 5 s to start Chromium, load the page or evaluate all fixtures.
+const CDP_TIMEOUT_MS = 30_000;
+
 async function openStudio(t, { artifactFailure } = {}) {
   const server = createStudioServer();
   if (artifactFailure) {
@@ -77,7 +80,7 @@ async function openStudio(t, { artifactFailure } = {}) {
       else callback.resolve(result);
     }
   });
-  async function send(method, params = {}, sessionId, timeoutMs = 5000) {
+  async function send(method, params = {}, sessionId, timeoutMs = CDP_TIMEOUT_MS) {
     const id = nextId++;
     let timeout;
     try {
@@ -91,8 +94,7 @@ async function openStudio(t, { artifactFailure } = {}) {
       pending.delete(id);
     }
   }
-  // The first command also waits for Chromium to start, which can take over 5s on a cold runner.
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" }, undefined, 30_000);
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Page.enable", {}, sessionId);
   await send("Runtime.enable", {}, sessionId);
@@ -108,7 +110,7 @@ async function openStudio(t, { artifactFailure } = {}) {
     }
   ` }, sessionId);
   await Promise.all([
-    once(pageEvents, sessionId, { signal: AbortSignal.timeout(5000) }),
+    once(pageEvents, sessionId, { signal: AbortSignal.timeout(CDP_TIMEOUT_MS) }),
     send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#panel-scenarios` }, sessionId),
   ]);
 

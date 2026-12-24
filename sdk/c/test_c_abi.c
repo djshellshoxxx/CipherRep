@@ -974,11 +974,358 @@ static void test_wave4_security_regressions(void) {
     cr_handle_free(client);
 }
 
+static cr_client_t *make_limited_client(int64_t max_input_bytes, int64_t max_list_length) {
+    const cr_init_config_t cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = max_input_bytes,
+        .max_list_length = max_list_length,
+    };
+    cr_client_t *client = NULL;
+    assert(cr_init(&cfg, &client) == CR_OK);
+    return client;
+}
+
+static cr_policy_t *load_test_policy(const cr_client_t *client, const char *json) {
+    cr_policy_t *policy = NULL;
+    assert(cr_policy_load(client, (const uint8_t *)json, strlen(json), &policy) == CR_OK);
+    return policy;
+}
+
+#define TEST_POLICY_JSON                                                              \
+    "{\"policy_id\":\"market-trade-v1\",\"domain_id\":\"marketplace.trade\","         \
+    "\"audience_id\":\"verifier-1\",\"allowed_suites\":[\"suite-a\"],"                \
+    "\"threshold\":90,\"minimum_count\":1,\"max_snapshot_age\":100,"                  \
+    "\"protocol_major\":1}"
+
+static cr_verification_detail_t poisoned_detail(void) {
+    cr_verification_detail_t detail;
+    memset(&detail, 0xAA, sizeof(detail));
+    detail.struct_size = sizeof(detail);
+    return detail;
+}
+
+static void assert_detail(const cr_verification_detail_t *d, int32_t status, int32_t reason,
+                          uint32_t checks) {
+    assert(d->status == status);
+    assert(d->reason == reason);
+    assert(d->checks_passed == checks);
+    assert(d->mock == true);
+}
+
+/* Limit and argument errors are return codes; only bad UTF-8 is a verdict. */
+static void test_binding_and_freshness_argument_errors(void) {
+    cr_client_t *client = make_limited_client(4096, 16);
+    cr_client_t *tiny = make_limited_client(8, 16);
+    cr_client_t *small = make_limited_client(16, 16);
+    cr_policy_t *policy = load_test_policy(client, TEST_POLICY_JSON);
+
+    cr_presented_binding_t binding = {
+        .struct_size = sizeof(cr_presented_binding_t),
+        .policy_id = "market-trade-v1",
+        .domain_id = "marketplace.trade",
+        .suite_id = "suite-a",
+        .audience_id = "verifier-1",
+    };
+    cr_verification_result_t res = {.struct_size = sizeof(res)};
+    assert(cr_check_policy_binding(tiny, policy, &binding, &res) == CR_ERR_INVALID_INPUT);
+    assert(res.status == 0 && res.reason == 0 && !res.mock);
+
+    binding.policy_id = NULL;
+    assert(cr_check_policy_binding(client, policy, &binding, &res) == CR_ERR_INVALID_INPUT);
+    assert(res.status == 0);
+
+    binding.policy_id = "\xff";
+    assert(cr_check_policy_binding(client, policy, &binding, &res) == CR_OK);
+    assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING);
+
+    /* An over-limit field wins over an earlier bad-UTF-8 field. */
+    assert(cr_check_policy_binding(tiny, policy, &binding, &res) == CR_ERR_INVALID_INPUT);
+
+    cr_freshness_presentation_t pres = {
+        .struct_size = sizeof(cr_freshness_presentation_t),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = "a-challenge-over-eight",
+    };
+    assert(cr_check_freshness(tiny, policy, &pres, 1500, NULL, 0, &res) == CR_ERR_INVALID_INPUT);
+    assert(res.status == 0 && res.reason == 0 && !res.mock);
+
+    /* The seen list leaves 4 bytes; a 5-byte challenge does not fit. */
+    const char *seen[] = {"c-old-000000"};
+    pres.challenge_id = "c-new";
+    assert(cr_check_freshness(small, policy, &pres, 1500, seen, 1, &res) == CR_ERR_INVALID_INPUT);
+    assert(cr_check_freshness(client, policy, &pres, 1500, seen, 1, &res) == CR_OK);
+    assert(res.status == CR_STATUS_CONTINUE);
+
+    pres.challenge_id = NULL;
+    assert(cr_check_freshness(client, policy, &pres, 1500, NULL, 0, &res) == CR_ERR_INVALID_INPUT);
+
+    pres.challenge_id = "\xff";
+    assert(cr_check_freshness(client, policy, &pres, 1500, NULL, 0, &res) == CR_OK);
+    assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING);
+
+    pres.challenge_id = "";
+    assert(cr_check_freshness(client, policy, &pres, 1500, NULL, 0, &res) == CR_OK);
+    assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING);
+
+    cr_policy_free(policy);
+    cr_handle_free(small);
+    cr_handle_free(tiny);
+    cr_handle_free(client);
+}
+
+static void test_verification_detail(void) {
+    cr_client_t *client = make_limited_client(4096, 16);
+    cr_policy_t *policy = load_test_policy(client, TEST_POLICY_JSON);
+    cr_verification_detail_t d = poisoned_detail();
+
+    assert(cr_negotiate_version_ex(client, 1, 0, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_CONTINUE, 0, CR_CHECK_VERSION_GATE);
+    assert(cr_negotiate_version_ex(client, 2, 0, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_UNSUPPORTED, CR_ERR_UNSUPPORTED_VERSION, 0);
+
+    const int64_t pass[] = {95};
+    const int64_t fail[] = {10};
+    assert(cr_evaluate_policy_ex(client, policy, pass, 1, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_VALID, 0, CR_CHECK_MOCK_R0);
+    assert(cr_evaluate_policy_ex(client, policy, fail, 1, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_INVALID, CR_ERR_POLICY_MISMATCH, 0);
+
+    cr_presented_binding_t binding = {
+        .struct_size = sizeof(cr_presented_binding_t),
+        .policy_id = "market-trade-v1",
+        .domain_id = "marketplace.trade",
+        .suite_id = "suite-a",
+        .audience_id = "verifier-1",
+    };
+    assert(cr_check_policy_binding_ex(client, policy, &binding, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_CONTINUE, 0, CR_CHECK_POLICY_BINDING);
+    binding.audience_id = "other";
+    assert(cr_check_policy_binding_ex(client, policy, &binding, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_INVALID, CR_ERR_AUDIENCE_MISMATCH, 0);
+
+    cr_freshness_presentation_t pres = {
+        .struct_size = sizeof(cr_freshness_presentation_t),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = "c-new",
+    };
+    assert(cr_check_freshness_ex(client, policy, &pres, 1500, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_CONTINUE, 0, CR_CHECK_FRESHNESS);
+    const char *seen[] = {"c-new"};
+    assert(cr_check_freshness_ex(client, policy, &pres, 1500, seen, 1, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_INVALID, CR_ERR_REPLAYED_CHALLENGE, 0);
+
+    const cr_str_t issued[] = {cr_str_cstr("issued")};
+    const cr_lifecycle_trace_t traces[] = {
+        {sizeof(cr_lifecycle_trace_t), cr_str_cstr("authorization"), issued, 1},
+    };
+    cr_pipeline_input_t input = {
+        .struct_size = sizeof(cr_pipeline_input_t),
+        .version_major = 1,
+        .policy_id = cr_str_cstr("market-trade-v1"),
+        .domain_id = cr_str_cstr("marketplace.trade"),
+        .suite_id = cr_str_cstr("suite-a"),
+        .audience_id = cr_str_cstr("verifier-1"),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = cr_str_cstr("c-new"),
+        .now = 1500,
+        .ratings = pass,
+        .ratings_len = 1,
+    };
+    const uint32_t untraced = CR_CHECK_VERSION_GATE | CR_CHECK_POLICY_BINDING |
+                              CR_CHECK_FRESHNESS | CR_CHECK_MOCK_R0;
+    assert(cr_evaluate_pipeline_ex(client, policy, &input, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_CONTINUE, 0, untraced);
+    input.lifecycle_traces = traces;
+    input.lifecycle_traces_count = 1;
+    assert(cr_evaluate_pipeline_ex(client, policy, &input, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_CONTINUE, 0, untraced | CR_CHECK_LIFECYCLE);
+    input.ratings = fail;
+    assert(cr_evaluate_pipeline_ex(client, policy, &input, NULL, 0, &d) == CR_OK);
+    assert_detail(&d, CR_STATUS_INVALID, CR_ERR_POLICY_MISMATCH, 0);
+
+    /* Errors leave the detail cleared; the struct size is checked before anything is written. */
+    d = poisoned_detail();
+    assert(cr_evaluate_policy_ex(client, NULL, pass, 1, &d) == CR_ERR_INVALID_INPUT);
+    assert(d.status == 0 && d.reason == 0 && d.checks_passed == 0 && !d.mock);
+    d.struct_size = sizeof(cr_verification_result_t) - 1;
+    assert(cr_evaluate_policy_ex(client, policy, pass, 1, &d) == CR_ERR_INVALID_INPUT);
+    assert(cr_evaluate_policy_ex(client, policy, pass, 1, NULL) == CR_ERR_INVALID_INPUT);
+
+    cr_policy_free(policy);
+    cr_handle_free(client);
+}
+
+/* The typed replay must agree with the P05 fixture runner. */
+static void check_replay(const cr_client_t *client, const char *machine, const cr_str_t *events,
+                         size_t count, int32_t status, int32_t reason, const char *final_state) {
+    cr_lifecycle_replay_result_t res;
+    memset(&res, 0xAA, sizeof(res));
+    res.struct_size = sizeof(res);
+    assert(cr_lifecycle_replay(client, cr_str_cstr(machine), events, count, &res) == CR_OK);
+    assert(res.status == status);
+    assert(res.reason == reason);
+    if (final_state == NULL) {
+        assert(res.final_state.data == NULL && res.final_state.len == 0);
+    } else {
+        assert(strcmp((const char *)res.final_state.data, final_state) == 0);
+    }
+
+    char fixture[512];
+    int len = snprintf(fixture, sizeof(fixture),
+                       "{\"fixture_id\":\"c-replay\",\"profile\":\"P05-lifecycle\","
+                       "\"input\":{\"machine\":\"%s\",\"events\":[",
+                       machine);
+    for (size_t i = 0; i < count; i++) {
+        len += snprintf(fixture + len, sizeof(fixture) - (size_t)len, "%s\"%.*s\"",
+                        i ? "," : "", (int)events[i].len, (const char *)events[i].data);
+    }
+    len += snprintf(fixture + len, sizeof(fixture) - (size_t)len, "]}}");
+    cr_conformance_result_t run = {.struct_size = sizeof(run)};
+    assert(cr_conformance_run(client, NULL, (const uint8_t *)fixture, (size_t)len, &run) == CR_OK);
+    assert(run.status == status && run.reason == reason);
+    assert((run.final_state.data == NULL) == (final_state == NULL));
+    cr_free_buffer(run.fixture_id);
+    cr_free_buffer(run.final_state);
+    cr_free_buffer(res.final_state);
+}
+
+static void test_lifecycle_replay(void) {
+    cr_client_t *client = make_limited_client(4096, 4);
+    const cr_str_t consume[] = {cr_str_cstr("issued"), cr_str_cstr("consumed"),
+                                cr_str_cstr("consumed")};
+    const cr_str_t unknown[] = {cr_str_cstr("no-such-event")};
+
+    check_replay(client, "authorization", consume, 2, CR_STATUS_CONTINUE, 0, "consumed");
+    check_replay(client, "authorization", consume, 3, CR_STATUS_INVALID,
+                 CR_ERR_DUPLICATE_AUTHORIZATION, NULL);
+    check_replay(client, "authorization", consume + 1, 1, CR_STATUS_INVALID,
+                 CR_ERR_INVALID_TRANSITION, NULL);
+    check_replay(client, "contribution", unknown, 1, CR_STATUS_INVALID,
+                 CR_ERR_INVALID_ENCODING, NULL);
+    check_replay(client, "authorization", NULL, 0, CR_STATUS_CONTINUE, 0, "created");
+
+    cr_lifecycle_replay_result_t res = {.struct_size = sizeof(res)};
+    assert(cr_lifecycle_replay(client, cr_str_cstr("snapshot"), NULL, 0, &res) ==
+           CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(res.status == 0 && res.final_state.data == NULL);
+    assert(cr_lifecycle_replay(client, cr_str_cstr("presentation"), NULL, 0, &res) ==
+           CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(cr_lifecycle_replay(client, cr_str_cstr("other"), NULL, 0, &res) ==
+           CR_ERR_INVALID_INPUT);
+    assert(cr_lifecycle_replay(client, cr_str_cstr("authorization"), NULL, 1, &res) ==
+           CR_ERR_INVALID_INPUT);
+    const cr_str_t too_many[5] = {consume[0], consume[0], consume[0], consume[0], consume[0]};
+    assert(cr_lifecycle_replay(client, cr_str_cstr("authorization"), too_many, 5, &res) ==
+           CR_ERR_INVALID_INPUT);
+    cr_client_t *tiny = make_limited_client(16, 4);
+    assert(cr_lifecycle_replay(tiny, cr_str_cstr("authorization"), consume, 1, &res) ==
+           CR_ERR_INVALID_INPUT);
+    res.struct_size = 1;
+    assert(cr_lifecycle_replay(client, cr_str_cstr("authorization"), NULL, 0, &res) ==
+           CR_ERR_INVALID_INPUT);
+
+    cr_handle_free(tiny);
+    cr_handle_free(client);
+}
+
+static void test_metadata_getters(void) {
+    const char *caps[] = {"clock", "mock:r0"};
+    const cr_init_config_t cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 3,
+        .max_input_bytes = 4096,
+        .max_list_length = 7,
+        .capabilities = caps,
+        .capabilities_count = 2,
+    };
+    cr_client_t *client = NULL;
+    assert(cr_init(&cfg, &client) == CR_OK);
+
+    cr_client_info_t cinfo;
+    memset(&cinfo, 0xAA, sizeof(cinfo));
+    cinfo.struct_size = sizeof(cinfo);
+    assert(cr_client_info(client, &cinfo) == CR_OK);
+    assert(cinfo.supported_major == 3 && cinfo.max_input_bytes == 4096);
+    assert(cinfo.max_list_length == 7 && cinfo.capability_count == 2);
+    assert(cr_client_info(NULL, &cinfo) == CR_ERR_INVALID_INPUT);
+    assert(cinfo.supported_major == 0 && cinfo.capability_count == 0);
+    cinfo.struct_size = 1;
+    assert(cr_client_info(client, &cinfo) == CR_ERR_INVALID_INPUT);
+
+    char buf[64];
+    size_t n = 0;
+    assert(cr_client_capability(client, 0, NULL, 0, &n) == CR_ERR_BUFFER_TOO_SMALL);
+    assert(n == 6);
+    assert(cr_client_capability(client, 0, buf, sizeof(buf), &n) == CR_OK);
+    assert(n == 5 && strcmp(buf, "clock") == 0);
+    assert(cr_client_capability(client, 1, buf, sizeof(buf), &n) == CR_OK);
+    assert(n == 7 && strcmp(buf, "mock:r0") == 0);
+    assert(cr_client_capability(client, 2, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    assert(n == 0);
+    assert(cr_client_capability(NULL, 0, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    assert(cr_client_capability(client, 0, buf, sizeof(buf), NULL) == CR_ERR_INVALID_INPUT);
+
+    /* Multibyte identifiers, with two suites and with none. */
+    cr_policy_t *policy = load_test_policy(
+        client, "{\"policy_id\":\"p\",\"domain_id\":\"d\xc3\xa9\",\"audience_id\":\"v\xe2\x82\xac\","
+                "\"allowed_suites\":[\"suite-a\",\"s\xc3\xbc\"],\"threshold\":75,"
+                "\"minimum_count\":3,\"max_snapshot_age\":60,\"protocol_major\":3}");
+    cr_policy_info_t pinfo;
+    memset(&pinfo, 0xAA, sizeof(pinfo));
+    pinfo.struct_size = sizeof(pinfo);
+    assert(cr_policy_info(policy, &pinfo) == CR_OK);
+    assert(pinfo.threshold == 75 && pinfo.minimum_count == 3);
+    assert(pinfo.max_snapshot_age == 60 && pinfo.allowed_suite_count == 2);
+    assert(cr_policy_info(NULL, &pinfo) == CR_ERR_INVALID_INPUT);
+    assert(pinfo.threshold == 0 && pinfo.allowed_suite_count == 0);
+    pinfo.struct_size = 1;
+    assert(cr_policy_info(policy, &pinfo) == CR_ERR_INVALID_INPUT);
+
+    memset(buf, 'X', sizeof(buf));
+    assert(cr_policy_domain_id(policy, buf, 3, &n) == CR_ERR_BUFFER_TOO_SMALL);
+    assert(n == 4 && buf[0] == 'X');
+    assert(cr_policy_domain_id(policy, buf, sizeof(buf), &n) == CR_OK);
+    assert(n == 3 && strcmp(buf, "d\xc3\xa9") == 0);
+    assert(cr_policy_audience_id(policy, buf, sizeof(buf), &n) == CR_OK);
+    assert(n == 4 && strcmp(buf, "v\xe2\x82\xac") == 0);
+    assert(cr_policy_allowed_suite(policy, 0, buf, sizeof(buf), &n) == CR_OK);
+    assert(strcmp(buf, "suite-a") == 0);
+    assert(cr_policy_allowed_suite(policy, 1, buf, sizeof(buf), &n) == CR_OK);
+    assert(n == 3 && strcmp(buf, "s\xc3\xbc") == 0);
+    assert(cr_policy_allowed_suite(policy, 2, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    assert(n == 0);
+    assert(cr_policy_domain_id(NULL, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    assert(cr_policy_audience_id(NULL, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    assert(cr_policy_allowed_suite(NULL, 0, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    cr_policy_free(policy);
+
+    policy = load_test_policy(
+        client, "{\"policy_id\":\"p\",\"domain_id\":\"d\",\"audience_id\":\"v\",\"allowed_suites\":[],"
+                "\"threshold\":75,\"minimum_count\":1,\"max_snapshot_age\":0,\"protocol_major\":3}");
+    pinfo.struct_size = sizeof(pinfo);
+    assert(cr_policy_info(policy, &pinfo) == CR_OK);
+    assert(pinfo.allowed_suite_count == 0);
+    assert(cr_policy_allowed_suite(policy, 0, buf, sizeof(buf), &n) == CR_ERR_INVALID_INPUT);
+    cr_policy_free(policy);
+    cr_handle_free(client);
+}
+
 int main(void) {
     test_version_and_tables();
     test_all_operations();
     test_evaluate_pipeline_and_retention();
     test_wave4_security_regressions();
+    test_binding_and_freshness_argument_errors();
+    test_verification_detail();
+    test_lifecycle_replay();
+    test_metadata_getters();
     printf("PASS: sdk/c/test_c_abi.c verified all C ABI operations and safety checks\n");
     return 0;
 }

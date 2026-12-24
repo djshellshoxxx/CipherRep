@@ -14,7 +14,8 @@ use cipherrep_comms::retention::{
 };
 use cipherrep_comms::snapshot::{
     EVIDENCE_SNAPSHOT_DOMAIN, EncryptedEvidenceSnapshot, EncryptedVaultSnapshot,
-    EvidenceRestoreReport, VAULT_SNAPSHOT_DOMAIN, VaultRestoreReport,
+    EvidenceRestoreReport, MAX_SNAPSHOT_PAYLOAD_LEN, MAX_SNAPSHOT_RECORDS, VAULT_SNAPSHOT_DOMAIN,
+    VaultRestoreReport,
 };
 use cipherrep_comms::suite::{CommSuite, PLAINTEXT_WIRE_ID, PROTOCOL_VERSION, SuitePolicy};
 use common::DeterministicTestRng;
@@ -1294,5 +1295,257 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
 
     bounded.enqueue_ratchet(id3, m3, 1_000)?;
     assert_eq!(bounded.current_total_bytes(), 80);
+    Ok(())
+}
+
+const SNAPSHOT_SUITE: CommSuite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+
+#[test]
+fn restore_keeps_first_read_time_and_does_not_revive_expired_read_messages()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xC1; 32]);
+    let backup_key = SecretKey::from_bytes([0xC2; 32]);
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xC3; 32]), &mut rng)?;
+    let id = MessageId([0x01; 16]);
+    let unread = MessageId([0x02; 16]);
+    for id in [id, unread] {
+        vault.store_message(
+            id,
+            b"burn",
+            RetentionPolicy::AfterRead { ttl_secs: 10 },
+            1_000,
+            None,
+        )?;
+    }
+    let snap = vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+
+    // Still stored: the restore keeps read_at = 1001 and with it the deadline of 1011.
+    vault.mark_read(&id, 1_001)?;
+    let report = vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 1_005)?;
+    assert_eq!((report.restored_count, report.purged_on_restore), (2, 0));
+    assert_eq!(vault.read_message(&id, 1_010)?.as_slice(), b"burn");
+    // A later read cannot move the deadline either.
+    vault.mark_read(&id, 1_009)?;
+    assert_eq!(
+        vault.read_message(&id, 1_011),
+        Err(CommsError::MessageExpired)
+    );
+
+    // Already expired and removed: the snapshot copy is purged again, now and on a second restore.
+    for now in [1_012, 1_013] {
+        let report = vault.restore_messages_from_snapshot(&snap, &backup_key, 1, now)?;
+        assert_eq!((report.restored_count, report.purged_on_restore), (1, 1));
+        assert_eq!(
+            vault.read_message(&id, now),
+            Err(CommsError::MessageNotFound)
+        );
+        assert_eq!(vault.read_message(&unread, now)?.as_slice(), b"burn");
+    }
+
+    // A different message that reuses the ID is not affected by the old read time.
+    let mut other = VaultCompartment::new(SecretKey::from_bytes([0xC4; 32]), &mut rng)?;
+    other.store_message(
+        id,
+        b"new message",
+        RetentionPolicy::AfterRead { ttl_secs: 10 },
+        2_000,
+        None,
+    )?;
+    let newer = other.export_snapshot(&backup_key, 2, SNAPSHOT_SUITE, 2_000, &mut rng)?;
+    vault.restore_messages_from_snapshot(&newer, &backup_key, 2, 2_000)?;
+    assert_eq!(vault.read_message(&id, 9_000)?.as_slice(), b"new message");
+    Ok(())
+}
+
+#[test]
+fn vault_snapshot_length_does_not_reveal_padded_plaintext_length_or_read_state()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xC5; 32]);
+    let backup_key = SecretKey::from_bytes([0xC6; 32]);
+    let id = MessageId([0x01; 16]);
+    let mut lengths = Vec::new();
+    for len in [2usize, 3, 200] {
+        let body = vec![0x61u8; len];
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xC7; 32]), &mut rng)?;
+        vault.store_message(
+            id,
+            &body,
+            RetentionPolicy::AfterRead { ttl_secs: 500 },
+            1_000,
+            Some(256),
+        )?;
+        let unread = vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+        vault.mark_read(&id, 1_001)?;
+        let read = vault.export_snapshot(&backup_key, 2, SNAPSHOT_SUITE, 1_002, &mut rng)?;
+        lengths.extend([unread.ciphertext.len(), read.ciphertext.len()]);
+
+        let (mut restored, _) = VaultCompartment::import_snapshot(
+            &read,
+            &backup_key,
+            SecretKey::from_bytes([0xC8; 32]),
+            2,
+            1_002,
+            &mut rng,
+        )?;
+        assert_eq!(restored.read_message(&id, 1_003)?.as_slice(), body);
+    }
+    lengths.dedup();
+    assert_eq!(lengths.len(), 1, "{lengths:?}");
+    Ok(())
+}
+
+fn evidence(id: u32, domain_len: usize, payload_len: usize) -> ReputationEvidenceRecord {
+    let mut evidence_id = [0u8; 16];
+    for (slot, byte) in evidence_id.iter_mut().zip(id.to_be_bytes()) {
+        *slot = byte;
+    }
+    ReputationEvidenceRecord {
+        evidence_id: EvidenceId(evidence_id),
+        recorded_at: 1_000,
+        domain_id: "d".repeat(domain_len),
+        payload_digest: [0x11; 32],
+        opaque_payload: vec![0x22; payload_len],
+    }
+}
+
+#[test]
+fn vault_refuses_messages_that_would_block_later_exports() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xC9; 32]);
+    let backup_key = SecretKey::from_bytes([0xCA; 32]);
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xCB; 32]), &mut rng)?;
+    let id = |n: u8| MessageId([n; 16]);
+    // Fixed fields of one NoExpiry record without padding, and the payload header.
+    let overhead = 16 + 8 + 9 + 1 + 1 + 1 + 4;
+    let capacity = MAX_SNAPSHOT_PAYLOAD_LEN - 16;
+
+    let largest = vec![0x33u8; capacity - overhead];
+    let too_large = vec![0x33u8; capacity - overhead + 1];
+    assert_eq!(
+        vault.store_message(id(1), &too_large, RetentionPolicy::NoExpiry, 1_000, None),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    let ttl = RetentionPolicy::AfterSend { ttl_secs: 10 };
+    vault.store_message(id(2), b"short", ttl, 1_000, None)?;
+    assert_eq!(
+        vault.store_message(id(3), &largest, RetentionPolicy::NoExpiry, 1_000, None),
+        Err(CommsError::CompartmentFull)
+    );
+    assert_eq!(vault.message_count(), 1);
+    let small = vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+
+    // Purging releases the space, and a vault filled to the last byte still exports.
+    vault.purge_expired(1_010);
+    vault.store_message(id(3), &largest, RetentionPolicy::NoExpiry, 1_010, None)?;
+    assert_eq!(
+        vault.store_message(id(4), b"", RetentionPolicy::NoExpiry, 1_010, None),
+        Err(CommsError::CompartmentFull)
+    );
+    let full = vault.export_snapshot(&backup_key, 2, SNAPSHOT_SUITE, 1_010, &mut rng)?;
+    assert_eq!(full.ciphertext.len(), MAX_SNAPSHOT_PAYLOAD_LEN + 16);
+
+    // A restore replaces the accounting along with the messages.
+    vault.restore_messages_from_snapshot(&small, &backup_key, 1, 1_000)?;
+    vault.store_message(id(4), b"", RetentionPolicy::NoExpiry, 1_010, None)?;
+    let (mut imported, _) = VaultCompartment::import_snapshot(
+        &small,
+        &backup_key,
+        SecretKey::from_bytes([0xCC; 32]),
+        1,
+        1_000,
+        &mut rng,
+    )?;
+    for restored in [&mut vault, &mut imported] {
+        assert_eq!(
+            restored.store_message(id(5), &largest, RetentionPolicy::NoExpiry, 1_010, None),
+            Err(CommsError::CompartmentFull)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn evidence_ledger_refuses_records_that_would_block_later_exports() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xCD; 32]);
+    let backup_key = SecretKey::from_bytes([0xCE; 32]);
+    let mut ledger = EvidenceLedger::default();
+    ledger.append(evidence(0, 8, 8))?;
+
+    assert_eq!(
+        ledger.append(evidence(1, 65_537, 8)),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    assert_eq!(
+        ledger.append(evidence(1, 8, MAX_SNAPSHOT_PAYLOAD_LEN)),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    for n in 1..=15 {
+        ledger.append(evidence(n, 65_536, 1 << 20))?;
+    }
+    assert_eq!(
+        ledger.append(evidence(16, 8, 1 << 20)),
+        Err(CommsError::CompartmentFull)
+    );
+    assert_eq!(
+        ledger.append(evidence(0, 65_537, 8)),
+        Err(CommsError::EvidenceImmutabilityViolation)
+    );
+    assert_eq!(ledger.len(), 16);
+
+    let snap = ledger.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, &mut rng)?;
+    let (mut restored, _) = EvidenceLedger::import_snapshot(&snap, &backup_key, 1, 16)?;
+    assert_eq!(restored.len(), 16);
+    assert_eq!(
+        restored.append(evidence(16, 8, 1 << 20)),
+        Err(CommsError::CompartmentFull)
+    );
+    Ok(())
+}
+
+#[test]
+fn compartments_refuse_more_records_than_one_snapshot_holds() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xCF; 32]);
+    let backup_key = SecretKey::from_bytes([0xD0; 32]);
+    let count = u32::try_from(MAX_SNAPSHOT_RECORDS).map_err(|_| CommsError::InvalidSnapshot)?;
+    let mut ledger = EvidenceLedger::default();
+    for n in 0..count {
+        ledger.append(evidence(n, 1, 0))?;
+    }
+    assert_eq!(
+        ledger.append(evidence(count, 1, 0)),
+        Err(CommsError::CompartmentFull)
+    );
+    ledger.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, &mut rng)?;
+
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xD1; 32]), &mut rng)?;
+    let mut store = |n: u32| {
+        let id = MessageId(evidence(n, 0, 0).evidence_id.0);
+        vault.store_message(id, b"", RetentionPolicy::NoExpiry, 1_000, None)
+    };
+    for n in 0..count {
+        store(n)?;
+    }
+    assert_eq!(store(count), Err(CommsError::CompartmentFull));
+    vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+    Ok(())
+}
+
+#[test]
+fn version_0_snapshots_are_rejected() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xD2; 32]);
+    let backup_key = SecretKey::from_bytes([0xD3; 32]);
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xD4; 32]), &mut rng)?;
+    let mut old = vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+    old.protocol_version = 0;
+    assert_eq!(
+        vault.restore_messages_from_snapshot(&old, &backup_key, 1, 1_000),
+        Err(CommsError::UnsupportedProtocolVersion)
+    );
+    let mut old_evidence =
+        EvidenceLedger::default().export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, &mut rng)?;
+    old_evidence.protocol_version = 0;
+    assert_eq!(
+        EvidenceLedger::import_snapshot(&old_evidence, &backup_key, 1, 0).err(),
+        Some(CommsError::UnsupportedProtocolVersion)
+    );
     Ok(())
 }

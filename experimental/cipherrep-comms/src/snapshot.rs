@@ -26,6 +26,16 @@
 //!   append-only record-count monotonicity (`record_count >= min_record_count`) with NO expiry
 //!   clock, proving that restoring an older or purged vault snapshot can never expire, truncate,
 //!   or modify immutable reputation evidence records.
+//!
+//! ## Size limits and visible metadata
+//!
+//! One snapshot holds at most [`MAX_SNAPSHOT_RECORDS`] records and [`MAX_SNAPSHOT_PAYLOAD_LEN`]
+//! encoded bytes. Both compartments enforce these limits when a record is added.
+//!
+//! Messages stored with a padding block size stay padded inside the payload. The holder of a
+//! snapshot still sees the suite, the generation, the record count and the total length, which is
+//! the sum of the padded message sizes, the exact sizes of messages stored without padding, and
+//! the size of each record's retention and padding fields.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -37,7 +47,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{
     AES_GCM_NONCE_LEN, IntoBoxedSecretKey, MAX_PLAINTEXT_LEN, PlaintextBuf, SecretKey, TAG_LEN,
-    XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, validate_block_size,
+    XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, unpad_checked, validate_block_size,
 };
 use crate::error::CommsError;
 use crate::retention::{
@@ -51,11 +61,72 @@ pub const VAULT_SNAPSHOT_DOMAIN: &str = "cipherrep.exp.comms.v0.vault-snapshot";
 /// Canonical domain label for encrypted immutable evidence ledger snapshots.
 pub const EVIDENCE_SNAPSHOT_DOMAIN: &str = "cipherrep.exp.comms.v0.evidence-snapshot";
 /// Maximum number of records accepted in a single snapshot (DoS bound).
+///
+/// [`VaultCompartment`] and [`EvidenceLedger`] enforce this limit when a record is added, so
+/// neither can grow into a state that [`VaultCompartment::export_snapshot`] or
+/// [`EvidenceLedger::export_snapshot`] refuses.
 pub const MAX_SNAPSHOT_RECORDS: usize = 65_536;
+/// Maximum encoded size in bytes of all records in a single snapshot (16 MiB), enforced when a
+/// record is added like [`MAX_SNAPSHOT_RECORDS`].
+pub const MAX_SNAPSHOT_PAYLOAD_LEN: usize = MAX_PLAINTEXT_LEN;
 /// Maximum encrypted snapshot ciphertext length in bytes (16 MiB payload + 16-byte Poly1305 tag).
-const MAX_SNAPSHOT_CIPHERTEXT_LEN: usize = MAX_PLAINTEXT_LEN + TAG_LEN;
+const MAX_SNAPSHOT_CIPHERTEXT_LEN: usize = MAX_SNAPSHOT_PAYLOAD_LEN + TAG_LEN;
 /// Maximum length of an evidence record's `domain_id` string in bytes (64 KiB).
 const MAX_EVIDENCE_DOMAIN_LEN: usize = 65_536;
+/// Vault payload header: `storage_counter` (8) + `record_count` (8).
+pub(crate) const VAULT_PAYLOAD_HEADER_LEN: usize = 16;
+/// Evidence payload header: `record_count` (8).
+pub(crate) const EVIDENCE_PAYLOAD_HEADER_LEN: usize = 8;
+
+/// Encoded size of one vault record whose stored body (padded plaintext) is `body_len` bytes.
+///
+/// Independent of the read state, so marking a message as read never changes the snapshot size.
+pub(crate) fn vault_record_len(
+    retention: RetentionPolicy,
+    padding_block_size: Option<usize>,
+    body_len: usize,
+) -> usize {
+    let retention_len = retention.to_canonical_bytes().len();
+    let pad_len: usize = if padding_block_size.is_some() { 5 } else { 1 };
+    // id, sent_at, read flag and read_at, retention length, body length.
+    (16usize + 8 + 9 + 1 + 4)
+        .saturating_add(retention_len)
+        .saturating_add(pad_len)
+        .saturating_add(body_len)
+}
+
+/// Encoded size of one evidence record, rejecting an oversized `domain_id`.
+pub(crate) fn evidence_record_len(record: &ReputationEvidenceRecord) -> Result<usize, CommsError> {
+    if record.domain_id.len() > MAX_EVIDENCE_DOMAIN_LEN {
+        return Err(CommsError::PlaintextTooLarge);
+    }
+    // evidence_id, recorded_at, domain_id length, payload_digest, opaque_payload length.
+    Ok((16usize + 8 + 4 + 32 + 4)
+        .saturating_add(record.domain_id.len())
+        .saturating_add(record.opaque_payload.len()))
+}
+
+/// Checks that a compartment holding `stored_records` records of `stored_len` encoded bytes stays
+/// exportable after adding one of `record_len` bytes, and returns the new encoded total.
+///
+/// A record too large for any snapshot is [`CommsError::PlaintextTooLarge`]; one that only fails
+/// because of what is already stored is [`CommsError::CompartmentFull`].
+pub(crate) fn admit_record(
+    header_len: usize,
+    stored_records: usize,
+    stored_len: usize,
+    record_len: usize,
+) -> Result<usize, CommsError> {
+    let capacity = MAX_SNAPSHOT_PAYLOAD_LEN - header_len;
+    if record_len > capacity {
+        return Err(CommsError::PlaintextTooLarge);
+    }
+    let total = stored_len.saturating_add(record_len);
+    if stored_records >= MAX_SNAPSHOT_RECORDS || total > capacity {
+        return Err(CommsError::CompartmentFull);
+    }
+    Ok(total)
+}
 
 /// Summary returned by [`VaultCompartment::import_snapshot`] and
 /// [`VaultCompartment::restore_messages_from_snapshot`].
@@ -663,16 +734,9 @@ fn decode_vault_records<'a>(
             return Err(CommsError::InvalidSnapshot);
         }
         let sent_at = reader.read_u64_be()?;
-        let has_read_at = reader.read_u8()?;
-        let read_at = match has_read_at {
-            0 => None,
-            1 => {
-                let ts = reader.read_u64_be()?;
-                if ts < sent_at {
-                    return Err(CommsError::InvalidSnapshot);
-                }
-                Some(ts)
-            }
+        let read_at = match (reader.read_u8()?, reader.read_u64_be()?) {
+            (0, 0) => None,
+            (1, ts) if ts >= sent_at => Some(ts),
             _ => return Err(CommsError::InvalidSnapshot),
         };
 
@@ -692,12 +756,13 @@ fn decode_vault_records<'a>(
             _ => return Err(CommsError::InvalidSnapshot),
         };
 
-        let pt_len_u32 = reader.read_u32_be()?;
-        let pt_len = usize::try_from(pt_len_u32).map_err(|_| CommsError::InvalidSnapshot)?;
-        if pt_len > MAX_PLAINTEXT_LEN {
-            return Err(CommsError::PlaintextTooLarge);
+        let body_len =
+            usize::try_from(reader.read_u32_be()?).map_err(|_| CommsError::InvalidSnapshot)?;
+        let body = reader.read_bytes(body_len)?;
+        if let Some(bs) = padding_block_size {
+            // The body is re-sealed as is, so reject padding that could not be removed later.
+            let _ = unpad_checked(body, bs).map_err(|_| CommsError::InvalidSnapshot)?;
         }
-        let pt_slice = reader.read_bytes(pt_len)?;
 
         decoded.push(RestoredMessageInput {
             id,
@@ -705,7 +770,7 @@ fn decode_vault_records<'a>(
             sent_at,
             read_at,
             padding_block_size,
-            plaintext: pt_slice,
+            body,
         });
     }
 
@@ -770,6 +835,8 @@ impl VaultCompartment {
     /// - Dispatches the exact AEAD primitive selected by `suite` (`XChaCha20-Poly1305` or
     ///   `AES-256-GCM`) and fails closed with [`CommsError::UnsupportedSuite`] for non-forward-secret
     ///   suites (`W4-AUD-011`).
+    /// - Keeps each message padded to its `padding_block_size`, so the snapshot length does not
+    ///   reveal the exact plaintext length of padded messages.
     /// - Exports **only** conversational messages; [`EvidenceLedger`] records are never bundled
     ///   inside a vault snapshot (`CR-COM-001` compartment separation).
     /// - Serializes into a single exact-sized [`PlaintextBuf`] with zero heap reallocations so
@@ -793,27 +860,15 @@ impl VaultCompartment {
         let record_count = u64::try_from(records.len()).map_err(|_| CommsError::InvalidSnapshot)?;
 
         // Precompute exact payload length so PlaintextBuf never reallocates sensitive heap bytes.
-        let mut total_len: usize = 16; // storage_counter (8) + record_count (8)
+        let mut total_len = VAULT_PAYLOAD_HEADER_LEN;
         for rec in &records {
-            let retention_len = rec.retention.to_canonical_bytes().len();
-            let read_len: usize = if rec.read_at.is_some() { 9 } else { 1 };
-            let pad_len: usize = if rec.padding_block_size.is_some() {
-                5
-            } else {
-                1
-            };
-            total_len = total_len
-                .checked_add(16) // id
-                .and_then(|n| n.checked_add(8)) // sent_at
-                .and_then(|n| n.checked_add(read_len))
-                .and_then(|n| n.checked_add(1)) // retention_len
-                .and_then(|n| n.checked_add(retention_len))
-                .and_then(|n| n.checked_add(pad_len))
-                .and_then(|n| n.checked_add(4)) // plaintext_len
-                .and_then(|n| n.checked_add(rec.plaintext.len()))
-                .ok_or(CommsError::PlaintextTooLarge)?;
+            total_len = total_len.saturating_add(vault_record_len(
+                rec.retention,
+                rec.padding_block_size,
+                rec.body.len(),
+            ));
         }
-        if total_len > MAX_PLAINTEXT_LEN {
+        if total_len > MAX_SNAPSHOT_PAYLOAD_LEN {
             return Err(CommsError::PlaintextTooLarge);
         }
 
@@ -825,13 +880,8 @@ impl VaultCompartment {
             for rec in &records {
                 writer.write_bytes(&rec.id.0)?;
                 writer.write_u64_be(rec.sent_at)?;
-                match rec.read_at {
-                    Some(ts) => {
-                        writer.write_u8(1)?;
-                        writer.write_u64_be(ts)?;
-                    }
-                    None => writer.write_u8(0)?,
-                }
+                writer.write_u8(u8::from(rec.read_at.is_some()))?;
+                writer.write_u64_be(rec.read_at.unwrap_or(0))?;
                 let retention_bytes = rec.retention.to_canonical_bytes();
                 let retention_len_u8 =
                     u8::try_from(retention_bytes.len()).map_err(|_| CommsError::InvalidSnapshot)?;
@@ -845,10 +895,10 @@ impl VaultCompartment {
                     }
                     None => writer.write_u8(0)?,
                 }
-                let pt_len_u32 = u32::try_from(rec.plaintext.len())
-                    .map_err(|_| CommsError::PlaintextTooLarge)?;
-                writer.write_u32_be(pt_len_u32)?;
-                writer.write_bytes(rec.plaintext.as_slice())?;
+                let body_len_u32 =
+                    u32::try_from(rec.body.len()).map_err(|_| CommsError::PlaintextTooLarge)?;
+                writer.write_u32_be(body_len_u32)?;
+                writer.write_bytes(rec.body.as_slice())?;
             }
             writer.finish_exact()?;
         }
@@ -966,6 +1016,13 @@ impl VaultCompartment {
     /// [`VaultCompartment`], filtering out messages expired at `restore_now` before sealing,
     /// while **never** modifying, expiring, or deleting records in `self.evidence_ledger()`.
     ///
+    /// A snapshot copy never makes a read message unread again: the earliest first-read time known
+    /// to this vault or the snapshot applies, including for `AfterRead` messages this vault has
+    /// already expired. That record is held in memory and covers the most recent
+    /// [`MAX_SNAPSHOT_RECORDS`] such messages. It does not survive a restart, so
+    /// [`VaultCompartment::import_snapshot`] restores the read state of the snapshot and only
+    /// `min_accepted_generation` keeps an older one out.
+    ///
     /// If authentication, rollback protection, or payload decoding fails, neither existing
     /// conversational messages nor immutable evidence records are modified.
     pub fn restore_messages_from_snapshot(
@@ -1015,24 +1072,11 @@ impl EvidenceLedger {
         }
         let record_count = u64::try_from(self.len()).map_err(|_| CommsError::InvalidSnapshot)?;
 
-        let mut total_len: usize = 8; // record_count
+        let mut total_len = EVIDENCE_PAYLOAD_HEADER_LEN;
         for rec in self.iter() {
-            if rec.domain_id.len() > MAX_EVIDENCE_DOMAIN_LEN
-                || rec.opaque_payload.len() > MAX_PLAINTEXT_LEN
-            {
-                return Err(CommsError::PlaintextTooLarge);
-            }
-            total_len = total_len
-                .checked_add(16) // evidence_id
-                .and_then(|n| n.checked_add(8)) // recorded_at
-                .and_then(|n| n.checked_add(4)) // domain_id_len
-                .and_then(|n| n.checked_add(rec.domain_id.len()))
-                .and_then(|n| n.checked_add(32)) // payload_digest
-                .and_then(|n| n.checked_add(4)) // opaque_payload_len
-                .and_then(|n| n.checked_add(rec.opaque_payload.len()))
-                .ok_or(CommsError::PlaintextTooLarge)?;
+            total_len = total_len.saturating_add(evidence_record_len(rec)?);
         }
-        if total_len > MAX_PLAINTEXT_LEN {
+        if total_len > MAX_SNAPSHOT_PAYLOAD_LEN {
             return Err(CommsError::PlaintextTooLarge);
         }
 

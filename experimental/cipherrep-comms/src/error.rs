@@ -61,6 +61,8 @@ pub enum CommsError {
     SnapshotDomainMismatch,
     /// Backup snapshot framing, record count, or authenticated payload is malformed or truncated.
     InvalidSnapshot,
+    /// Compartment already holds as much as one backup snapshot can carry.
+    CompartmentFull,
     /// Bounded offline ciphertext delivery queue reached its configured capacity limit.
     QueueFull,
     /// Duplicate message identifier rejected by the offline delivery queue.
@@ -111,6 +113,9 @@ impl fmt::Display for CommsError {
                 f.write_str("backup snapshot compartment domain mismatch")
             }
             Self::InvalidSnapshot => f.write_str("malformed or truncated backup snapshot"),
+            Self::CompartmentFull => {
+                f.write_str("compartment is at the size limit of one backup snapshot")
+            }
             Self::QueueFull => f.write_str("offline delivery queue is full"),
             Self::DuplicateMessageId => {
                 f.write_str("duplicate message identifier rejected by offline queue")

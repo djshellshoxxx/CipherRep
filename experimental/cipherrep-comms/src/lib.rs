@@ -35,6 +35,7 @@ pub use retention::{
 };
 pub use snapshot::{
     EVIDENCE_SNAPSHOT_DOMAIN, EncryptedEvidenceSnapshot, EncryptedVaultSnapshot,
-    EvidenceRestoreReport, MAX_SNAPSHOT_RECORDS, VAULT_SNAPSHOT_DOMAIN, VaultRestoreReport,
+    EvidenceRestoreReport, MAX_SNAPSHOT_PAYLOAD_LEN, MAX_SNAPSHOT_RECORDS, VAULT_SNAPSHOT_DOMAIN,
+    VaultRestoreReport,
 };
 pub use suite::{CommSuite, PROTOCOL_VERSION, SuitePolicy};

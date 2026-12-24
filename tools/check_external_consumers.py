@@ -12,7 +12,9 @@ SDK dependencies:
   2. Clean-temp-dir isolation: copies each consumer into a fresh
      `tempfile.TemporaryDirectory()` outside the repo, stages only the declared
      SDK package / compiled native and WASM artifacts, rewrites only the
-     declared dependency reference, and builds + runs the consumer.
+     declared dependency reference, and builds + runs the consumer. The Rust
+     consumer builds against the extracted SDK source bundle, and the JS
+     consumers against the packed and installed npm tarball.
   3. Output & overclaim verification: parses JSON stdout and fails closed on any
      build/runtime error, missing assertion (`mode == "MOCK"`, `d3_d4_blocked`,
      `evidence_preserved`, `replay_detected`, etc.), or unexpected `VALID` /
@@ -31,9 +33,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 from pathlib import Path
+
+# `python3 -I` does not add the script directory to sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_isolated_modules  # noqa: E402
+import package_rust_sdk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CONSUMERS = ("rust", "python", "go", "js")
@@ -74,6 +83,8 @@ WASM_RUNTIME_FILES = (
     "pkg/cipherrep_wasm.js",
     "pkg/cipherrep_wasm_bg.wasm",
 )
+JS_PACKAGE_NAME = "@cipherrep/sdk-v0"
+JS_INSTALLED_SCRIPT = "installed.mjs"
 
 
 class SetupError(Exception):
@@ -254,6 +265,42 @@ def check_js_static(example_dir: Path) -> None:
     if JS_SDK_IMPORT not in imports:
         raise ConsumerFailure(f"js-consumer consumer.mjs must import {JS_SDK_IMPORT}")
 
+    installed_mjs = example_dir / JS_INSTALLED_SCRIPT
+    if not installed_mjs.is_file():
+        raise ConsumerFailure(f"js-consumer missing {JS_INSTALLED_SCRIPT} in {example_dir}")
+    installed_text = installed_mjs.read_text(encoding="utf-8")
+    _scan_forbidden_substrings(installed_mjs, installed_text)
+    for spec in JS_IMPORT_RE.findall(installed_text):
+        if spec not in (JS_PACKAGE_NAME, "node:fs/promises", "node:module"):
+            raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
+
+
+def check_js_tarball(tarball: Path) -> None:
+    with tarfile.open(tarball) as tar:
+        names = {m.name.removeprefix("package/") for m in tar.getmembers()}
+    missing = sorted(set(WASM_RUNTIME_FILES) - names)
+    if missing:
+        raise ConsumerFailure(f"js package tarball is missing {missing}")
+    extra = sorted(
+        n for n in names
+        if not n.startswith(("src/", "pkg/")) and n not in ("package.json", "README.md")
+    )
+    if extra:
+        raise ConsumerFailure(f"js package tarball has unexpected files {extra}")
+
+
+def verify_installed_summary(stdout_text: str) -> None:
+    expected = {
+        "backend": "rust-wasm",
+        "verify_presentation_code": "CAPABILITY_UNAVAILABLE",
+    }
+    try:
+        data = json.loads(stdout_text)
+    except ValueError as exc:
+        raise ConsumerFailure(f"js installed package: stdout is not valid JSON: {exc}") from exc
+    if data != expected:
+        raise ConsumerFailure(f"js installed package: expected {expected!r}, got {data!r}")
+
 
 def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, object]:
     stripped = stdout_text.strip()
@@ -335,10 +382,6 @@ def _run_cmd(cmd: list[str], cwd: Path, env: dict[str, str], label: str) -> subp
 def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "rust-consumer"
     check_rust_static(example_dir)
-    sdk_dir = (root / "crates" / "cipherrep-sdk").resolve()
-    if not sdk_dir.is_dir():
-        raise SetupError(f"missing cipherrep-sdk directory at {sdk_dir}")
-
     with _make_external_tempdir(root, "rust") as tmp_dir:
         tmp_path = Path(tmp_dir)
         consumer_dir = tmp_path / "rust-consumer"
@@ -347,6 +390,16 @@ def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
             consumer_dir,
             ignore=shutil.ignore_patterns("target", "Cargo.lock"),
         )
+        try:
+            bundle = package_rust_sdk.write_bundle(root, tmp_path / "dist")
+        except check_isolated_modules.SetupError as exc:
+            raise SetupError(f"rust sdk bundle: {exc}") from exc
+        except check_isolated_modules.IsolationFailure as exc:
+            raise ConsumerFailure(f"rust sdk bundle: {exc}") from exc
+        with tarfile.open(bundle) as tar:
+            tar.extractall(tmp_path / "sdk-bundle", filter="data")
+        sdk_dir = tmp_path / "sdk-bundle" / bundle.name.removesuffix(".tar.gz") / "crates/cipherrep-sdk"
+
         cargo_toml = consumer_dir / "Cargo.toml"
         toml_text = cargo_toml.read_text(encoding="utf-8")
         rewritten = toml_text.replace("../../crates/cipherrep-sdk", sdk_dir.as_posix(), 1)
@@ -454,15 +507,38 @@ def run_js_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
         consumer_dir = tmp_path / "examples" / "js-consumer"
         shutil.copytree(example_dir, consumer_dir, ignore=shutil.ignore_patterns("node_modules"))
 
-        staged_sdk = tmp_path / "sdk" / "wasm-ts"
-        for rel in WASM_RUNTIME_FILES:
-            artifact = staged_sdk / rel
-            artifact.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sdk_dir / rel, artifact)
-
         env = {"PATH": os.environ.get("PATH", "")}
+        npm_env = {
+            **env,
+            "HOME": str(tmp_path / "home"),
+            "npm_config_cache": str(tmp_path / "npm-cache"),
+            "npm_config_update_notifier": "false",
+        }
+        pack_dir = tmp_path / "pack"
+        pack_dir.mkdir()
+        _run_cmd(
+            ["npm", "pack", "--offline", "--pack-destination", str(pack_dir)],
+            sdk_dir, npm_env, "js pack",
+        )
+        tarballs = list(pack_dir.glob("*.tgz"))
+        if len(tarballs) != 1:
+            raise ConsumerFailure(f"js pack: expected one tarball, got {tarballs}")
+        check_js_tarball(tarballs[0])
+        (consumer_dir / "package.json").write_text('{"private": true}\n', encoding="utf-8")
+        _run_cmd(
+            ["npm", "install", "--offline", "--no-audit", "--no-fund", str(tarballs[0])],
+            consumer_dir, npm_env, "js install",
+        )
+        # consumer.mjs imports by relative path; give it the installed files only.
+        shutil.copytree(consumer_dir / "node_modules" / JS_PACKAGE_NAME, tmp_path / "sdk" / "wasm-ts")
+
         proc = _run_cmd(["node", str(consumer_dir / "consumer.mjs")], consumer_dir, env, "js run")
-        return verify_consumer_summary("js", proc.stdout)
+        summary = verify_consumer_summary("js", proc.stdout)
+        installed = _run_cmd(
+            ["node", str(consumer_dir / JS_INSTALLED_SCRIPT)], consumer_dir, env, "js installed run"
+        )
+        verify_installed_summary(installed.stdout)
+        return summary
 
 
 RUNNERS = {

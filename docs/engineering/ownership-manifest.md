@@ -9,7 +9,7 @@ Who is editing what right now, so parallel engineering sessions do not collide. 
 - Final merges are serialized. Each merge is revalidated against the then-current `main`.
 - A row is removed or marked **released** when its pull request merges or closes.
 
-## Active claim: engineering rounds 1 to 3
+## Active claim: engineering rounds 1 to 4
 
 One session holds every row below. **Integrated** means the lane is merged into the integration branch. The files stay claimed until the pull request merges.
 
@@ -48,7 +48,17 @@ Fixes for confirmed findings from the independent reviews of rounds 1 and 2.
 
 | Lane | Scope | Exclusively owned files | Depends on | State |
 |---|---|---|---|---|
-| native | C ABI, Python and Go findings | `crates/cipherrep-ffi`, `crates/cipherrep-sdk/tests`, `sdk/c`, `sdk/python`, `sdk/go` | round 2 | claimed |
-| web | Web Studio findings | `apps/refapp-web` | round 2 | claimed |
-| tools | Tool, CI lint and CLI storage findings | `tools`, `crates/cipherrep-refapp/src/storage.rs`, `.github/workflows` | round 2 | claimed |
-| comms | Offline queue and vault findings | `experimental/cipherrep-comms` | round 1 | claimed |
+| native | C ABI, Python and Go findings | `crates/cipherrep-ffi`, `crates/cipherrep-sdk/tests`, `sdk/c`, `sdk/python`, `sdk/go` | round 2 | integrated |
+| web | Web Studio findings | `apps/refapp-web` | round 2 | integrated |
+| tools | Tool, CI lint and CLI storage findings | `tools`, `crates/cipherrep-refapp/src/storage.rs`, `.github/workflows` | round 2 | integrated |
+| comms | Offline queue and vault findings | `experimental/cipherrep-comms` | round 1 | integrated |
+
+### Round 4
+
+Fixes for confirmed findings from the review of round 2.
+
+| Lane | Scope | Exclusively owned files | Depends on | State |
+|---|---|---|---|---|
+| sdk | TypeScript version claim check, distinct shared vectors, contract error list | `sdk/wasm-ts`, `sdk/contracts`, `tests/sdk-parity` | round 3 | integrated |
+| tools | Wheel library selection, shared-only install, parity tool coverage | `tools`, `sdk/python/build_backend` | round 3 | integrated |
+| studio | Studio report export in the CLI bundle shape | `apps/refapp-web`, `crates/cipherrep-refapp` | round 3 | integrated |

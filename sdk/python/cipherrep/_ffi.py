@@ -20,6 +20,19 @@ CR_EXPIRY_NO_EXPIRY = 0
 CR_EXPIRY_AFTER_SEND = 1
 CR_EXPIRY_AFTER_READ = 2
 
+# CR_CHECK_* bits in ascending order, which is the order the checks run.
+CR_CHECKS = (
+    (0x01, "version_gate"),
+    (0x02, "policy_binding"),
+    (0x04, "freshness"),
+    (0x08, "lifecycle"),
+    (0x10, "mock_r0_arithmetic"),
+)
+
+
+class LibraryLoadError(RuntimeError):
+    """The shared library is missing, incompatible or lacks a required symbol."""
+
 
 class CrBuffer(ctypes.Structure):
     _fields_ = [
@@ -54,6 +67,45 @@ class CrVerificationResult(ctypes.Structure):
         ("status", ctypes.c_int32),
         ("reason", ctypes.c_int32),
         ("mock", ctypes.c_bool),
+    ]
+
+
+class CrVerificationDetail(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("status", ctypes.c_int32),
+        ("reason", ctypes.c_int32),
+        ("checks_passed", ctypes.c_uint32),
+        ("mock", ctypes.c_bool),
+    ]
+
+
+class CrLifecycleReplayResult(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("status", ctypes.c_int32),
+        ("reason", ctypes.c_int32),
+        ("final_state", CrBuffer),
+    ]
+
+
+class CrClientInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("supported_major", ctypes.c_uint64),
+        ("max_input_bytes", ctypes.c_uint64),
+        ("max_list_length", ctypes.c_uint64),
+        ("capability_count", ctypes.c_size_t),
+    ]
+
+
+class CrPolicyInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("threshold", ctypes.c_int64),
+        ("minimum_count", ctypes.c_int64),
+        ("max_snapshot_age", ctypes.c_uint64),
+        ("allowed_suite_count", ctypes.c_size_t),
     ]
 
 
@@ -251,16 +303,32 @@ def resolve_library_path(library_path: str | Path | None = None) -> Path:
 
 
 def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
-    """Load libcipherrep_ffi, bind exact C signatures, and verify CR_ABI_VERSION."""
-    path = resolve_library_path(library_path)
-    lib = ctypes.CDLL(str(path))
+    """Load libcipherrep_ffi, bind exact C signatures, and verify CR_ABI_VERSION.
 
+    Raises LibraryLoadError when the library cannot be used. A matching ABI version does
+    not show that every symbol exists, so a missing symbol is reported separately.
+    """
+    path = resolve_library_path(library_path)
+    try:
+        lib = ctypes.CDLL(str(path))
+        _bind(lib, path)
+    except OSError as exc:
+        raise LibraryLoadError(f"cannot load libcipherrep_ffi from {path}: {exc}") from exc
+    except AttributeError as exc:
+        raise LibraryLoadError(f"libcipherrep_ffi at {path} lacks a required symbol: {exc}") from exc
+    return lib
+
+
+def _bind(lib: ctypes.CDLL, path: Path) -> None:
     lib.cr_abi_version.argtypes = []
     lib.cr_abi_version.restype = ctypes.c_uint32
 
     abi = lib.cr_abi_version()
     if abi != CR_ABI_VERSION:
-        raise RuntimeError(f"incompatible libcipherrep_ffi ABI version: expected 0x{CR_ABI_VERSION:08x}, got 0x{abi:08x}")
+        raise LibraryLoadError(
+            f"incompatible libcipherrep_ffi ABI version at {path}: "
+            f"expected 0x{CR_ABI_VERSION:08x}, got 0x{abi:08x}"
+        )
 
     lib.cr_init.argtypes = [ctypes.POINTER(CrInitConfig), ctypes.POINTER(ctypes.c_void_p)]
     lib.cr_init.restype = ctypes.c_int32
@@ -392,7 +460,40 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
     lib.cr_free_buffer.argtypes = [CrBuffer]
     lib.cr_free_buffer.restype = None
 
-    return lib
+    # The *_ex functions mirror the arguments of the functions above, with a detail result.
+    detail = ctypes.POINTER(CrVerificationDetail)
+    for name in (
+        "cr_negotiate_version",
+        "cr_evaluate_policy",
+        "cr_check_policy_binding",
+        "cr_check_freshness",
+        "cr_evaluate_pipeline",
+    ):
+        ex = getattr(lib, f"{name}_ex")
+        ex.argtypes = [*getattr(lib, name).argtypes[:-1], detail]
+        ex.restype = ctypes.c_int32
+
+    lib.cr_lifecycle_replay.argtypes = [
+        ctypes.c_void_p,
+        CrStr,
+        ctypes.POINTER(CrStr),
+        ctypes.c_size_t,
+        ctypes.POINTER(CrLifecycleReplayResult),
+    ]
+    lib.cr_lifecycle_replay.restype = ctypes.c_int32
+
+    out_str = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    for getter in (lib.cr_policy_domain_id, lib.cr_policy_audience_id):
+        getter.argtypes = [ctypes.c_void_p, *out_str]
+        getter.restype = ctypes.c_int32
+    for getter in (lib.cr_policy_allowed_suite, lib.cr_client_capability):
+        getter.argtypes = [ctypes.c_void_p, ctypes.c_size_t, *out_str]
+        getter.restype = ctypes.c_int32
+
+    lib.cr_policy_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(CrPolicyInfo)]
+    lib.cr_policy_info.restype = ctypes.c_int32
+    lib.cr_client_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(CrClientInfo)]
+    lib.cr_client_info.restype = ctypes.c_int32
 
 
 def free_buffer(lib: ctypes.CDLL, buf: CrBuffer) -> None:

@@ -62,6 +62,7 @@ fn bidirectional_ratchet_roundtrip_both_fs_suites() -> Result<(), CommsError> {
         let m1 = alice.encrypt(
             b"hello bob from alice",
             RetentionPolicy::AfterSend { ttl_secs: 60 },
+            1_000,
             Some(DEFAULT_PADDING_BLOCK_SIZE),
             &mut a_rng,
         )?;
@@ -72,6 +73,7 @@ fn bidirectional_ratchet_roundtrip_both_fs_suites() -> Result<(), CommsError> {
         let m2 = bob.encrypt(
             b"hello alice from bob",
             RetentionPolicy::AfterRead { ttl_secs: 30 },
+            1_001,
             Some(64),
             &mut b_rng,
         )?;
@@ -83,6 +85,7 @@ fn bidirectional_ratchet_roundtrip_both_fs_suites() -> Result<(), CommsError> {
         let m3 = alice.encrypt(
             b"second epoch message",
             RetentionPolicy::NoExpiry,
+            1_002,
             None,
             &mut a_rng,
         )?;
@@ -98,10 +101,10 @@ fn out_of_order_delivery_within_bound_and_replay_rejection() -> Result<(), Comms
     let (mut alice, mut bob, mut a_rng, _b_rng) =
         establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 20)?;
 
-    let m0 = alice.encrypt(b"msg-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-    let m1 = alice.encrypt(b"msg-1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-    let m2 = alice.encrypt(b"msg-2", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-    let m3 = alice.encrypt(b"msg-3", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m0 = alice.encrypt(b"msg-0", RetentionPolicy::NoExpiry, 1_000, None, &mut a_rng)?;
+    let m1 = alice.encrypt(b"msg-1", RetentionPolicy::NoExpiry, 1_001, None, &mut a_rng)?;
+    let m2 = alice.encrypt(b"msg-2", RetentionPolicy::NoExpiry, 1_002, None, &mut a_rng)?;
+    let m3 = alice.encrypt(b"msg-3", RetentionPolicy::NoExpiry, 1_003, None, &mut a_rng)?;
 
     // Deliver m3 first (skips 0, 1, 2).
     assert_eq!(bob.decrypt(&m3)?.as_slice(), b"msg-3");
@@ -132,8 +135,8 @@ fn cross_epoch_out_of_order_and_old_epoch_replay_rejection() -> Result<(), Comms
     let (mut alice, mut bob, mut a_rng, _b_rng) =
         establish_pair(CommSuite::Aes256GcmX25519HkdfSha256V0Exp, 30)?;
 
-    let e1_m0 = alice.encrypt(b"e1-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-    let e1_m1 = alice.encrypt(b"e1-1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let e1_m0 = alice.encrypt(b"e1-0", RetentionPolicy::NoExpiry, 1_000, None, &mut a_rng)?;
+    let e1_m1 = alice.encrypt(b"e1-1", RetentionPolicy::NoExpiry, 1_001, None, &mut a_rng)?;
 
     // Bob receives e1_m0 only; e1_m1 is delayed in transit.
     assert_eq!(bob.decrypt(&e1_m0)?.as_slice(), b"e1-0");
@@ -141,7 +144,7 @@ fn cross_epoch_out_of_order_and_old_epoch_replay_rejection() -> Result<(), Comms
     // Alice performs explicit DH ratchet to epoch 2 and sends e2_m0.
     let new_pub = alice.ratchet_dh_step(&mut a_rng)?;
     assert_eq!(alice.send_epoch(), 2);
-    let e2_m0 = alice.encrypt(b"e2-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let e2_m0 = alice.encrypt(b"e2-0", RetentionPolicy::NoExpiry, 1_002, None, &mut a_rng)?;
     assert_eq!(e2_m0.header.dh_public, new_pub);
 
     // Bob receives epoch 2 first (buffers skipped key for e1_m1).
@@ -161,7 +164,13 @@ fn skipped_key_dos_and_forged_packet_do_not_corrupt_session() -> Result<(), Comm
     let (mut alice, mut bob, mut a_rng, _b_rng) =
         establish_pair(CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp, 40)?;
 
-    let m0 = alice.encrypt(b"valid-0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+    let m0 = alice.encrypt(
+        b"valid-0",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        None,
+        &mut a_rng,
+    )?;
     assert_eq!(bob.decrypt(&m0)?.as_slice(), b"valid-0");
 
     // Forge a message jumping way past MAX_SKIPPED_KEYS -> fail closed immediately.
@@ -189,6 +198,7 @@ fn skipped_key_dos_and_forged_packet_do_not_corrupt_session() -> Result<(), Comm
     let mut m1 = alice.encrypt(
         b"valid-1",
         RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_001,
         None,
         &mut a_rng,
     )?;
@@ -308,7 +318,12 @@ fn non_fs_suite_rejected_by_fs_session_and_gated_in_static_psk() -> Result<(), C
         SecretKey::from_bytes([0x88; 32]),
     )?;
 
-    let msg = sender.encrypt(b"static-psk-payload", RetentionPolicy::NoExpiry, Some(64))?;
+    let msg = sender.encrypt(
+        b"static-psk-payload",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        Some(64),
+    )?;
     assert_eq!(receiver.decrypt(&msg)?.as_slice(), b"static-psk-payload");
     assert_eq!(receiver.decrypt(&msg), Err(CommsError::ReplayDetected));
     Ok(())
@@ -374,6 +389,7 @@ fn stress_test_over_2000_ratcheted_messages_with_reordering_and_dh_steps() -> Re
                 let msg = alice.encrypt(
                     payload.as_bytes(),
                     RetentionPolicy::AfterSend { ttl_secs: 300 },
+                    1_000 + (batch * 10 + i) as u64,
                     if i % 3 == 0 { Some(64) } else { None },
                     &mut a_rng,
                 )?;
@@ -391,6 +407,7 @@ fn stress_test_over_2000_ratcheted_messages_with_reordering_and_dh_steps() -> Re
                 let msg = bob.encrypt(
                     payload.as_bytes(),
                     RetentionPolicy::AfterRead { ttl_secs: 120 },
+                    1_000 + (batch * 10 + i) as u64,
                     if i % 2 == 0 { Some(128) } else { None },
                     &mut b_rng,
                 )?;
@@ -422,9 +439,27 @@ fn tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state() -> Re
     {
         let (mut alice, mut bob, mut a_rng, _b_rng) = establish_pair(suite, 110 + (idx as u8) * 4)?;
 
-        let e1_m0 = alice.encrypt(b"epoch1-msg0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-        let e1_m1 = alice.encrypt(b"epoch1-msg1", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
-        let e1_m2 = alice.encrypt(b"epoch1-msg2", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+        let e1_m0 = alice.encrypt(
+            b"epoch1-msg0",
+            RetentionPolicy::NoExpiry,
+            1_000,
+            None,
+            &mut a_rng,
+        )?;
+        let e1_m1 = alice.encrypt(
+            b"epoch1-msg1",
+            RetentionPolicy::NoExpiry,
+            1_001,
+            None,
+            &mut a_rng,
+        )?;
+        let e1_m2 = alice.encrypt(
+            b"epoch1-msg2",
+            RetentionPolicy::NoExpiry,
+            1_002,
+            None,
+            &mut a_rng,
+        )?;
 
         // Bob receives e1_m0; e1_m1 and e1_m2 are delayed in transit.
         assert_eq!(bob.decrypt(&e1_m0)?.as_slice(), b"epoch1-msg0");
@@ -434,7 +469,13 @@ fn tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state() -> Re
 
         // Alice DH-ratchets to epoch 2 (prev_chain_len == 3) and sends e2_m0.
         let _ = alice.ratchet_dh_step(&mut a_rng)?;
-        let e2_m0 = alice.encrypt(b"epoch2-msg0", RetentionPolicy::NoExpiry, None, &mut a_rng)?;
+        let e2_m0 = alice.encrypt(
+            b"epoch2-msg0",
+            RetentionPolicy::NoExpiry,
+            1_003,
+            None,
+            &mut a_rng,
+        )?;
         assert_eq!(e2_m0.header.epoch, 2);
         assert_eq!(e2_m0.header.prev_chain_len, 3);
 
@@ -490,14 +531,107 @@ fn static_psk_session_rejects_self_reflection_and_preserves_recv_counter() -> Re
         SecretKey::from_bytes([0x9Au8; 32]),
     )?;
 
-    let alice_m0 = alice.encrypt(b"alice-outgoing-0", RetentionPolicy::NoExpiry, None)?;
+    let alice_m0 = alice.encrypt(b"alice-outgoing-0", RetentionPolicy::NoExpiry, 1_000, None)?;
     // Active MITM reflects Alice's own message back to Alice -> MUST fail closed!
     assert_eq!(alice.decrypt(&alice_m0), Err(CommsError::InvalidHeader));
 
     // Bob can still decrypt Alice's message, and Bob's counter-0 message still decrypts on Alice
     // (confirming the reflected packet did NOT advance Alice's recv counter).
     assert_eq!(bob.decrypt(&alice_m0)?.as_slice(), b"alice-outgoing-0");
-    let bob_m0 = bob.encrypt(b"bob-outgoing-0", RetentionPolicy::NoExpiry, None)?;
+    let bob_m0 = bob.encrypt(b"bob-outgoing-0", RetentionPolicy::NoExpiry, 1_001, None)?;
     assert_eq!(alice.decrypt(&bob_m0)?.as_slice(), b"bob-outgoing-0");
+    Ok(())
+}
+
+#[test]
+fn tampering_sent_at_fails_aead_and_preserves_session_state() -> Result<(), CommsError> {
+    for (idx, suite) in [
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut alice, mut bob, mut a_rng, _b_rng) = establish_pair(suite, 130 + (idx as u8) * 4)?;
+        let authentic = alice.encrypt(
+            b"ephemeral-sent-at-bound",
+            RetentionPolicy::AfterSend { ttl_secs: 60 },
+            1_000,
+            Some(64),
+            &mut a_rng,
+        )?;
+        assert_eq!(authentic.header.sent_at, 1_000);
+
+        // Attack 1: Relay rewrites sent_at = u64::MAX to defeat AfterSend expiry indefinitely.
+        let mut tampered_max = authentic.clone();
+        tampered_max.header.sent_at = u64::MAX;
+        assert_eq!(
+            bob.decrypt(&tampered_max),
+            Err(CommsError::AuthenticationFailed)
+        );
+
+        // Attack 2: Relay rewrites sent_at = 0 to trigger premature drop.
+        let mut tampered_zero = authentic.clone();
+        tampered_zero.header.sent_at = 0;
+        assert_eq!(
+            bob.decrypt(&tampered_zero),
+            Err(CommsError::AuthenticationFailed)
+        );
+
+        // Attack 3: Off-by-one sent_at mutation.
+        let mut tampered_plus1 = authentic.clone();
+        tampered_plus1.header.sent_at = 1_001;
+        assert_eq!(
+            bob.decrypt(&tampered_plus1),
+            Err(CommsError::AuthenticationFailed)
+        );
+
+        // Authentic message still decrypts cleanly because failed attempts did not mutate Bob!
+        assert_eq!(
+            bob.decrypt(&authentic)?.as_slice(),
+            b"ephemeral-sent-at-bound"
+        );
+    }
+
+    // Same authentication guarantee for StaticPskMessage.
+    let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut s_alice = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk-sent-at".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x9Bu8; 32]),
+    )?;
+    let mut s_bob = StaticPskSession::new(
+        &opt_in,
+        b"conv-psk-sent-at".to_vec(),
+        b"bob".to_vec(),
+        SecretKey::from_bytes([0x9Bu8; 32]),
+    )?;
+
+    let psk_msg = s_alice.encrypt(
+        b"psk-sent-at-bound",
+        RetentionPolicy::AfterSend { ttl_secs: 30 },
+        2_000,
+        None,
+    )?;
+    assert_eq!(psk_msg.sent_at, 2_000);
+
+    let mut psk_max = psk_msg.clone();
+    psk_max.sent_at = u64::MAX;
+    assert_eq!(
+        s_bob.decrypt(&psk_max),
+        Err(CommsError::AuthenticationFailed)
+    );
+
+    let mut psk_zero = psk_msg.clone();
+    psk_zero.sent_at = 0;
+    assert_eq!(
+        s_bob.decrypt(&psk_zero),
+        Err(CommsError::AuthenticationFailed)
+    );
+
+    assert_eq!(s_bob.decrypt(&psk_msg)?.as_slice(), b"psk-sent-at-bound");
     Ok(())
 }

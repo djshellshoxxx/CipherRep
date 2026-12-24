@@ -8,7 +8,11 @@
 //! no-crypto-dependency rule prohibits.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use cipherrep_reputation::evaluate;
+use std::collections::BTreeMap;
+
+use cipherrep_reputation::{
+    DiversityContribution, DiversityPolicy, Provenance, evaluate, evaluate_diversity,
+};
 use cipherrep_types::{Outcome, Reason, Status};
 use num_bigint::BigInt;
 
@@ -139,4 +143,296 @@ fn minimum_count_zero_maps_to_invalid_encoding_provisional() {
         evaluate(&[100], 0, 0),
         Outcome::invalid(Reason::InvalidEncoding)
     );
+}
+
+const COUNTERPARTY_POOL: &[&str] = &[
+    "cp-01", "cp-02", "cp-03", "cp-04", "cp-05", "cp-06", "cp-07", "cp-08", "cp-09", "cp-10",
+    "cp-11", "cp-12", "Alice", "alice", "cp-15", "cp-16",
+];
+
+const NON_NATIVE_PROVENANCES: &[Provenance] = &[
+    Provenance::Imported,
+    Provenance::Legacy,
+    Provenance::External,
+    Provenance::Wrapped,
+];
+
+fn random_valid_policy(rng: &mut TestRng) -> DiversityPolicy {
+    DiversityPolicy {
+        min_unique_counterparties: rng.range(1, 16),
+        repeat_k: rng.range(2, 6),
+        min_repeat_counterparties: rng.range(0, 12),
+        per_counterparty_cap: rng.range(1, 8),
+        min_saturated_depth: rng.range(1, 40),
+        min_total_ratings: rng.range(1, 50),
+    }
+}
+
+fn random_native_contributions(
+    rng: &mut TestRng,
+    len_lo: i64,
+    len_hi: i64,
+) -> Vec<DiversityContribution<'static>> {
+    let len = usize::try_from(rng.range(len_lo, len_hi)).unwrap();
+    (0..len)
+        .map(|_| {
+            let cp_idx =
+                usize::try_from(rng.range(0, i64::try_from(COUNTERPARTY_POOL.len() - 1).unwrap()))
+                    .unwrap();
+            DiversityContribution {
+                counterparty_id: COUNTERPARTY_POOL[cp_idx],
+                rating: rng.range(0, 100),
+                provenance: Provenance::Native,
+            }
+        })
+        .collect()
+}
+
+/// Independent BigInt reference for P11-diversity-confidence (native, well-formed inputs).
+fn reference_diversity_metrics(
+    contributions: &[DiversityContribution<'_>],
+    repeat_k: i64,
+    cap: i64,
+) -> (BigInt, BigInt, BigInt, BigInt) {
+    let mut counts: BTreeMap<&str, BigInt> = BTreeMap::new();
+    for c in contributions {
+        *counts
+            .entry(c.counterparty_id)
+            .or_insert_with(|| BigInt::from(0_i64)) += 1;
+    }
+    let u = BigInt::from(counts.len());
+    let k_big = BigInt::from(repeat_k);
+    let cap_big = BigInt::from(cap);
+    let mut r_k = BigInt::from(0_i64);
+    let mut d = BigInt::from(0_i64);
+    let mut t = BigInt::from(0_i64);
+    for cnt in counts.values() {
+        if cnt >= &k_big {
+            r_k += 1;
+        }
+        d += if cnt < &cap_big {
+            cnt.clone()
+        } else {
+            cap_big.clone()
+        };
+        t += cnt;
+    }
+    (u, r_k, d, t)
+}
+
+#[test]
+fn diversity_matches_reference_and_algebraic_invariants() {
+    let mut rng = TestRng(0xD17E_0001);
+    for _ in 0..CASES {
+        let contribs = random_native_contributions(&mut rng, 0, 50);
+        let policy = random_valid_policy(&mut rng);
+        let got = evaluate_diversity(&contribs, &policy);
+
+        // Non-overclaim: P11-diversity-confidence NEVER emits Status::Valid.
+        assert_ne!(got.outcome.status, Status::Valid);
+        assert_eq!(
+            got.outcome.status == Status::Continue,
+            got.outcome.reason.is_none()
+        );
+
+        let (u_ref, r_ref, d_ref, t_ref) =
+            reference_diversity_metrics(&contribs, policy.repeat_k, policy.per_counterparty_cap);
+        assert_eq!(BigInt::from(got.unique_counterparties), u_ref);
+        assert_eq!(BigInt::from(got.repeat_counterparties), r_ref);
+        assert_eq!(BigInt::from(got.saturated_depth), d_ref);
+        assert_eq!(BigInt::from(got.total_ratings), t_ref);
+
+        // Core algebraic invariants:
+        //   R_k <= U <= T
+        //   D <= T
+        //   D <= U * cap
+        let cap_u64 = u64::try_from(policy.per_counterparty_cap).unwrap();
+        assert!(got.repeat_counterparties <= got.unique_counterparties);
+        assert!(got.unique_counterparties <= got.total_ratings);
+        assert!(got.saturated_depth <= got.total_ratings);
+        assert!(got.saturated_depth <= got.unique_counterparties.saturating_mul(cap_u64));
+
+        let expected_pass = u_ref >= BigInt::from(policy.min_unique_counterparties)
+            && r_ref >= BigInt::from(policy.min_repeat_counterparties)
+            && d_ref >= BigInt::from(policy.min_saturated_depth)
+            && t_ref >= BigInt::from(policy.min_total_ratings);
+        if expected_pass {
+            assert_eq!(got.outcome, Outcome::new(Status::Continue, None));
+        } else {
+            assert_eq!(got.outcome, Outcome::invalid(Reason::PolicyMismatch));
+        }
+    }
+}
+
+#[test]
+fn diversity_any_non_native_rating_always_yields_invalid_eligibility() {
+    let mut rng = TestRng(0xD17E_0002);
+    for _ in 0..CASES {
+        let mut contribs = random_native_contributions(&mut rng, 0, 35);
+        let policy = DiversityPolicy {
+            min_unique_counterparties: 1,
+            repeat_k: 2,
+            min_repeat_counterparties: 0,
+            per_counterparty_cap: 5,
+            min_saturated_depth: 1,
+            min_total_ratings: 1,
+        };
+        let prov_idx =
+            usize::try_from(rng.range(0, i64::try_from(NON_NATIVE_PROVENANCES.len() - 1).unwrap()))
+                .unwrap();
+        let insert_at = if contribs.is_empty() {
+            0
+        } else {
+            usize::try_from(rng.range(0, i64::try_from(contribs.len()).unwrap())).unwrap()
+        };
+        contribs.insert(
+            insert_at,
+            DiversityContribution {
+                counterparty_id: "cp-non-native",
+                rating: rng.range(0, 100),
+                provenance: NON_NATIVE_PROVENANCES[prov_idx],
+            },
+        );
+        let got = evaluate_diversity(&contribs, &policy);
+        assert_eq!(got.outcome, Outcome::invalid(Reason::InvalidEligibility));
+        assert_eq!(got.unique_counterparties, 0);
+        assert_eq!(got.repeat_counterparties, 0);
+        assert_eq!(got.saturated_depth, 0);
+        assert_eq!(got.total_ratings, 0);
+    }
+}
+
+#[test]
+fn diversity_adding_new_counterparty_is_monotonic() {
+    let mut rng = TestRng(0xD17E_0003);
+    for _ in 0..CASES {
+        let contribs = random_native_contributions(&mut rng, 0, 40);
+        let policy = random_valid_policy(&mut rng);
+        let before = evaluate_diversity(&contribs, &policy);
+
+        // Brand-new counterparty not in COUNTERPARTY_POOL strictly increases U, D, T by 1
+        // and never decreases R_k.
+        let mut with_new = contribs.clone();
+        with_new.push(DiversityContribution {
+            counterparty_id: "brand-new-counterparty",
+            rating: rng.range(0, 100),
+            provenance: Provenance::Native,
+        });
+        let after = evaluate_diversity(&with_new, &policy);
+        assert_eq!(
+            after.unique_counterparties,
+            before.unique_counterparties + 1
+        );
+        assert_eq!(after.saturated_depth, before.saturated_depth + 1);
+        assert_eq!(after.total_ratings, before.total_ratings + 1);
+        assert_eq!(after.repeat_counterparties, before.repeat_counterparties);
+        if before.outcome.status == Status::Continue {
+            assert_eq!(after.outcome, Outcome::new(Status::Continue, None));
+        }
+    }
+}
+
+#[test]
+fn diversity_exact_boundary_equality_passes_and_one_below_fails() {
+    let mut rng = TestRng(0xD17E_0004);
+    for _ in 0..CASES {
+        let contribs = random_native_contributions(&mut rng, 1, 40);
+        let repeat_k = rng.range(2, 5);
+        let cap = rng.range(1, 6);
+        let probe_policy = DiversityPolicy {
+            min_unique_counterparties: 1,
+            repeat_k,
+            min_repeat_counterparties: 0,
+            per_counterparty_cap: cap,
+            min_saturated_depth: 1,
+            min_total_ratings: 1,
+        };
+        let m = evaluate_diversity(&contribs, &probe_policy);
+        let exact = DiversityPolicy {
+            min_unique_counterparties: i64::try_from(m.unique_counterparties).unwrap(),
+            repeat_k,
+            min_repeat_counterparties: i64::try_from(m.repeat_counterparties).unwrap(),
+            per_counterparty_cap: cap,
+            min_saturated_depth: i64::try_from(m.saturated_depth).unwrap(),
+            min_total_ratings: i64::try_from(m.total_ratings).unwrap(),
+        };
+        assert_eq!(
+            evaluate_diversity(&contribs, &exact).outcome,
+            Outcome::new(Status::Continue, None)
+        );
+
+        let mut fail_u = exact;
+        fail_u.min_unique_counterparties += 1;
+        assert_eq!(
+            evaluate_diversity(&contribs, &fail_u).outcome,
+            Outcome::invalid(Reason::PolicyMismatch)
+        );
+
+        let mut fail_r = exact;
+        fail_r.min_repeat_counterparties += 1;
+        assert_eq!(
+            evaluate_diversity(&contribs, &fail_r).outcome,
+            Outcome::invalid(Reason::PolicyMismatch)
+        );
+
+        let mut fail_d = exact;
+        fail_d.min_saturated_depth += 1;
+        assert_eq!(
+            evaluate_diversity(&contribs, &fail_d).outcome,
+            Outcome::invalid(Reason::PolicyMismatch)
+        );
+
+        let mut fail_t = exact;
+        fail_t.min_total_ratings += 1;
+        assert_eq!(
+            evaluate_diversity(&contribs, &fail_t).outcome,
+            Outcome::invalid(Reason::PolicyMismatch)
+        );
+    }
+}
+
+#[test]
+fn diversity_encoding_errors_precede_non_native_eligibility() {
+    let mut rng = TestRng(0xD17E_0005);
+    for _ in 0..1000 {
+        let mut contribs = random_native_contributions(&mut rng, 0, 15);
+        contribs.insert(
+            0,
+            DiversityContribution {
+                counterparty_id: "cp-imported",
+                rating: 80,
+                provenance: Provenance::Imported,
+            },
+        );
+        // Inject an encoding defect either in policy or in a trailing contribution.
+        let mut policy = random_valid_policy(&mut rng);
+        match rng.range(0, 7) {
+            0 => policy.min_unique_counterparties = rng.range(-5, 0),
+            1 => policy.repeat_k = rng.range(-5, 1),
+            2 => policy.min_repeat_counterparties = rng.range(-5, -1),
+            3 => policy.per_counterparty_cap = rng.range(-5, 0),
+            4 => policy.min_saturated_depth = rng.range(-5, 0),
+            5 => policy.min_total_ratings = rng.range(-5, 0),
+            6 => contribs.push(DiversityContribution {
+                counterparty_id: "",
+                rating: 50,
+                provenance: Provenance::Native,
+            }),
+            _ => contribs.push(DiversityContribution {
+                counterparty_id: "cp-bad-rating",
+                rating: if rng.range(0, 1) == 0 {
+                    rng.range(-10, -1)
+                } else {
+                    rng.range(101, 120)
+                },
+                provenance: Provenance::Native,
+            }),
+        }
+        let got = evaluate_diversity(&contribs, &policy);
+        assert_eq!(got.outcome, Outcome::invalid(Reason::InvalidEncoding));
+        assert_eq!(got.unique_counterparties, 0);
+        assert_eq!(got.repeat_counterparties, 0);
+        assert_eq!(got.saturated_depth, 0);
+        assert_eq!(got.total_ratings, 0);
+    }
 }

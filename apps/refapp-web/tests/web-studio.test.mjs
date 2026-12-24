@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, symlink, unlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,9 +22,11 @@ import {
   evaluateRetention,
   evaluate_retention,
   getAllowedLifecycleEvents,
+  conformanceRun,
 } from "../src/sdk-bridge.mjs";
-import { DEMO_SCENARIOS, evaluateScenario } from "../src/scenarios.mjs";
+import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios } from "../src/scenarios.mjs";
 import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
+import { validateMockBundle, evaluateFixtureWithWasm } from "../src/panels/conformance.mjs";
 import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
 
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -87,6 +89,11 @@ test("sdk-bridge.mjs imports canonical sdk/wasm-ts and contains zero duplicated 
 
   const lifecycleSrc = await readFile(join(APP_DIR, "src", "panels", "lifecycle.mjs"), "utf8");
   assert.ok(!/\bedges\s*:/.test(lifecycleSrc), "Must not duplicate state-machine edges table in lifecycle.mjs");
+
+  const conformanceSrc = await readFile(join(APP_DIR, "src", "panels", "conformance.mjs"), "utf8");
+  assert.ok(!/\bedges\s*:/.test(conformanceSrc), "Must not duplicate state-machine edges table in conformance.mjs");
+  assert.ok(!/required_sum|threshold\s*\*\s*count|BigInt\s*\(\s*threshold\s*\)/.test(conformanceSrc), "Must not duplicate R0 arithmetic in conformance.mjs");
+  assert.match(conformanceSrc, /\bconformanceRun\b/, "Panel 7 must delegate fixture execution to sdkBridge.conformanceRun");
 });
 
 test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility, and 3 themes", async () => {
@@ -148,6 +155,15 @@ test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility,
       `Unsafe DOM/XSS sink forbidden in ${file}`
     );
   }
+
+  // 7 workbench tabs & sections + Alt+7 shortcut
+  const navTabMatches = [...html.matchAll(/data-panel-target="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(navTabMatches.length, 7, "index.html must define 7 workbench nav tabs");
+  assert.ok(navTabMatches.includes("panel-conformance"), "Panel 7 nav tab missing");
+  const sectionMatches = [...html.matchAll(/<section id="(panel-[^"]+)" class="panel-section"/g)].map((m) => m[1]);
+  assert.equal(sectionMatches.length, 7, "index.html must define 7 panel sections");
+  assert.ok(sectionMatches.includes("panel-conformance"), "Panel 7 section missing");
+  assert.ok(html.includes("<kbd>Alt</kbd>+<kbd>7</kbd>"), "Alt+7 shortcut legend missing");
 
   // Accessibility, non-JS fallback, shortcuts, reduced-motion, 3 themes, and persistent MOCK banner
   assert.ok(html.includes('class="skip-link"'), "Skip-to-main link missing");
@@ -297,7 +313,8 @@ test("P10 end-to-end pipeline returns CONTINUE with gate_pending [D3, D4] and ne
     );
 
     assert.equal(passRes.banner, MOCK_BANNER);
-    assert.equal(passRes.status, "CONTINUE");
+    assert.equal(passRes.pipeline_gate, "CONTINUE");
+    assert.equal(passRes.status, null);
     assert.notEqual(passRes.status, "VALID");
     assert.equal(passRes.authorizesClaim, false);
     assert.deepEqual(passRes.gate_pending, ["D3", "D4"]);
@@ -416,7 +433,8 @@ test("CR-COM-001 retention rejects ReputationEvidence purge and preserves eviden
       now: 1500,
       requestedAction: "purge",
     });
-    assert.equal(purgeAttempt.status, "INVALID");
+    assert.equal(purgeAttempt.lifecycle_gate, "INVALID");
+    assert.equal(purgeAttempt.status, null);
     assert.equal(purgeAttempt.reason, "POLICY_MISMATCH");
 
     const retainedCheck = evaluateRetention(handle, {
@@ -427,7 +445,8 @@ test("CR-COM-001 retention rejects ReputationEvidence purge and preserves eviden
       now: 1500,
       requestedAction: "evaluate",
     });
-    assert.equal(retainedCheck.status, "CONTINUE");
+    assert.equal(retainedCheck.lifecycle_gate, "CONTINUE");
+    assert.equal(retainedCheck.status, null);
     assert.equal(retainedCheck.state, "retained");
   } finally {
     handle_release(handle);
@@ -703,3 +722,421 @@ test("AUD-016: first freshness evaluation with fresh challenge returns CONTINUE 
     handle_release(handle);
   }
 });
+
+test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enforce CSP, serve 166 fixtures, and block traversal/schema", async () => {
+  const server = createStudioServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const indexRes = await rawHttpGet(port, "/api/fixtures");
+    assert.equal(indexRes.statusCode, 200);
+    assert.equal(indexRes.headers["content-type"], "application/json; charset=utf-8");
+    assert.equal(indexRes.headers["content-security-policy"], STRICT_CSP);
+    assert.equal(indexRes.headers["x-content-type-options"], "nosniff");
+    assert.equal(indexRes.headers["cache-control"], "no-store");
+
+    const catalog = JSON.parse(indexRes.body);
+    assert.equal(catalog.count, 166);
+    assert.equal(catalog.fixtures.length, 166);
+    assert.deepEqual(catalog.profiles, [
+      "CR-COM-retention",
+      "P02-freshness",
+      "P02-policy-binding",
+      "P05-lifecycle",
+      "P06-version-gate",
+      "P10-pipeline",
+      "P11-diversity-confidence",
+      "R0-arithmetic",
+    ]);
+    assert.ok(
+      catalog.fixtures.every(
+        (f) =>
+          typeof f.id === "string" &&
+          typeof f.profile === "string" &&
+          typeof f.path === "string" &&
+          !f.path.startsWith("schema/")
+      )
+    );
+
+    const singleRes = await rawHttpGet(
+      port,
+      "/api/fixture/arithmetic/arithmetic-spec-pass-1800-of-20.json"
+    );
+    assert.equal(singleRes.statusCode, 200);
+    assert.equal(singleRes.headers["content-type"], "application/json; charset=utf-8");
+    assert.equal(singleRes.headers["content-security-policy"], STRICT_CSP);
+    assert.equal(singleRes.headers["x-content-type-options"], "nosniff");
+    const diskFixture = await readFile(
+      join(REPO_ROOT, "tests", "fixtures", "arithmetic", "arithmetic-spec-pass-1800-of-20.json"),
+      "utf8"
+    );
+    assert.equal(singleRes.body, diskFixture);
+
+    // Evaluate served fixture raw JSON through Rust/WASM conformanceRun
+    const handle = init({
+      supportedMajor: 1,
+      knownCriticalFields: ["policy-id", "audience"],
+      capabilities: ["clock", "storage"],
+      limits: { maxInputBytes: 1024 * 1024, maxListLength: 10_000 },
+    });
+    try {
+      const outcome = evaluateFixtureWithWasm(handle, "R0-arithmetic", singleRes.body);
+      assert.equal(outcome.match, true);
+      assert.equal(outcome.expected.status, "VALID");
+      assert.equal(outcome.actual.status, "VALID");
+      assert.equal(outcome.envelope.mode, "MOCK");
+      assert.equal(outcome.envelope.schema, MOCK_SCHEMA);
+    } finally {
+      handle_release(handle);
+    }
+
+    for (const forbidden of [
+      "/api/fixture/schema/fixture-v0.1.schema.json",
+      "/api/fixture/../README.md",
+      "/api/fixture/arithmetic/../../package.json",
+      "/api/fixture/arithmetic/.hidden.json",
+      "/api/fixture/.git/config.json",
+      "/api/fixture/arithmetic/sub/nested.json",
+      "/api/fixture/arithmetic/not-a-json.txt",
+      "/api/fixture",
+      "/api/fixture/",
+    ]) {
+      const badRes = await rawHttpGet(port, forbidden);
+      assert.equal(badRes.statusCode, 403, `Expected 403 Forbidden for ${forbidden}, got ${badRes.statusCode}`);
+      assert.equal(badRes.headers["content-security-policy"], STRICT_CSP);
+    }
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test("Panel 7: offline refapp-mock-v0 bundle validator accepts genuine exports and rejects forged claims fail-closed", () => {
+  const evaluated = evaluateAllScenarios();
+  const genuineWebReport = {
+    banner: MOCK_BANNER,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    schema: MOCK_SCHEMA,
+    scenario_count: evaluated.length,
+    scenarios: evaluated.map(({ scenario, envelope }) => ({
+      id: scenario.id,
+      title: scenario.title,
+      category: scenario.category,
+      fixture_id: scenario.fixture_id,
+      gap: scenario.gap,
+      blockedBy: scenario.blockedBy,
+      envelope,
+    })),
+  };
+
+  const validWebRes = validateMockBundle(JSON.stringify(genuineWebReport));
+  assert.equal(validWebRes.valid, true, `Expected valid export, got: ${validWebRes.violations.join("; ")}`);
+  assert.equal(validWebRes.envelopeCount, 26);
+  assert.deepEqual(validWebRes.violations, []);
+
+  const genuineSingleEnvelope = {
+    schema: MOCK_SCHEMA,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    banner: MOCK_BANNER,
+    arithmetic_gate: "PASS",
+    status: null,
+  };
+  assert.equal(validateMockBundle(genuineSingleEnvelope).valid, true);
+
+  // Reject forged status: "VALID"
+  const forgedValid = validateMockBundle({
+    ...genuineSingleEnvelope,
+    status: "VALID",
+  });
+  assert.equal(forgedValid.valid, false);
+  assert.ok(forgedValid.violations.some((v) => v.includes('status must NEVER be "VALID"')));
+
+  // Reject forged status: "CONTINUE"
+  const forgedContinue = validateMockBundle({
+    ...genuineSingleEnvelope,
+    status: "CONTINUE",
+  });
+  assert.equal(forgedContinue.valid, false);
+  assert.ok(forgedContinue.violations.some((v) => v.includes('status must NEVER be "CONTINUE"')));
+
+  // Reject forged mode: "REAL"
+  const forgedMode = validateMockBundle({
+    ...genuineSingleEnvelope,
+    mode: "REAL",
+  });
+  assert.equal(forgedMode.valid, false);
+  assert.ok(forgedMode.violations.some((v) => v.includes('mode must equal "MOCK"')));
+
+  // Reject non-null suite_id
+  const forgedSuite = validateMockBundle({
+    ...genuineSingleEnvelope,
+    suite_id: "suite-a",
+  });
+  assert.equal(forgedSuite.valid, false);
+  assert.ok(forgedSuite.violations.some((v) => v.includes("suite_id must be explicitly null")));
+
+  // Reject missing banner
+  const missingBanner = { ...genuineSingleEnvelope };
+  delete missingBanner.banner;
+  const missingBannerRes = validateMockBundle(missingBanner);
+  assert.equal(missingBannerRes.valid, false);
+  assert.ok(missingBannerRes.violations.some((v) => v.includes("banner must exactly match")));
+
+  // Reject nested scenario overclaim
+  const forgedNested = {
+    ...genuineWebReport,
+    scenarios: [
+      ...genuineWebReport.scenarios.slice(0, 1),
+      {
+        id: "DS-FORGED",
+        envelope: { ...genuineSingleEnvelope, status: "VALID" },
+      },
+    ],
+  };
+  const nestedRes = validateMockBundle(forgedNested);
+  assert.equal(nestedRes.valid, false);
+  assert.ok(nestedRes.violations.some((v) => v.includes("scenarios[1].envelope.status")));
+});
+
+test("W4-AUD-007: validateMockBundle rejects duplicate-key smuggling and all 5 nested bypass classes", () => {
+  const baseValid = {
+    schema: MOCK_SCHEMA,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    banner: MOCK_BANNER,
+    status: null,
+  };
+
+  // 1. Duplicate-key smuggling
+  const dupKeyPayload =
+    '{"schema":"refapp-mock-v0","mode":"REAL","mode":"MOCK","crypto":"real","crypto":"none",' +
+    '"suite_id":"ed25519","suite_id":null,"banner":"REAL PROOF",' +
+    `"banner":"${MOCK_BANNER}","status":"VALID","status":null}`;
+  const dupRes = validateMockBundle(dupKeyPayload);
+  assert.equal(dupRes.valid, false, "Duplicate-key smuggling must be rejected fail-closed");
+
+  // 2. Nested scenarios beyond depth 1
+  const deepScenarios = {
+    ...baseValid,
+    scenarios: [
+      {
+        ...baseValid,
+        scenarios: [{ ...baseValid, mode: "REAL", status: "VALID" }],
+      },
+    ],
+  };
+  assert.equal(validateMockBundle(deepScenarios).valid, false, "Nested scenarios beyond depth 1 must be rejected");
+  assert.equal(validateMockBundle(JSON.stringify(deepScenarios)).valid, false);
+
+  // 3. Dual schema + envelope shadowing
+  const dualShadow = {
+    ...baseValid,
+    scenarios: [
+      {
+        ...baseValid,
+        envelope: { mode: "REAL", status: "VALID" },
+      },
+    ],
+  };
+  assert.equal(validateMockBundle(dualShadow).valid, false, "Dual schema + forged envelope must be rejected");
+
+  // 4. Shallow results element with forged mode/suite_id/crypto/status/envelope
+  const forgedResultsItem = {
+    ...baseValid,
+    results: [
+      {
+        mode: "REAL",
+        suite_id: "groth16",
+        crypto: "real",
+        status: "PASS",
+        envelope: { status: "VALID", mode: "REAL" },
+      },
+    ],
+  };
+  assert.equal(validateMockBundle(forgedResultsItem).valid, false, "Forged results item must be rejected");
+
+  // 5. Non-array results / scenarios and empty arrays
+  for (const badCollection of [
+    { ...baseValid, results: { status: "VALID", mode: "REAL" } },
+    { ...baseValid, results: [] },
+    { ...baseValid, scenarios: { status: "VALID", mode: "REAL" } },
+    { ...baseValid, scenarios: [] },
+  ]) {
+    assert.equal(
+      validateMockBundle(badCollection).valid,
+      false,
+      `Non-array/empty collection must be rejected: ${JSON.stringify(badCollection)}`
+    );
+  }
+
+  // 6. Forged summary, *_gate enums, and nested sdk_gate_result / custom keys
+  for (const forgedNested of [
+    { ...baseValid, summary: { status: "VALID", mode: "REAL" } },
+    { ...baseValid, summary: { nested: { suite_id: "groth16" } } },
+    { ...baseValid, custom: { inner: { status: "CONTINUE" } } },
+    { ...baseValid, diversity_gate: "VALID" },
+    { ...baseValid, arithmetic_gate: "VALID" },
+    { ...baseValid, pipeline_gate: "VALID" },
+    { ...baseValid, lifecycle_gate: "VALID" },
+    { ...baseValid, sdk_gate_result: { status: "PASS", nested: { status: "VALID" } } },
+  ]) {
+    assert.equal(
+      validateMockBundle(forgedNested).valid,
+      false,
+      `Forged nested/gate payload must be rejected: ${JSON.stringify(forgedNested)}`
+    );
+  }
+});
+
+test("W4-AUD-008: every refapp-mock-v0 envelope emitted by sdk-bridge.mjs passes validateMockBundle and never sets status=VALID/CONTINUE", async () => {
+  const handle = init({
+    supportedMajor: 1,
+    knownCriticalFields: ["policy-id", "audience"],
+    capabilities: ["clock", "storage"],
+    limits: { maxInputBytes: 1024 * 1024, maxListLength: 10_000 },
+  });
+
+  const fixturesDir = join(REPO_ROOT, "tests", "fixtures");
+  const allRelPaths = (await readdir(fixturesDir, { recursive: true }))
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".json") && !p.startsWith("schema/"))
+    .sort();
+  assert.equal(allRelPaths.length, 166);
+
+  const { policyHandle } = load_policy(handle, {
+    encoding: "json-utf8",
+    document: JSON.stringify({
+      policy_id: "p-aud008",
+      domain_id: "marketplace.trade",
+      audience_id: "verifier-1",
+      allowed_suites: ["suite-a"],
+      threshold: 90,
+      minimum_count: 20,
+      max_snapshot_age: 100,
+    }),
+  });
+
+  const seenProfiles = new Set();
+  try {
+    for (const relPath of allRelPaths) {
+      const rawJson = await readFile(join(fixturesDir, relPath), "utf8");
+      const parsed = JSON.parse(rawJson);
+      const profile = parsed.profile;
+      seenProfiles.add(profile);
+      const expectedRawStatus = parsed.expected.status;
+
+      const env = conformanceRun(handle, profile, rawJson);
+      assert.notEqual(env.status, "VALID", `${relPath} envelope must never emit status=VALID`);
+      assert.notEqual(env.status, "CONTINUE", `${relPath} envelope must never emit status=CONTINUE`);
+      assert.equal(env.rawStatus, expectedRawStatus, `${relPath} rawStatus mismatch`);
+
+      const checkObj = validateMockBundle(env);
+      assert.equal(checkObj.valid, true, `${relPath} envelope failed validateMockBundle(obj): ${checkObj.violations.join("; ")}`);
+      const checkStr = validateMockBundle(JSON.stringify(env));
+      assert.equal(checkStr.valid, true, `${relPath} envelope failed validateMockBundle(json): ${checkStr.violations.join("; ")}`);
+
+      const outcome = evaluateFixtureWithWasm(handle, profile, rawJson);
+      assert.equal(outcome.match, true, `${relPath} evaluateFixtureWithWasm must still match`);
+      assert.equal(outcome.actual.status, expectedRawStatus);
+    }
+    assert.equal(seenProfiles.size, 8, "Expected all 8 conformance profiles");
+
+    const pipePass = evaluatePipeline(
+      handle,
+      policyHandle,
+      {
+        version: { major: 1, minor: 0, criticalFields: ["policy-id"] },
+        presentedBinding: {
+          policyId: "p-aud008",
+          domainId: "marketplace.trade",
+          suiteId: "suite-a",
+          audienceId: "verifier-1",
+        },
+        presentation: { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-aud8" },
+        now: 1500,
+        lifecycleTraces: [{ machine: "authorization", events: ["issued"] }],
+        ratings: Array(20).fill(90),
+      },
+      []
+    );
+    assert.equal(pipePass.status, null);
+    assert.equal(pipePass.pipeline_gate, "CONTINUE");
+    assert.equal(validateMockBundle(JSON.stringify(pipePass)).valid, true);
+
+    const retPass = evaluateRetention(handle, {
+      recordClass: "reputation_evidence",
+      policy: { mode: "no_expiry" },
+      sentAt: 1000,
+      readAt: null,
+      now: 1500,
+      requestedAction: "evaluate",
+    });
+    assert.equal(retPass.status, null);
+    assert.equal(retPass.lifecycle_gate, "CONTINUE");
+    assert.equal(validateMockBundle(JSON.stringify(retPass)).valid, true);
+
+    const retSandbox = evaluate_retention({
+      now: 1150,
+      messages: [
+        { id: "m1", sender: "s1", schedule: "AfterSend", sentAt: 1000, readAt: null, ttlSeconds: 100, bodyPreview: "hi" },
+      ],
+      evidenceRecords: [
+        { evidenceId: "e1", linkedMessageId: "m1", domainId: "d", epoch: 1, snapshotId: "s", authorizationNullifier: "n1", ratingCommitment: "c1" },
+      ],
+    });
+    assert.equal(validateMockBundle(JSON.stringify(retSandbox)).valid, true);
+
+    for (const { scenario, envelope } of evaluateAllScenarios()) {
+      assert.notEqual(envelope.status, "VALID", `${scenario.id} emitted VALID`);
+      assert.notEqual(envelope.status, "CONTINUE", `${scenario.id} emitted CONTINUE`);
+      const res = validateMockBundle(JSON.stringify(envelope));
+      assert.equal(res.valid, true, `${scenario.id} failed validateMockBundle: ${res.violations.join("; ")}`);
+    }
+  } finally {
+    handle_release(policyHandle);
+    handle_release(handle);
+  }
+});
+
+test("W4-AUD-012: symlinked schema dir is rejected with 403 and malformed JSON does not 500 /api/fixtures", async () => {
+  const fixturesDir = join(REPO_ROOT, "tests", "fixtures");
+  const symlinkPath = join(fixturesDir, `schema-alias-${process.pid}`);
+  const malformedPath = join(fixturesDir, "arithmetic", `.malformed-${process.pid}.json`);
+  const malformedPublicPath = join(fixturesDir, "arithmetic", `malformed-tmp-${process.pid}.json`);
+
+  await symlink(join(fixturesDir, "schema"), symlinkPath);
+  await writeFile(malformedPublicPath, "{not valid json", "utf8");
+
+  const server = createStudioServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const aliasRes = await rawHttpGet(
+      port,
+      `/api/fixture/schema-alias-${process.pid}/fixture-v0.1.schema.json`
+    );
+    assert.equal(aliasRes.statusCode, 403, `Expected 403 for symlinked schema dir, got ${aliasRes.statusCode}`);
+
+    const indexRes = await rawHttpGet(port, "/api/fixtures");
+    assert.equal(indexRes.statusCode, 200, `Expected 200 even with malformed file, got ${indexRes.statusCode}`);
+    const catalog = JSON.parse(indexRes.body);
+    assert.equal(catalog.count, 166);
+    assert.ok(
+      catalog.fixtures.every((f) => !f.path.startsWith(`schema-alias-${process.pid}/`)),
+      "Symlinked schema directory must not appear in /api/fixtures"
+    );
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+    await unlink(symlinkPath).catch(() => {});
+    await unlink(malformedPath).catch(() => {});
+    await unlink(malformedPublicPath).catch(() => {});
+  }
+});
+
+

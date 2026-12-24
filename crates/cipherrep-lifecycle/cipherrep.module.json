@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "layer": "domain",
   "publicInterfaces": [
-    "src/lib.rs"
+    "src/lib.rs",
+    "src/retention.rs"
   ],
   "dependencies": {
     "workspace": [
@@ -27,7 +28,8 @@
     "publish": false,
     "artifacts": [
       "Cargo.toml",
-      "src/lib.rs"
+      "src/lib.rs",
+      "src/retention.rs"
     ]
   },
   "consumerExample": "tests/model.rs",
@@ -35,7 +37,8 @@
   "protocolCompatibility": {
     "protocolMajor": 0,
     "profiles": [
-      "P05-lifecycle"
+      "P05-lifecycle",
+      "CR-COM-retention"
     ],
     "status": "PROVISIONAL"
   },

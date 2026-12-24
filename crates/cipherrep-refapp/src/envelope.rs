@@ -12,6 +12,8 @@ use std::fmt;
 use cipherrep_sdk::{SdkError, SdkErrorCode, VerifierStatus};
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
+use crate::json::{StrictJson, parse_strict_json};
+
 /// Mandatory first line of every human-readable output (`architecture.md` §5.1, rule 1).
 pub const MOCK_BANNER: &str =
     "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.";
@@ -186,6 +188,8 @@ pub struct MockEnvelope {
     pub lifecycle_gate: Option<String>,
     /// Non-lifecycle gate/pipeline pass field (`"CONTINUE"` when noncrypto checks do not reject).
     pub pipeline_gate: Option<String>,
+    /// P11 diversity-confidence gate field (`"CONTINUE"` when noncrypto native-provenance and diversity thresholds pass; never `status: VALID`).
+    pub diversity_gate: Option<String>,
     /// Final state label for accepted lifecycle or retention runs.
     pub final_state: Option<String>,
     /// GAP identifier (`GAP-D`, `GAP-R`, `GAP-C`, `GAP-T`) when blocked by open owner decisions.
@@ -223,6 +227,7 @@ impl MockEnvelope {
             arithmetic_gate: None,
             lifecycle_gate: None,
             pipeline_gate: None,
+            diversity_gate: None,
             final_state: None,
             gap: None,
             blocking_decisions: Vec::new(),
@@ -257,6 +262,9 @@ impl Serialize for MockEnvelope {
             field_count += 1;
         }
         if self.pipeline_gate.is_some() {
+            field_count += 1;
+        }
+        if self.diversity_gate.is_some() {
             field_count += 1;
         }
         if self.final_state.is_some() {
@@ -313,6 +321,9 @@ impl Serialize for MockEnvelope {
         }
         if let Some(ref v) = self.pipeline_gate {
             st.serialize_field("pipeline_gate", v)?;
+        }
+        if let Some(ref v) = self.diversity_gate {
+            st.serialize_field("diversity_gate", v)?;
         }
         if let Some(ref v) = self.final_state {
             st.serialize_field("final_state", v)?;
@@ -426,6 +437,10 @@ pub fn provisional_notice_for(
                 ),
                 Some("P10-pipeline") => Some(
                     "PROVISIONAL: P10 noncryptographic pipeline check precedence is provisional (spec/verifier-outcomes.md)."
+                        .to_owned(),
+                ),
+                Some("P11-diversity-confidence") => Some(
+                    "PROVISIONAL: P11-diversity-confidence candidate metrics (U, R_k, D, T) are provisional, not calibrated fraud probabilities, and never prove non-collusion."
                         .to_owned(),
                 ),
                 _ => None,
@@ -543,7 +558,153 @@ pub fn verify_output_safety(rendered: &str, is_json: bool) -> Result<(), RefAppE
     validate_json_envelope_value(&doc)
 }
 
+const MAX_NESTED_SCAN_DEPTH: usize = 32;
+
+const ALLOWED_NON_PASSING_STATUSES: &[&str] = &["INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE"];
+
+const SINGLE_ENVELOPE_ALLOWED_KEYS: &[&str] = &[
+    "schema",
+    "mode",
+    "crypto",
+    "suite_id",
+    "banner",
+    "operation",
+    "scenario_id",
+    "fixture_id",
+    "profile",
+    "status",
+    "reason",
+    "arithmetic_gate",
+    "lifecycle_gate",
+    "pipeline_gate",
+    "diversity_gate",
+    "final_state",
+    "gap",
+    "blocking_decisions",
+    "gate_pending",
+    "checks_passed",
+    "provisional_notice",
+    "disclosures",
+    "summary",
+];
+
+const BATCH_ENVELOPE_ALLOWED_KEYS: &[&str] = &[
+    "schema",
+    "mode",
+    "crypto",
+    "suite_id",
+    "banner",
+    "operation",
+    "scenario_count",
+    "fixture_backed_count",
+    "gap_count",
+    "scenarios",
+];
+
+fn max_bundle_input_bytes() -> usize {
+    usize::try_from(crate::runner::DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024)
+}
+
+fn validate_gate_field(key: &str, val: Option<&str>) -> Result<(), RefAppError> {
+    let ok = match key {
+        "arithmetic_gate" => matches!(val, Some("PASS" | "FAIL")),
+        "lifecycle_gate" => matches!(val, Some("CONTINUE" | "INVALID")),
+        "pipeline_gate" => matches!(val, Some("CONTINUE")),
+        "diversity_gate" => matches!(val, Some("CONTINUE")),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope emitted invalid or forbidden *_gate value",
+        ))
+    }
+}
+
+fn scan_serde_nested_anti_overclaim(
+    val: &serde_json::Value,
+    depth: usize,
+) -> Result<(), RefAppError> {
+    if depth > MAX_NESTED_SCAN_DEPTH {
+        return Err(RefAppError::InvalidInput(
+            "nested JSON depth exceeds Stage R-B limit".to_owned(),
+        ));
+    }
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scan_serde_nested_anti_overclaim(item, depth + 1)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                match k.as_str() {
+                    "status" => match v {
+                        serde_json::Value::Null => {}
+                        serde_json::Value::String(s)
+                            if ALLOWED_NON_PASSING_STATUSES.contains(&s.as_str()) => {}
+                        _ => {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains forbidden status value",
+                            ));
+                        }
+                    },
+                    "mode" => {
+                        if v.as_str() != Some(MOCK_MODE) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-MOCK mode value",
+                            ));
+                        }
+                    }
+                    "crypto" => {
+                        if v.as_str() != Some(MOCK_CRYPTO) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-none crypto value",
+                            ));
+                        }
+                    }
+                    "suite_id" => {
+                        if !v.is_null() {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-null suite_id",
+                            ));
+                        }
+                    }
+                    other if other.ends_with("_gate") => {
+                        if v.as_str() == Some("VALID") {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains forbidden VALID gate value",
+                            ));
+                        }
+                        if matches!(
+                            other,
+                            "arithmetic_gate"
+                                | "lifecycle_gate"
+                                | "pipeline_gate"
+                                | "diversity_gate"
+                        ) {
+                            validate_gate_field(other, v.as_str())?;
+                        }
+                    }
+                    _ => {}
+                }
+                scan_serde_nested_anti_overclaim(v, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn validate_json_envelope_value(doc: &serde_json::Value) -> Result<(), RefAppError> {
+    validate_json_envelope_node(doc, false)
+}
+
+fn validate_json_envelope_node(
+    doc: &serde_json::Value,
+    is_nested_item: bool,
+) -> Result<(), RefAppError> {
     let Some(obj) = doc.as_object() else {
         return Err(RefAppError::SafetyGuardViolation(
             "JSON output root must be an object",
@@ -577,32 +738,392 @@ fn validate_json_envelope_value(doc: &serde_json::Value) -> Result<(), RefAppErr
             "JSON envelope missing mandatory MOCK banner",
         ));
     }
-    if let Some(status_val) = obj.get("status") {
-        match status_val {
-            serde_json::Value::Null => {}
-            serde_json::Value::String(s)
-                if matches!(
-                    s.as_str(),
-                    "INVALID" | "UNSUPPORTED" | "STALE" | "INDETERMINATE"
-                ) => {}
-            _ => {
-                return Err(RefAppError::SafetyGuardViolation(
-                    "JSON envelope emitted forbidden status value (VALID or CONTINUE)",
-                ));
-            }
+    match obj.get("operation").and_then(serde_json::Value::as_str) {
+        Some(op) if !op.is_empty() => {}
+        _ => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope missing non-empty operation field",
+            ));
         }
     }
+
     if let Some(scenarios) = obj.get("scenarios") {
+        if is_nested_item {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope must not contain recursively nested scenarios",
+            ));
+        }
+        if !obj
+            .keys()
+            .all(|k| BATCH_ENVELOPE_ALLOWED_KEYS.contains(&k.as_str()))
+        {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope contains unexpected key outside closed refapp-mock-v0 schema",
+            ));
+        }
         let Some(items) = scenarios.as_array() else {
             return Err(RefAppError::SafetyGuardViolation(
                 "JSON batch envelope scenarios field must be an array",
             ));
         };
+        if items.is_empty() {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope scenarios array must not be empty",
+            ));
+        }
+        let Some(sc) = obj
+            .get("scenario_count")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope missing valid scenario_count",
+            ));
+        };
+        if sc != items.len() {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope scenario_count does not match scenarios length",
+            ));
+        }
         for item in items {
-            validate_json_envelope_value(item)?;
+            validate_json_envelope_node(item, true)?;
+        }
+        return Ok(());
+    }
+
+    if !obj
+        .keys()
+        .all(|k| SINGLE_ENVELOPE_ALLOWED_KEYS.contains(&k.as_str()))
+    {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope contains unexpected key outside closed refapp-mock-v0 schema",
+        ));
+    }
+    match obj.get("status") {
+        Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(s))
+            if ALLOWED_NON_PASSING_STATUSES.contains(&s.as_str()) => {}
+        None => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope missing explicit status field",
+            ));
+        }
+        _ => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope emitted forbidden status value (VALID or CONTINUE)",
+            ));
         }
     }
+    for gate_key in [
+        "arithmetic_gate",
+        "lifecycle_gate",
+        "pipeline_gate",
+        "diversity_gate",
+    ] {
+        if let Some(gate_val) = obj.get(gate_key) {
+            validate_gate_field(gate_key, gate_val.as_str())?;
+        }
+    }
+    if let Some(summary_val) = obj.get("summary")
+        && !summary_val.is_object()
+    {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope summary field must be an object",
+        ));
+    }
+    for (k, v) in obj {
+        if matches!(
+            k.as_str(),
+            "schema" | "mode" | "crypto" | "suite_id" | "banner" | "status"
+        ) {
+            continue;
+        }
+        scan_serde_nested_anti_overclaim(v, 0)?;
+    }
     Ok(())
+}
+
+/// Structured result returned by [`verify_mock_bundle_json`] for valid `refapp-mock-v0` bundles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleVerification {
+    /// Always `true` when strict I-JSON and anti-overclaim invariants pass.
+    pub valid_bundle: bool,
+    /// Number of verified `MockEnvelope` items (`1` for single envelope, `N` for batch).
+    pub item_count: usize,
+    /// Verified envelope schema identifier (`"refapp-mock-v0"`).
+    pub schema: String,
+    /// Verified execution mode (`"MOCK"`).
+    pub mode: String,
+    /// Always `true` when the mandatory `MOCK_BANNER` matched on root and all nested items.
+    pub banner_verified: bool,
+    /// Bundle shape (`"single"` or `"batch"`).
+    pub bundle_kind: &'static str,
+}
+
+/// Parse and verify a previously exported `refapp-mock-v0` JSON bundle (single [`MockEnvelope`]
+/// or [`MockBatchEnvelope`]) using strict I-JSON parsing and fail-closed anti-overclaim checks.
+///
+/// Rejects oversized inputs (`> DEFAULT_MAX_INPUT_BYTES`), UTF-8 BOM, duplicate JSON object keys,
+/// trailing garbage, non-object roots, unknown keys outside the closed `refapp-mock-v0` schema,
+/// missing `operation` or `status`, invalid `*_gate` values, empty or recursively nested batches,
+/// and any nested anti-overclaim violation (including inside `summary` or batch `scenarios`):
+/// - `"schema"` must equal `"refapp-mock-v0"`
+/// - `"mode"` must equal `"MOCK"`
+/// - `"crypto"` must equal `"none"`
+/// - `"suite_id"` must be `null`
+/// - `"banner"` must equal exact [`MOCK_BANNER`]
+/// - `"operation"` must be a non-empty string
+/// - `"status"` (on single envelopes) must be explicitly present and never `"VALID"` or
+///   `"CONTINUE"` (only `null` or `INVALID` / `UNSUPPORTED` / `STALE` / `INDETERMINATE`)
+///
+/// # Errors
+/// Returns [`RefAppError::InvalidInput`] on size-bound or strict I-JSON syntax/schema failures or
+/// [`RefAppError::SafetyGuardViolation`] on anti-overclaim / envelope invariant violations.
+pub fn verify_mock_bundle_json(bundle_json: &str) -> Result<BundleVerification, RefAppError> {
+    let max_bytes = max_bundle_input_bytes();
+    if bundle_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "bundle input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
+    let doc =
+        parse_strict_json(bundle_json).map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
+    let (item_count, is_batch) = verify_strict_bundle_node(&doc, false)?;
+    Ok(BundleVerification {
+        valid_bundle: true,
+        item_count,
+        schema: MOCK_SCHEMA.to_owned(),
+        mode: MOCK_MODE.to_owned(),
+        banner_verified: true,
+        bundle_kind: if is_batch { "batch" } else { "single" },
+    })
+}
+
+fn scan_strict_nested_anti_overclaim(node: &StrictJson, depth: usize) -> Result<(), RefAppError> {
+    if depth > MAX_NESTED_SCAN_DEPTH {
+        return Err(RefAppError::InvalidInput(
+            "nested JSON depth exceeds Stage R-B limit".to_owned(),
+        ));
+    }
+    match node {
+        StrictJson::Array(items) => {
+            for item in items {
+                scan_strict_nested_anti_overclaim(item, depth + 1)?;
+            }
+        }
+        StrictJson::Object(entries) => {
+            for (k, v) in entries {
+                match k.as_str() {
+                    "status" => match v {
+                        StrictJson::Null => {}
+                        StrictJson::Str(s)
+                            if ALLOWED_NON_PASSING_STATUSES.contains(&s.as_str()) => {}
+                        _ => {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains forbidden status value",
+                            ));
+                        }
+                    },
+                    "mode" => {
+                        if v.as_str() != Some(MOCK_MODE) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-MOCK mode value",
+                            ));
+                        }
+                    }
+                    "crypto" => {
+                        if v.as_str() != Some(MOCK_CRYPTO) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-none crypto value",
+                            ));
+                        }
+                    }
+                    "suite_id" => {
+                        if !matches!(v, StrictJson::Null) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains non-null suite_id",
+                            ));
+                        }
+                    }
+                    other if other.ends_with("_gate") => {
+                        if v.as_str() == Some("VALID") {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object contains forbidden VALID gate value",
+                            ));
+                        }
+                        if matches!(
+                            other,
+                            "arithmetic_gate"
+                                | "lifecycle_gate"
+                                | "pipeline_gate"
+                                | "diversity_gate"
+                        ) {
+                            validate_gate_field(other, v.as_str())?;
+                        }
+                    }
+                    _ => {}
+                }
+                scan_strict_nested_anti_overclaim(v, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn verify_strict_bundle_node(
+    node: &StrictJson,
+    is_nested_item: bool,
+) -> Result<(usize, bool), RefAppError> {
+    let StrictJson::Object(entries) = node else {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON bundle envelope must be an object",
+        ));
+    };
+    if node.get("schema").and_then(StrictJson::as_str) != Some(MOCK_SCHEMA) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing schema=\"refapp-mock-v0\"",
+        ));
+    }
+    if node.get("mode").and_then(StrictJson::as_str) != Some(MOCK_MODE) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing mode=\"MOCK\"",
+        ));
+    }
+    if node.get("crypto").and_then(StrictJson::as_str) != Some(MOCK_CRYPTO) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing crypto=\"none\"",
+        ));
+    }
+    match node.get("suite_id") {
+        Some(StrictJson::Null) => {}
+        _ => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope must set suite_id to null in Stage R-B mock mode",
+            ));
+        }
+    }
+    if node.get("banner").and_then(StrictJson::as_str) != Some(MOCK_BANNER) {
+        return Err(RefAppError::SafetyGuardViolation(
+            "JSON envelope missing mandatory MOCK banner",
+        ));
+    }
+    match node.get("operation") {
+        Some(StrictJson::Str(s)) if !s.is_empty() => {}
+        _ => {
+            return Err(RefAppError::InvalidInput(
+                "JSON envelope requires a non-empty string `operation` field".to_owned(),
+            ));
+        }
+    }
+
+    if let Some(scenarios_val) = node.get("scenarios") {
+        if is_nested_item {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope must not contain recursively nested scenarios",
+            ));
+        }
+        if !node.has_only_keys(BATCH_ENVELOPE_ALLOWED_KEYS) {
+            return Err(RefAppError::InvalidInput(
+                "batch bundle contains unexpected key outside closed refapp-mock-v0 schema"
+                    .to_owned(),
+            ));
+        }
+        let Some(items) = scenarios_val.as_array() else {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON batch envelope scenarios field must be an array",
+            ));
+        };
+        if items.is_empty() {
+            return Err(RefAppError::InvalidInput(
+                "batch bundle `scenarios` array must not be empty".to_owned(),
+            ));
+        }
+        let Some(sc_val) = node.get("scenario_count") else {
+            return Err(RefAppError::InvalidInput(
+                "batch bundle requires `scenario_count` matching `scenarios` length".to_owned(),
+            ));
+        };
+        let Some(sc) = sc_val.as_int().and_then(|n| usize::try_from(n).ok()) else {
+            return Err(RefAppError::InvalidInput(
+                "batch bundle `scenario_count` must be a non-negative integer".to_owned(),
+            ));
+        };
+        if sc != items.len() {
+            return Err(RefAppError::InvalidInput(
+                "batch bundle `scenario_count` does not match `scenarios` length".to_owned(),
+            ));
+        }
+        for count_key in ["fixture_backed_count", "gap_count"] {
+            if let Some(c_val) = node.get(count_key) {
+                let Some(cnt) = c_val.as_int().and_then(|n| usize::try_from(n).ok()) else {
+                    return Err(RefAppError::InvalidInput(format!(
+                        "batch bundle `{count_key}` must be a non-negative integer"
+                    )));
+                };
+                if cnt > items.len() {
+                    return Err(RefAppError::InvalidInput(format!(
+                        "batch bundle `{count_key}` exceeds `scenarios` length"
+                    )));
+                }
+            }
+        }
+
+        let mut total_items = 0usize;
+        for item in items {
+            let (sub_count, _) = verify_strict_bundle_node(item, true)?;
+            total_items = total_items.saturating_add(sub_count);
+        }
+        return Ok((total_items, true));
+    }
+
+    if !node.has_only_keys(SINGLE_ENVELOPE_ALLOWED_KEYS) {
+        return Err(RefAppError::InvalidInput(
+            "JSON envelope contains unexpected key outside closed refapp-mock-v0 schema".to_owned(),
+        ));
+    }
+    match node.get("status") {
+        Some(StrictJson::Null) => {}
+        Some(StrictJson::Str(s)) if ALLOWED_NON_PASSING_STATUSES.contains(&s.as_str()) => {}
+        None => {
+            return Err(RefAppError::InvalidInput(
+                "JSON envelope requires an explicit `status` field".to_owned(),
+            ));
+        }
+        _ => {
+            return Err(RefAppError::SafetyGuardViolation(
+                "JSON envelope emitted forbidden status value (VALID or CONTINUE)",
+            ));
+        }
+    }
+    for gate_key in [
+        "arithmetic_gate",
+        "lifecycle_gate",
+        "pipeline_gate",
+        "diversity_gate",
+    ] {
+        if let Some(gate_val) = node.get(gate_key) {
+            validate_gate_field(gate_key, gate_val.as_str())?;
+        }
+    }
+    if let Some(summary_val) = node.get("summary")
+        && !matches!(summary_val, StrictJson::Object(_))
+    {
+        return Err(RefAppError::InvalidInput(
+            "JSON envelope `summary` field must be an object".to_owned(),
+        ));
+    }
+    for (k, v) in entries {
+        if matches!(
+            k.as_str(),
+            "schema" | "mode" | "crypto" | "suite_id" | "banner" | "status"
+        ) {
+            continue;
+        }
+        scan_strict_nested_anti_overclaim(v, 0)?;
+    }
+
+    Ok((1, false))
 }
 
 #[cfg(test)]
@@ -708,6 +1229,279 @@ mod tests {
         assert_eq!(
             MockVerifierStatus::from_sdk_non_passing(VerifierStatus::Indeterminate),
             Some(MockVerifierStatus::Indeterminate)
+        );
+    }
+
+    #[test]
+    fn verify_mock_bundle_json_accepts_valid_single_and_batch_and_rejects_tampering() {
+        let mut env = MockEnvelope::new("check");
+        env.arithmetic_gate = Some("PASS".to_owned());
+        let single_json = serde_json::to_string_pretty(&env).unwrap();
+        let single_res = verify_mock_bundle_json(&single_json).unwrap();
+        assert!(single_res.valid_bundle);
+        assert_eq!(single_res.item_count, 1);
+        assert_eq!(single_res.schema, MOCK_SCHEMA);
+        assert_eq!(single_res.mode, MOCK_MODE);
+        assert!(single_res.banner_verified);
+        assert_eq!(single_res.bundle_kind, "single");
+
+        let mut env2 = MockEnvelope::new("run-scenario");
+        env2.status = Some(MockVerifierStatus::Invalid);
+        let batch = MockBatchEnvelope::from_scenarios(vec![env, env2]);
+        let batch_json = serde_json::to_string_pretty(&batch).unwrap();
+        let batch_res = verify_mock_bundle_json(&batch_json).unwrap();
+        assert!(batch_res.valid_bundle);
+        assert_eq!(batch_res.item_count, 2);
+        assert_eq!(batch_res.bundle_kind, "batch");
+
+        // Tamper checks
+        let tampered_mode = single_json.replace("\"mode\": \"MOCK\"", "\"mode\": \"REAL\"");
+        assert!(verify_mock_bundle_json(&tampered_mode).is_err());
+
+        let tampered_schema =
+            single_json.replace("\"schema\": \"refapp-mock-v0\"", "\"schema\": \"v1\"");
+        assert!(verify_mock_bundle_json(&tampered_schema).is_err());
+
+        let tampered_crypto =
+            single_json.replace("\"crypto\": \"none\"", "\"crypto\": \"zk-snark\"");
+        assert!(verify_mock_bundle_json(&tampered_crypto).is_err());
+
+        let tampered_suite = single_json.replace("\"suite_id\": null", "\"suite_id\": \"suite-a\"");
+        assert!(verify_mock_bundle_json(&tampered_suite).is_err());
+
+        let tampered_banner = single_json.replace(MOCK_BANNER, "TAMPERED BANNER");
+        assert!(verify_mock_bundle_json(&tampered_banner).is_err());
+
+        let forged_valid = single_json.replace("\"status\": null", "\"status\": \"VALID\"");
+        assert!(verify_mock_bundle_json(&forged_valid).is_err());
+
+        let forged_continue = single_json.replace("\"status\": null", "\"status\": \"CONTINUE\"");
+        assert!(verify_mock_bundle_json(&forged_continue).is_err());
+
+        // Duplicate key or trailing garbage must fail closed
+        let dup_key = format!(
+            "{{\"mode\":\"MOCK\",\"mode\":\"MOCK\",\"schema\":\"{MOCK_SCHEMA}\",\"crypto\":\"none\",\"suite_id\":null,\"banner\":\"{MOCK_BANNER}\"}}"
+        );
+        assert!(verify_mock_bundle_json(&dup_key).is_err());
+        let trailing = format!("{single_json} trailing");
+        assert!(verify_mock_bundle_json(&trailing).is_err());
+
+        // Tampered nested item inside batch must fail closed
+        let tampered_nested = batch_json.replacen("\"status\": null", "\"status\": \"VALID\"", 1);
+        assert!(verify_mock_bundle_json(&tampered_nested).is_err());
+    }
+
+    #[test]
+    fn verify_mock_bundle_and_safety_guard_reject_all_w4_aud_006_bypasses() {
+        let base_single = || {
+            serde_json::json!({
+                "schema": MOCK_SCHEMA,
+                "mode": MOCK_MODE,
+                "crypto": MOCK_CRYPTO,
+                "suite_id": null,
+                "banner": MOCK_BANNER,
+                "operation": "check",
+                "status": null
+            })
+        };
+
+        // Sanity: valid minimal single envelope passes both guards
+        let valid_str = base_single().to_string();
+        assert!(verify_mock_bundle_json(&valid_str).is_ok());
+        assert!(verify_output_safety(&valid_str, true).is_ok());
+
+        // 1. Unknown extra keys rejected (allowlist enforcement)
+        let mut extra_proof = base_single();
+        extra_proof["proof"] = serde_json::json!({"status": "VALID"});
+        assert!(verify_mock_bundle_json(&extra_proof.to_string()).is_err());
+        assert!(verify_output_safety(&extra_proof.to_string(), true).is_err());
+
+        let mut extra_benign = base_single();
+        extra_benign["unexpected_field"] = serde_json::json!("hello");
+        assert!(verify_mock_bundle_json(&extra_benign.to_string()).is_err());
+        assert!(verify_output_safety(&extra_benign.to_string(), true).is_err());
+
+        // 2. Omitted or empty `operation`, or omitted explicit `status`, must fail closed
+        let mut no_op = base_single();
+        no_op.as_object_mut().unwrap().remove("operation");
+        assert!(verify_mock_bundle_json(&no_op.to_string()).is_err());
+        assert!(verify_output_safety(&no_op.to_string(), true).is_err());
+
+        let mut empty_op = base_single();
+        empty_op["operation"] = serde_json::json!("");
+        assert!(verify_mock_bundle_json(&empty_op.to_string()).is_err());
+        assert!(verify_output_safety(&empty_op.to_string(), true).is_err());
+
+        let mut no_status = base_single();
+        no_status.as_object_mut().unwrap().remove("status");
+        assert!(verify_mock_bundle_json(&no_status.to_string()).is_err());
+        assert!(verify_output_safety(&no_status.to_string(), true).is_err());
+
+        // 3. Forged *_gate fields must fail closed in both verify_mock_bundle_json and verify_output_safety
+        for (gate_key, bad_val) in [
+            ("arithmetic_gate", "VALID"),
+            ("arithmetic_gate", "CONTINUE"),
+            ("lifecycle_gate", "VALID"),
+            ("lifecycle_gate", "PASS"),
+            ("pipeline_gate", "VALID"),
+            ("pipeline_gate", "PASS"),
+            ("pipeline_gate", "INVALID"),
+            ("diversity_gate", "VALID"),
+            ("diversity_gate", "PASS"),
+            ("diversity_gate", "INVALID"),
+        ] {
+            let mut forged = base_single();
+            forged[gate_key] = serde_json::json!(bad_val);
+            let s = forged.to_string();
+            assert!(
+                verify_mock_bundle_json(&s).is_err(),
+                "expected reject for {gate_key}={bad_val}"
+            );
+            assert!(
+                verify_output_safety(&s, true).is_err(),
+                "expected safety guard reject for {gate_key}={bad_val}"
+            );
+        }
+
+        // Valid gate values remain accepted
+        for (gate_key, ok_val) in [
+            ("arithmetic_gate", "PASS"),
+            ("arithmetic_gate", "FAIL"),
+            ("lifecycle_gate", "CONTINUE"),
+            ("lifecycle_gate", "INVALID"),
+            ("pipeline_gate", "CONTINUE"),
+            ("diversity_gate", "CONTINUE"),
+        ] {
+            let mut ok_env = base_single();
+            ok_env[gate_key] = serde_json::json!(ok_val);
+            let s = ok_env.to_string();
+            assert!(
+                verify_mock_bundle_json(&s).is_ok(),
+                "expected accept for {gate_key}={ok_val}"
+            );
+            assert!(
+                verify_output_safety(&s, true).is_ok(),
+                "expected safety guard accept for {gate_key}={ok_val}"
+            );
+        }
+
+        // 4. Nested forged claims inside `summary` (status: VALID/CONTINUE, mode: REAL, non-null suite_id, *_gate: VALID)
+        for bad_summary in [
+            serde_json::json!({"status": "VALID"}),
+            serde_json::json!({"status": "CONTINUE"}),
+            serde_json::json!({"mode": "REAL"}),
+            serde_json::json!({"crypto": "groth16"}),
+            serde_json::json!({"suite_id": "groth16"}),
+            serde_json::json!({"deep": [{"nested": {"status": "VALID"}}]}),
+            serde_json::json!({"deep": {"inner": {"mode": "REAL", "suite_id": "ed25519"}}}),
+            serde_json::json!({"same_audience_binding_gate": "VALID"}),
+        ] {
+            let mut nested = base_single();
+            nested["summary"] = bad_summary.clone();
+            let s = nested.to_string();
+            assert!(
+                verify_mock_bundle_json(&s).is_err(),
+                "expected reject for summary={bad_summary}"
+            );
+            assert!(
+                verify_output_safety(&s, true).is_err(),
+                "expected safety guard reject for summary={bad_summary}"
+            );
+        }
+
+        // 5. Empty scenarios: [] and missing scenario_count rejected
+        let empty_batch = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "run-scenario",
+            "scenario_count": 0,
+            "fixture_backed_count": 0,
+            "gap_count": 0,
+            "scenarios": []
+        })
+        .to_string();
+        assert!(verify_mock_bundle_json(&empty_batch).is_err());
+
+        let missing_count_batch = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "run-scenario",
+            "scenarios": [base_single()]
+        })
+        .to_string();
+        assert!(verify_mock_bundle_json(&missing_count_batch).is_err());
+
+        // 6. Recursive nested scenarios (depth > 1) rejected
+        let inner_batch = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "run-scenario",
+            "scenario_count": 1,
+            "fixture_backed_count": 0,
+            "gap_count": 0,
+            "scenarios": [base_single()]
+        });
+        let recursive_batch = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "run-scenario",
+            "scenario_count": 1,
+            "fixture_backed_count": 0,
+            "gap_count": 0,
+            "scenarios": [inner_batch]
+        })
+        .to_string();
+        assert!(verify_mock_bundle_json(&recursive_batch).is_err());
+        assert!(verify_output_safety(&recursive_batch, true).is_err());
+
+        // 7. Unknown extra key on batch root rejected
+        let extra_batch = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "run-scenario",
+            "scenario_count": 1,
+            "fixture_backed_count": 0,
+            "gap_count": 0,
+            "status": "VALID",
+            "scenarios": [base_single()]
+        })
+        .to_string();
+        assert!(verify_mock_bundle_json(&extra_batch).is_err());
+    }
+
+    #[test]
+    fn verify_mock_bundle_json_rejects_oversized_input_w4_aud_013() {
+        let base = serde_json::json!({
+            "schema": MOCK_SCHEMA,
+            "mode": MOCK_MODE,
+            "crypto": MOCK_CRYPTO,
+            "suite_id": null,
+            "banner": MOCK_BANNER,
+            "operation": "check",
+            "status": null
+        })
+        .to_string();
+        let pad_len = (crate::runner::DEFAULT_MAX_INPUT_BYTES as usize) + 16;
+        let oversized = format!("{}{base}", " ".repeat(pad_len));
+        let err = verify_mock_bundle_json(&oversized).unwrap_err();
+        assert!(
+            matches!(&err, RefAppError::InvalidInput(msg) if msg.contains("maximum allowed input size")),
+            "expected size limit rejection, got: {err}"
         );
     }
 }

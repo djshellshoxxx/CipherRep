@@ -232,6 +232,45 @@ static void test_all_operations(void) {
     cr_free_buffer(cres.fixture_id);
     cr_free_buffer(cres.final_state);
 
+    /* Conformance run: P11-diversity-confidence (all-pass yields CONTINUE, never VALID) */
+    const char *fx_div_pass =
+        "{\"fixture_id\":\"div-c-abi-pass\",\"profile\":\"P11-diversity-confidence\",\"kind\":\"diversity-mock\","
+        "\"input\":{\"policy\":{\"min_unique_counterparties\":2,\"repeat_k\":2,"
+        "\"min_repeat_counterparties\":2,\"per_counterparty_cap\":2,\"min_saturated_depth\":4,"
+        "\"min_total_ratings\":4},\"contributions\":["
+        "{\"counterparty_id\":\"cp-1\",\"rating\":90,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-1\",\"rating\":85,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-2\",\"rating\":80,\"provenance\":\"native\"},"
+        "{\"counterparty_id\":\"cp-2\",\"rating\":75,\"provenance\":\"native\"}]}}";
+    assert(cr_conformance_run(
+               client, "P11-diversity-confidence", (const uint8_t *)fx_div_pass, strlen(fx_div_pass), &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "div-c-abi-pass") == 0);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.status != CR_STATUS_VALID);
+    assert(cres.reason == 0);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    const char *fx_div_non_native =
+        "{\"fixture_id\":\"div-c-abi-imported\",\"profile\":\"P11-diversity-confidence\",\"kind\":\"diversity-mock\","
+        "\"input\":{\"policy\":{\"min_unique_counterparties\":1,\"repeat_k\":2,"
+        "\"min_repeat_counterparties\":0,\"per_counterparty_cap\":2,\"min_saturated_depth\":1,"
+        "\"min_total_ratings\":1},\"contributions\":["
+        "{\"counterparty_id\":\"cp-1\",\"rating\":90,\"provenance\":\"imported\"}]}}";
+    assert(cr_conformance_run(
+               client,
+               "P11-diversity-confidence",
+               (const uint8_t *)fx_div_non_native,
+               strlen(fx_div_non_native),
+               &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "div-c-abi-imported") == 0);
+    assert(cres.status == CR_STATUS_INVALID);
+    assert(cres.reason == CR_ERR_INVALID_ELIGIBILITY);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
     /* Undecided B15 lifecycle machines (snapshot, presentation) fail closed with CAPABILITY_UNAVAILABLE */
     lev.machine = "snapshot";
     lev.current_state = "collecting";
@@ -335,9 +374,587 @@ static void test_all_operations(void) {
     cr_handle_free(client);
 }
 
+static cr_str_t cr_str_cstr(const char *s) {
+    cr_str_t out = {
+        .data = (const uint8_t *)s,
+        .len = strlen(s),
+    };
+    return out;
+}
+
+static void test_evaluate_pipeline_and_retention(void) {
+    const char *known[] = {"policy-id", "audience"};
+    const char *caps[] = {"clock", "storage"};
+    cr_init_config_t cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 1024 * 1024,
+        .max_list_length = 1000,
+        .known_critical_fields = known,
+        .known_critical_count = 2,
+        .capabilities = caps,
+        .capabilities_count = 2,
+    };
+
+    cr_client_t *client = NULL;
+    assert(cr_init(&cfg, &client) == CR_OK);
+    assert(client != NULL);
+
+    const char *policy_json =
+        "{\"policy_id\":\"market-trade-v1\",\"domain_id\":\"marketplace.trade\","
+        "\"audience_id\":\"verifier-1\",\"allowed_suites\":[\"suite-a\"],"
+        "\"threshold\":90,\"minimum_count\":2,\"max_snapshot_age\":100,"
+        "\"protocol_major\":1}";
+    cr_policy_t *policy = NULL;
+    assert(cr_policy_load(client, (const uint8_t *)policy_json, strlen(policy_json), &policy) == CR_OK);
+    assert(policy != NULL);
+
+    cr_str_t crits[] = {cr_str_cstr("policy-id")};
+    cr_str_t auth_events[] = {cr_str_cstr("issued"), cr_str_cstr("consumed")};
+    cr_str_t contrib_events[] = {cr_str_cstr("validated"), cr_str_cstr("included")};
+    cr_lifecycle_trace_t traces[] = {
+        {
+            .struct_size = sizeof(cr_lifecycle_trace_t),
+            .machine = cr_str_cstr("authorization"),
+            .events = auth_events,
+            .events_count = 2,
+        },
+        {
+            .struct_size = sizeof(cr_lifecycle_trace_t),
+            .machine = cr_str_cstr("contribution"),
+            .events = contrib_events,
+            .events_count = 2,
+        },
+    };
+    const int64_t ratings_ok[] = {90, 95};
+    cr_str_t seen[] = {cr_str_cstr("c-old")};
+
+    cr_pipeline_input_t base = {
+        .struct_size = sizeof(cr_pipeline_input_t),
+        .version_major = 1,
+        .version_minor = 0,
+        .critical_fields = crits,
+        .critical_count = 1,
+        .policy_id = cr_str_cstr("market-trade-v1"),
+        .domain_id = cr_str_cstr("marketplace.trade"),
+        .suite_id = cr_str_cstr("suite-a"),
+        .audience_id = cr_str_cstr("verifier-1"),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = cr_str_cstr("c-new"),
+        .now = 1500,
+        .lifecycle_traces = traces,
+        .lifecycle_traces_count = 2,
+        .ratings = ratings_ok,
+        .ratings_len = 2,
+    };
+
+    cr_verification_result_t vres = {.struct_size = sizeof(cr_verification_result_t)};
+
+    /* 1. All-pass yields CONTINUE (NEVER VALID) */
+    assert(cr_evaluate_pipeline(client, policy, &base, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_CONTINUE);
+    assert(vres.status != CR_STATUS_VALID);
+    assert(vres.reason == 0);
+    assert(vres.mock == true);
+
+    /* 2. Version gate failure precedes policy/freshness/lifecycle/arithmetic */
+    cr_pipeline_input_t bad_ver = base;
+    bad_ver.version_major = 2;
+    bad_ver.audience_id = cr_str_cstr("wrong-aud");
+    bad_ver.now = 2500;
+    assert(cr_evaluate_pipeline(client, policy, &bad_ver, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_VERSION);
+
+    cr_str_t unknown_crit[] = {cr_str_cstr("unknown-ext")};
+    cr_pipeline_input_t bad_crit = base;
+    bad_crit.critical_fields = unknown_crit;
+    bad_crit.critical_count = 1;
+    assert(cr_evaluate_pipeline(client, policy, &bad_crit, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_CRITICAL_FIELD);
+
+    /* 3. Policy binding failure precedes freshness */
+    cr_pipeline_input_t bad_suite = base;
+    bad_suite.suite_id = cr_str_cstr("suite-unknown");
+    bad_suite.now = 2500;
+    assert(cr_evaluate_pipeline(client, policy, &bad_suite, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_UNSUPPORTED);
+    assert(vres.reason == CR_ERR_UNSUPPORTED_SUITE);
+
+    cr_pipeline_input_t bad_aud = base;
+    bad_aud.audience_id = cr_str_cstr("verifier-other");
+    assert(cr_evaluate_pipeline(client, policy, &bad_aud, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_AUDIENCE_MISMATCH);
+
+    /* 4. Freshness failure (expired & replay) precedes lifecycle/arithmetic */
+    cr_pipeline_input_t expired = base;
+    expired.now = 2000;
+    assert(cr_evaluate_pipeline(client, policy, &expired, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_STALE);
+    assert(vres.reason == CR_ERR_EXPIRED_PRESENTATION);
+
+    cr_pipeline_input_t replayed = base;
+    replayed.challenge_id = cr_str_cstr("c-old");
+    assert(cr_evaluate_pipeline(client, policy, &replayed, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_REPLAYED_CHALLENGE);
+
+    /* 5. Lifecycle failure precedes arithmetic */
+    cr_str_t dup_auth_events[] = {cr_str_cstr("issued"), cr_str_cstr("consumed"), cr_str_cstr("consumed")};
+    cr_lifecycle_trace_t dup_trace[] = {
+        {
+            .struct_size = sizeof(cr_lifecycle_trace_t),
+            .machine = cr_str_cstr("authorization"),
+            .events = dup_auth_events,
+            .events_count = 3,
+        },
+    };
+    const int64_t ratings_low[] = {10, 20};
+    cr_pipeline_input_t dup_lc = base;
+    dup_lc.lifecycle_traces = dup_trace;
+    dup_lc.lifecycle_traces_count = 1;
+    dup_lc.ratings = ratings_low;
+    dup_lc.ratings_len = 2;
+    assert(cr_evaluate_pipeline(client, policy, &dup_lc, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_DUPLICATE_AUTHORIZATION);
+
+    /* B15 undecided machine in pipeline lifecycle trace fails closed with CAPABILITY_UNAVAILABLE */
+    cr_str_t snap_events[] = {cr_str_cstr("committed")};
+    cr_lifecycle_trace_t b15_trace[] = {
+        {
+            .struct_size = sizeof(cr_lifecycle_trace_t),
+            .machine = cr_str_cstr("snapshot"),
+            .events = snap_events,
+            .events_count = 1,
+        },
+    };
+    cr_pipeline_input_t b15_in = base;
+    b15_in.lifecycle_traces = b15_trace;
+    b15_in.lifecycle_traces_count = 1;
+    assert(cr_evaluate_pipeline(client, policy, &b15_in, seen, 1, &vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+
+    /* 6. Arithmetic failure when all earlier stages pass */
+    cr_pipeline_input_t low_arith = base;
+    low_arith.ratings = ratings_low;
+    low_arith.ratings_len = 2;
+    assert(cr_evaluate_pipeline(client, policy, &low_arith, seen, 1, &vres) == CR_OK);
+    assert(vres.status == CR_STATUS_INVALID);
+    assert(vres.reason == CR_ERR_POLICY_MISMATCH);
+
+    /* 7. AUD-006: embedded NUL and invalid UTF-8 rejected with CR_ERR_INVALID_ENCODING */
+    static const uint8_t nul_pol[] = "market-trade-v1\0spoofed";
+    cr_pipeline_input_t nul_in = base;
+    nul_in.policy_id = (cr_str_t){.data = nul_pol, .len = sizeof(nul_pol) - 1};
+    assert(cr_evaluate_pipeline(client, policy, &nul_in, seen, 1, &vres) == CR_ERR_INVALID_ENCODING);
+
+    static const uint8_t nul_chal[] = "c-old\0distinct";
+    cr_pipeline_input_t nul_chal_in = base;
+    nul_chal_in.challenge_id = (cr_str_t){.data = nul_chal, .len = sizeof(nul_chal) - 1};
+    assert(cr_evaluate_pipeline(client, policy, &nul_chal_in, seen, 1, &vres) == CR_ERR_INVALID_ENCODING);
+
+    cr_str_t nul_seen[] = {{.data = nul_chal, .len = sizeof(nul_chal) - 1}};
+    assert(cr_evaluate_pipeline(client, policy, &base, nul_seen, 1, &vres) == CR_ERR_INVALID_ENCODING);
+
+    static const uint8_t bad_utf8[] = {0xff, 0xfe};
+    cr_pipeline_input_t bad_utf8_in = base;
+    bad_utf8_in.domain_id = (cr_str_t){.data = bad_utf8, .len = sizeof(bad_utf8)};
+    assert(cr_evaluate_pipeline(client, policy, &bad_utf8_in, seen, 1, &vres) == CR_ERR_INVALID_ENCODING);
+
+    /* 8. AUD-007: bad struct_size (including undersized stack object), misaligned pointer, over-limit */
+    size_t undersized = sizeof(size_t);
+    assert(cr_evaluate_pipeline(client, policy, (const cr_pipeline_input_t *)&undersized, seen, 1, &vres) ==
+           CR_ERR_INVALID_INPUT);
+
+    cr_verification_result_t bad_out = {.struct_size = 1};
+    assert(cr_evaluate_pipeline(client, policy, &base, seen, 1, &bad_out) == CR_ERR_INVALID_INPUT);
+
+    cr_pipeline_input_t bad_trace_sz = base;
+    bad_trace_sz.lifecycle_traces = (const cr_lifecycle_trace_t *)&undersized;
+    bad_trace_sz.lifecycle_traces_count = 1;
+    assert(cr_evaluate_pipeline(client, policy, &bad_trace_sz, seen, 1, &vres) == CR_ERR_INVALID_INPUT);
+
+    cr_init_config_t tight_cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 256,
+        .max_list_length = 2,
+        .known_critical_fields = NULL,
+        .known_critical_count = 0,
+        .capabilities = NULL,
+        .capabilities_count = 0,
+    };
+    cr_client_t *tight = NULL;
+    assert(cr_init(&tight_cfg, &tight) == CR_OK);
+
+    const uint8_t dummy_byte = 'x';
+    cr_pipeline_input_t over_bytes = base;
+    over_bytes.policy_id = (cr_str_t){.data = &dummy_byte, .len = 257};
+    assert(cr_evaluate_pipeline(tight, policy, &over_bytes, NULL, 0, &vres) == CR_ERR_INVALID_INPUT);
+
+    /* Over max_list_length on seen_challenges and ratings rejected before allocation */
+    assert(cr_evaluate_pipeline(tight, policy, &base, seen, 3, &vres) == CR_ERR_INVALID_INPUT);
+    cr_pipeline_input_t over_ratings = base;
+    over_ratings.ratings_len = 3;
+    assert(cr_evaluate_pipeline(tight, policy, &over_ratings, NULL, 0, &vres) == CR_ERR_INVALID_INPUT);
+
+    /* 9. cr_evaluate_retention: AfterSend, AfterRead, NoExpiry, and ReputationEvidence preservation */
+    cr_retention_result_t rres = {.struct_size = sizeof(cr_retention_result_t)};
+
+    /* AfterSend before boundary: Evaluate -> retained, Purge -> INVALID / INVALID_TRANSITION */
+    cr_retention_input_t ret_as_before = {
+        .struct_size = sizeof(cr_retention_input_t),
+        .record_class = cr_str_cstr("conversational_message"),
+        .policy_mode = CR_EXPIRY_AFTER_SEND,
+        .policy_ttl = 60,
+        .sent_at = 1000,
+        .has_read_at = false,
+        .read_at = 0,
+        .now = 1059,
+        .requested_action = cr_str_cstr("evaluate"),
+    };
+    assert(cr_evaluate_retention(client, &ret_as_before, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.status != CR_STATUS_VALID);
+    assert(rres.reason == 0);
+    assert(rres.mock == true);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "retained") == 0);
+    cr_free_buffer(rres.final_state);
+
+    cr_retention_input_t ret_as_early_purge = ret_as_before;
+    ret_as_early_purge.requested_action = cr_str_cstr("purge");
+    assert(cr_evaluate_retention(client, &ret_as_early_purge, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_INVALID);
+    assert(rres.reason == CR_ERR_INVALID_TRANSITION);
+    assert(rres.final_state.data == NULL);
+
+    /* AfterSend at boundary: Evaluate -> expired_purge_eligible, Purge -> purged */
+    cr_retention_input_t ret_as_at = ret_as_before;
+    ret_as_at.now = 1060;
+    assert(cr_evaluate_retention(client, &ret_as_at, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "expired_purge_eligible") == 0);
+    cr_free_buffer(rres.final_state);
+
+    ret_as_at.requested_action = cr_str_cstr("purge");
+    assert(cr_evaluate_retention(client, &ret_as_at, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "purged") == 0);
+    cr_free_buffer(rres.final_state);
+
+    /* AfterRead: unread stays retained, read + ttl reaches boundary and purges */
+    cr_retention_input_t ret_ar = {
+        .struct_size = sizeof(cr_retention_input_t),
+        .record_class = cr_str_cstr("conversational_message"),
+        .policy_mode = CR_EXPIRY_AFTER_READ,
+        .policy_ttl = 30,
+        .sent_at = 1000,
+        .has_read_at = false,
+        .read_at = 0,
+        .now = 5000,
+        .requested_action = cr_str_cstr("evaluate"),
+    };
+    assert(cr_evaluate_retention(client, &ret_ar, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "retained") == 0);
+    cr_free_buffer(rres.final_state);
+
+    ret_ar.has_read_at = true;
+    ret_ar.read_at = 1020;
+    ret_ar.now = 1050;
+    ret_ar.requested_action = cr_str_cstr("purge");
+    assert(cr_evaluate_retention(client, &ret_ar, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "purged") == 0);
+    cr_free_buffer(rres.final_state);
+
+    /* ReputationEvidence: NoExpiry evaluate -> retained; expiry policy or purge -> INVALID / POLICY_MISMATCH */
+    cr_retention_input_t ev_eval = {
+        .struct_size = sizeof(cr_retention_input_t),
+        .record_class = cr_str_cstr("reputation_evidence"),
+        .policy_mode = CR_EXPIRY_NO_EXPIRY,
+        .policy_ttl = 0,
+        .sent_at = 1000,
+        .has_read_at = false,
+        .read_at = 0,
+        .now = 5000,
+        .requested_action = cr_str_cstr("evaluate"),
+    };
+    assert(cr_evaluate_retention(client, &ev_eval, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_CONTINUE);
+    assert(rres.final_state.data != NULL);
+    assert(strcmp((const char *)rres.final_state.data, "retained") == 0);
+    cr_free_buffer(rres.final_state);
+
+    cr_retention_input_t ev_expiry = ev_eval;
+    ev_expiry.policy_mode = CR_EXPIRY_AFTER_SEND;
+    ev_expiry.policy_ttl = 60;
+    assert(cr_evaluate_retention(client, &ev_expiry, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_INVALID);
+    assert(rres.reason == CR_ERR_POLICY_MISMATCH);
+    assert(rres.final_state.data == NULL);
+
+    cr_retention_input_t ev_purge = ev_eval;
+    ev_purge.requested_action = cr_str_cstr("purge");
+    assert(cr_evaluate_retention(client, &ev_purge, &rres) == CR_OK);
+    assert(rres.status == CR_STATUS_INVALID);
+    assert(rres.reason == CR_ERR_POLICY_MISMATCH);
+    assert(rres.final_state.data == NULL);
+
+    /* Retention FFI safety: embedded NUL, invalid UTF-8, bad struct_size, over-limit */
+    static const uint8_t nul_rc[] = "conversational_message\0x";
+    cr_retention_input_t ret_nul = ev_eval;
+    ret_nul.record_class = (cr_str_t){.data = nul_rc, .len = sizeof(nul_rc) - 1};
+    assert(cr_evaluate_retention(client, &ret_nul, &rres) == CR_ERR_INVALID_ENCODING);
+    assert(rres.final_state.data == NULL);
+
+    cr_retention_input_t ret_utf8 = ev_eval;
+    ret_utf8.requested_action = (cr_str_t){.data = bad_utf8, .len = sizeof(bad_utf8)};
+    assert(cr_evaluate_retention(client, &ret_utf8, &rres) == CR_ERR_INVALID_ENCODING);
+
+    assert(cr_evaluate_retention(client, (const cr_retention_input_t *)&undersized, &rres) == CR_ERR_INVALID_INPUT);
+    cr_retention_result_t bad_rres = {.struct_size = 1};
+    assert(cr_evaluate_retention(client, &ev_eval, &bad_rres) == CR_ERR_INVALID_INPUT);
+
+    cr_retention_input_t ret_over = ev_eval;
+    ret_over.record_class = (cr_str_t){.data = &dummy_byte, .len = 257};
+    assert(cr_evaluate_retention(tight, &ret_over, &rres) == CR_ERR_INVALID_INPUT);
+
+    cr_handle_free(tight);
+    cr_policy_free(policy);
+    cr_handle_free(client);
+}
+
+/* W4-AUD-004: Verify C11 bool matches Rust u8 ABI layout (1 byte, alignment 1). */
+_Static_assert(sizeof(bool) == sizeof(uint8_t), "C11 bool must match Rust u8 size");
+_Static_assert(_Alignof(bool) == _Alignof(uint8_t), "C11 bool must match Rust u8 alignment");
+
+static void test_wave4_security_regressions(void) {
+    /* W4-AUD-004: Uninitialized 0xAA-poisoned output structs & foreign bool bytes */
+    cr_init_config_t cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 1024 * 1024,
+        .max_list_length = 256,
+        .known_critical_fields = NULL,
+        .known_critical_count = 0,
+        .capabilities = NULL,
+        .capabilities_count = 0,
+    };
+    cr_client_t *client;
+    memset(&client, 0xAA, sizeof(client));
+    assert(cr_init(&cfg, &client) == CR_OK);
+    assert(client != NULL);
+
+    const char *policy_json =
+        "{\"policy_id\":\"market-trade-v1\",\"domain_id\":\"marketplace.trade\","
+        "\"audience_id\":\"verifier-1\",\"allowed_suites\":[\"suite-a\"],"
+        "\"threshold\":90,\"minimum_count\":1,\"max_snapshot_age\":100,"
+        "\"protocol_major\":1}";
+    cr_policy_t *policy;
+    memset(&policy, 0xAA, sizeof(policy));
+    assert(cr_policy_load(client, (const uint8_t *)policy_json, strlen(policy_json), &policy) == CR_OK);
+    assert(policy != NULL);
+
+    size_t needed;
+    memset(&needed, 0xAA, sizeof(needed));
+    assert(cr_policy_id(policy, NULL, 0, &needed) == CR_ERR_BUFFER_TOO_SMALL);
+    assert(needed == strlen("market-trade-v1") + 1);
+
+    /* Poisoned out-struct on blocked D3/D4 cr_verify_presentation & cr_validate_credential */
+    cr_verification_result_t poisoned_vres;
+    memset(&poisoned_vres, 0xAA, sizeof(poisoned_vres));
+    poisoned_vres.struct_size = sizeof(poisoned_vres);
+    cr_presentation_input_t p_in = {
+        .struct_size = sizeof(cr_presentation_input_t),
+        .presentation_bytes = NULL,
+        .presentation_len = 0,
+        .challenge_bytes = NULL,
+        .challenge_len = 0,
+        .audience = "verifier-1",
+        .snapshot_id = "snap-1",
+        .snapshot_epoch = 1,
+        .snapshot_policy_version = "v1",
+        .now_unix_seconds = 1700000000,
+    };
+    assert(cr_verify_presentation(client, policy, &p_in, &poisoned_vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(poisoned_vres.status == 0);
+    assert(poisoned_vres.reason == 0);
+    assert(poisoned_vres.mock == false);
+
+    memset(&poisoned_vres, 0xAA, sizeof(poisoned_vres));
+    poisoned_vres.struct_size = sizeof(poisoned_vres);
+    cr_credential_input_t c_in = {
+        .struct_size = sizeof(cr_credential_input_t),
+        .credential_bytes = NULL,
+        .credential_len = 0,
+    };
+    assert(cr_validate_credential(client, &c_in, &poisoned_vres) == CR_ERR_CAPABILITY_UNAVAILABLE);
+    assert(poisoned_vres.status == 0);
+    assert(poisoned_vres.reason == 0);
+    assert(poisoned_vres.mock == false);
+
+    /* Poisoned out-struct on cr_negotiate_version, cr_lifecycle_apply_event, cr_conformance_run */
+    memset(&poisoned_vres, 0xAA, sizeof(poisoned_vres));
+    poisoned_vres.struct_size = sizeof(poisoned_vres);
+    assert(cr_negotiate_version(client, 1, 0, NULL, 0, &poisoned_vres) == CR_OK);
+    assert(poisoned_vres.status == CR_STATUS_CONTINUE);
+    assert(poisoned_vres.reason == 0);
+    assert(poisoned_vres.mock == true);
+
+    cr_lifecycle_event_t lev = {
+        .struct_size = sizeof(cr_lifecycle_event_t),
+        .machine = "authorization",
+        .current_state = "created",
+        .event = "issued",
+    };
+    cr_lifecycle_result_t poisoned_lres;
+    memset(&poisoned_lres, 0xAA, sizeof(poisoned_lres));
+    poisoned_lres.struct_size = sizeof(poisoned_lres);
+    assert(cr_lifecycle_apply_event(client, &lev, &poisoned_lres) == CR_OK);
+    assert(poisoned_lres.next_state.data != NULL);
+    assert(poisoned_lres.idempotent_replay == false);
+    cr_free_buffer(poisoned_lres.next_state);
+
+    const char *fx =
+        "{\"fixture_id\":\"c-poison-check\",\"profile\":\"P05-lifecycle\","
+        "\"input\":{\"machine\":\"authorization\",\"events\":[\"issued\"]}}";
+    cr_conformance_result_t poisoned_cres;
+    memset(&poisoned_cres, 0xAA, sizeof(poisoned_cres));
+    poisoned_cres.struct_size = sizeof(poisoned_cres);
+    assert(cr_conformance_run(client, "P05-lifecycle", (const uint8_t *)fx, strlen(fx), &poisoned_cres) == CR_OK);
+    assert(poisoned_cres.status == CR_STATUS_CONTINUE);
+    assert(poisoned_cres.reason == 0);
+    assert(poisoned_cres.fixture_id.data != NULL);
+    assert(poisoned_cres.final_state.data != NULL);
+    cr_free_buffer(poisoned_cres.fixture_id);
+    cr_free_buffer(poisoned_cres.final_state);
+
+    /* Foreign non-boolean has_read_at byte (2 and 0xAA) rejected with CR_ERR_INVALID_ENCODING */
+    cr_retention_input_t bad_bool_in = {
+        .struct_size = sizeof(cr_retention_input_t),
+        .record_class = cr_str_cstr("conversational_message"),
+        .policy_mode = CR_EXPIRY_AFTER_READ,
+        .policy_ttl = 30,
+        .sent_at = 1000,
+        .has_read_at = false,
+        .read_at = 1010,
+        .now = 1050,
+        .requested_action = cr_str_cstr("evaluate"),
+    };
+    const uint8_t bad_bytes[] = {2, 0xAA};
+    for (size_t i = 0; i < sizeof(bad_bytes); i++) {
+        memcpy(&bad_bool_in.has_read_at, &bad_bytes[i], sizeof(uint8_t));
+        cr_retention_result_t poisoned_rres;
+        memset(&poisoned_rres, 0xAA, sizeof(poisoned_rres));
+        poisoned_rres.struct_size = sizeof(poisoned_rres);
+        assert(cr_evaluate_retention(client, &bad_bool_in, &poisoned_rres) == CR_ERR_INVALID_ENCODING);
+        assert(poisoned_rres.status == 0);
+        assert(poisoned_rres.reason == 0);
+        assert(poisoned_rres.final_state.data == NULL);
+        assert(poisoned_rres.mock == false);
+    }
+
+    /* W4-AUD-015: CR_EXPIRY_NO_EXPIRY rejects non-zero policy_ttl with INVALID / INVALID_ENCODING */
+    const int64_t bad_ttls[] = {60, -1};
+    for (size_t i = 0; i < sizeof(bad_ttls) / sizeof(bad_ttls[0]); i++) {
+        cr_retention_input_t no_exp_bad = {
+            .struct_size = sizeof(cr_retention_input_t),
+            .record_class = cr_str_cstr("conversational_message"),
+            .policy_mode = CR_EXPIRY_NO_EXPIRY,
+            .policy_ttl = bad_ttls[i],
+            .sent_at = 1000,
+            .has_read_at = false,
+            .read_at = 0,
+            .now = 1500,
+            .requested_action = cr_str_cstr("evaluate"),
+        };
+        cr_retention_result_t rres;
+        memset(&rres, 0xAA, sizeof(rres));
+        rres.struct_size = sizeof(rres);
+        assert(cr_evaluate_retention(client, &no_exp_bad, &rres) == CR_OK);
+        assert(rres.status == CR_STATUS_INVALID);
+        assert(rres.reason == CR_ERR_INVALID_ENCODING);
+        assert(rres.final_state.data == NULL);
+        assert(rres.mock == true);
+    }
+
+    /* W4-AUD-005: Quadratic empty CrStr events (max_list x max_list) rejected fail-closed without OOM */
+    const size_t max_list = 256;
+    cr_str_t *empty_events = calloc(max_list, sizeof(cr_str_t));
+    cr_lifecycle_trace_t *quad_traces = calloc(max_list, sizeof(cr_lifecycle_trace_t));
+    assert(empty_events != NULL && quad_traces != NULL);
+    for (size_t i = 0; i < max_list; i++) {
+        quad_traces[i].struct_size = sizeof(cr_lifecycle_trace_t);
+        quad_traces[i].machine = cr_str_cstr("authorization");
+        quad_traces[i].events = empty_events;
+        quad_traces[i].events_count = max_list;
+    }
+    const int64_t ratings_one[] = {95};
+    cr_pipeline_input_t quad_in = {
+        .struct_size = sizeof(cr_pipeline_input_t),
+        .version_major = 1,
+        .version_minor = 0,
+        .critical_fields = NULL,
+        .critical_count = 0,
+        .policy_id = cr_str_cstr("market-trade-v1"),
+        .domain_id = cr_str_cstr("marketplace.trade"),
+        .suite_id = cr_str_cstr("suite-a"),
+        .audience_id = cr_str_cstr("verifier-1"),
+        .issued_at = 1000,
+        .expires_at = 2000,
+        .snapshot_time = 1450,
+        .challenge_id = cr_str_cstr("c-new"),
+        .now = 1500,
+        .lifecycle_traces = quad_traces,
+        .lifecycle_traces_count = max_list,
+        .ratings = ratings_one,
+        .ratings_len = 1,
+    };
+    memset(&poisoned_vres, 0xAA, sizeof(poisoned_vres));
+    poisoned_vres.struct_size = sizeof(poisoned_vres);
+    assert(cr_evaluate_pipeline(client, policy, &quad_in, NULL, 0, &poisoned_vres) == CR_ERR_INVALID_INPUT);
+    assert(poisoned_vres.status == 0);
+    assert(poisoned_vres.reason == 0);
+    assert(poisoned_vres.mock == false);
+    free(quad_traces);
+    free(empty_events);
+
+    /* W4-AUD-005: cr_init enforces max_input_bytes on known_critical_fields */
+    const char *long_crit[] = {"this-label-exceeds-eight-bytes"};
+    cr_init_config_t over_cfg = {
+        .struct_size = sizeof(cr_init_config_t),
+        .supported_major = 1,
+        .max_input_bytes = 8,
+        .max_list_length = 16,
+        .known_critical_fields = long_crit,
+        .known_critical_count = 1,
+        .capabilities = NULL,
+        .capabilities_count = 0,
+    };
+    cr_client_t *over_client;
+    memset(&over_client, 0xAA, sizeof(over_client));
+    assert(cr_init(&over_cfg, &over_client) == CR_ERR_INVALID_INPUT);
+    assert(over_client == NULL);
+
+    cr_policy_free(policy);
+    cr_handle_free(client);
+}
+
 int main(void) {
     test_version_and_tables();
     test_all_operations();
+    test_evaluate_pipeline_and_retention();
+    test_wave4_security_regressions();
     printf("PASS: sdk/c/test_c_abi.c verified all C ABI operations and safety checks\n");
     return 0;
 }

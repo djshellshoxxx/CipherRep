@@ -1,0 +1,44 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-provenance-external-rejected",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 2,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 1,
+      "per_counterparty_cap": 5,
+      "min_saturated_depth": 3,
+      "min_total_ratings": 3
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-1",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-1",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-2",
+        "rating": 85,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-3",
+        "rating": 100,
+        "provenance": "external"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ELIGIBILITY"
+  },
+  "spec_ref": "spec/native-issuance-policy.md:13",
+  "notes": "External marketplace rating contribution fails closed with INVALID/INVALID_ELIGIBILITY even when counts would satisfy thresholds. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

@@ -6,7 +6,6 @@
 //!   D3/D4 fail-closed SDK operations (`verify_presentation` and/or `validate_credential`) to prove
 //!   cryptographic paths fail closed.
 
-use std::fs;
 use std::path::Path;
 
 use cipherrep_sdk::{
@@ -16,7 +15,10 @@ use cipherrep_sdk::{
 };
 
 use crate::envelope::{MockBatchEnvelope, MockEnvelope, RefAppError};
-use crate::runner::{default_client_config, envelope_from_conformance, find_fixture_by_id};
+use crate::runner::{
+    DEFAULT_MAX_INPUT_BYTES, default_client_config, envelope_from_conformance, find_fixture_by_id,
+};
+use crate::storage::read_bounded_utf8;
 
 /// How a curated scenario is evaluated in Stage R-B.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -456,8 +458,8 @@ fn execute_spec(spec: &ScenarioSpec, fixtures_dir: &Path) -> Result<MockEnvelope
             verifier_mapping_gap,
         } => {
             let path = find_fixture_by_id(fixtures_dir, fixture_id)?;
-            let fixture_json = fs::read_to_string(&path)
-                .map_err(|_| RefAppError::Io("unable to read scenario fixture file".to_owned()))?;
+            let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+            let fixture_json = read_bounded_utf8(&path, max_bytes, "scenario fixture file")?;
 
             let handle = init(default_client_config(1, Vec::new()))?;
             let res = conformance_run(&handle, profile, &fixture_json);

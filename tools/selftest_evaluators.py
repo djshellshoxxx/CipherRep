@@ -166,8 +166,35 @@ def check_pipeline_non_overclaim():
                 fail(f"node P10-pipeline non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
 
 
+def check_diversity_non_overclaim():
+    """Verify both Python and Node evaluators reject a P11-diversity-confidence fixture claiming VALID."""
+    import json
+    src = FIXTURES / "diversity" / "div-balanced-20x5-continue.json"
+    if not src.is_file():
+        fail("missing diversity control fixture div-balanced-20x5-continue.json")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        doc = json.loads(src.read_text(encoding="utf-8"))
+        doc["expected"] = {"status": "VALID"}
+        p = Path(d) / "div-overclaim.json"
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        rp = run("python", ["--list", "--fixtures", d])
+        ok_py = rp.returncode == 0 and "\tCONTINUE\t-\t-" in rp.stdout and "fixture expects" in rp.stderr
+        if ok_py:
+            print("PASS: python P11-diversity-confidence computes CONTINUE and rejects VALID overclaim")
+        else:
+            fail(f"python P11-diversity-confidence non-overclaim check failed: rc={rp.returncode} out={rp.stdout!r} err={rp.stderr!r}")
+        if NODE is not None:
+            rn = run("node", ["--list", "--fixtures", d])
+            ok_nd = rn.returncode == 1 and "\tERROR\t" in rn.stdout and "CONTINUE" in rn.stdout
+            if ok_nd:
+                print("PASS: node P11-diversity-confidence rejects VALID overclaim (computed CONTINUE)")
+            else:
+                fail(f"node P11-diversity-confidence non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+
+
 def check_cross_evaluator_parity_regressions():
-    """Verify Python and Node evaluators agree on AUD-010 edge cases."""
+    """Verify Python and Node evaluators agree on AUD-010 and P11 edge cases."""
     import json
     cases = [
         (
@@ -242,6 +269,72 @@ def check_cross_evaluator_parity_regressions():
                 "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
             },
         ),
+        (
+            "div-encoding-precedes-eligibility.json",
+            {
+                "fixture_id": "div-encoding-precedes-eligibility",
+                "profile": "P11-diversity-confidence",
+                "input": {
+                    "policy": {
+                        "min_unique_counterparties": 1,
+                        "repeat_k": 2,
+                        "min_repeat_counterparties": 0,
+                        "per_counterparty_cap": 2,
+                        "min_saturated_depth": 1,
+                        "min_total_ratings": 1,
+                    },
+                    "contributions": [
+                        {"counterparty_id": "cp-1", "rating": 90, "provenance": "imported"},
+                        {"counterparty_id": "cp-2", "rating": 101, "provenance": "native"},
+                    ],
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "div-provenance-case-mismatch.json",
+            {
+                "fixture_id": "div-provenance-case-mismatch",
+                "profile": "P11-diversity-confidence",
+                "input": {
+                    "policy": {
+                        "min_unique_counterparties": 1,
+                        "repeat_k": 2,
+                        "min_repeat_counterparties": 0,
+                        "per_counterparty_cap": 2,
+                        "min_saturated_depth": 1,
+                        "min_total_ratings": 1,
+                    },
+                    "contributions": [
+                        {"counterparty_id": "cp-1", "rating": 90, "provenance": "Native"},
+                    ],
+                },
+                "expected": {"status": "INVALID", "reason": "INVALID_ENCODING"},
+            },
+        ),
+        (
+            "div-proto-key-safe.json",
+            {
+                "fixture_id": "div-proto-key-safe",
+                "profile": "P11-diversity-confidence",
+                "input": {
+                    "policy": {
+                        "min_unique_counterparties": 2,
+                        "repeat_k": 2,
+                        "min_repeat_counterparties": 1,
+                        "per_counterparty_cap": 2,
+                        "min_saturated_depth": 3,
+                        "min_total_ratings": 3,
+                    },
+                    "contributions": [
+                        {"counterparty_id": "__proto__", "rating": 90, "provenance": "native"},
+                        {"counterparty_id": "__proto__", "rating": 80, "provenance": "native"},
+                        {"counterparty_id": "constructor", "rating": 70, "provenance": "native"},
+                    ],
+                },
+                "expected": {"status": "CONTINUE"},
+            },
+        ),
     ]
     with tempfile.TemporaryDirectory() as d:
         for fname, doc in cases:
@@ -262,11 +355,13 @@ def check_cross_evaluator_parity_regressions():
             return
         for _, doc in cases:
             fid = doc["fixture_id"]
-            expected_line = f"{fid}\tINVALID\tINVALID_ENCODING\t-"
+            exp = doc["expected"]
+            exp_reason = exp.get("reason") or "-"
+            expected_line = f"{fid}\t{exp['status']}\t{exp_reason}\t-"
             if expected_line not in rp.stdout.splitlines():
                 fail(f"missing expected parity line {expected_line!r} in {rp.stdout!r}")
                 return
-        print(f"PASS: python and node agree on all {len(cases)} AUD-010 parity regression cases")
+        print(f"PASS: python and node agree on all {len(cases)} AUD-010/P11 parity regression cases")
 
 
 def main():
@@ -274,6 +369,7 @@ def main():
     check_generated_negative()
     check_boundary_accept()
     check_pipeline_non_overclaim()
+    check_diversity_non_overclaim()
     check_cross_evaluator_parity_regressions()
     check_full_run()
     print(f"selftest_evaluators: {len(failures)} failure(s)")

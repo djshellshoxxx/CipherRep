@@ -28,6 +28,7 @@ fn sample_aad(suite: CommSuite, retention: RetentionPolicy) -> Result<Vec<u8>, C
         prev_chain_len: Some(3),
         dh_public: Some([0x33u8; 32]),
         retention,
+        sent_at: 1_000,
         padding_block_size: None,
     };
     ctx.to_canonical_bytes()
@@ -255,6 +256,7 @@ fn aad_context_canonically_binds_prev_chain_len() -> Result<(), CommsError> {
         prev_chain_len: None,
         dh_public: Some([0x11u8; 32]),
         retention: RetentionPolicy::NoExpiry,
+        sent_at: 1_000,
         padding_block_size: None,
     };
     let mut with_zero = base.clone();
@@ -293,5 +295,35 @@ fn secret_key_try_new_with_and_new_with_construct_in_place() -> Result<(), Comms
         Err(CommsError::KeyDerivationFailed)
     });
     assert_eq!(err, Err(CommsError::KeyDerivationFailed));
+    Ok(())
+}
+
+#[test]
+fn aad_context_canonically_binds_sent_at() -> Result<(), CommsError> {
+    let base = AadContext {
+        protocol_version: PROTOCOL_VERSION,
+        suite: CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        conversation_id: b"conv-sent-at".to_vec(),
+        sender_id: b"alice".to_vec(),
+        epoch: 1,
+        counter: 0,
+        prev_chain_len: Some(0),
+        dh_public: Some([0x22u8; 32]),
+        retention: RetentionPolicy::AfterSend { ttl_secs: 60 },
+        sent_at: 1_000,
+        padding_block_size: None,
+    };
+    let mut tampered_max = base.clone();
+    tampered_max.sent_at = u64::MAX;
+    let mut tampered_zero = base.clone();
+    tampered_zero.sent_at = 0;
+
+    let b_orig = base.to_canonical_bytes()?;
+    let b_max = tampered_max.to_canonical_bytes()?;
+    let b_zero = tampered_zero.to_canonical_bytes()?;
+
+    assert_ne!(b_orig, b_max);
+    assert_ne!(b_orig, b_zero);
+    assert_ne!(b_max, b_zero);
     Ok(())
 }

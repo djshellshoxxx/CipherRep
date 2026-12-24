@@ -10,10 +10,10 @@ under [CR-ENG-002](../docs/engineering/CR-ENG-002-module-contract.md).
 | crate | layer (PROVISIONAL) | purpose | external deps |
 |---|---|---|---|
 | `cipherrep-types` | contract | Status and reason vocabulary, `Outcome` (spec/verifier-outcomes.md) | none |
-| `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) | none runtime; dev: num-bigint |
-| `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02); injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
-| `cipherrep-lifecycle` | domain | Authorization and contribution state machines as data tables; total `transition`, `replay`, `parse_events` (spec/lifecycle-contracts.md, spec/protocol-state-machines.md) | none (dep: cipherrep-types) |
-| `cipherrep-sdk` | adapter | Public contract v0 facade, strict parsing, and mock pipeline and fixture operations | serde, serde_json |
+| `cipherrep-reputation` | domain | Exact integer R0 threshold arithmetic (spec/reputation-arithmetic-v0.md) and provisional P11 diversity-confidence metrics (spec/relationship-diversity-confidence.md, spec/native-issuance-policy.md) | none runtime; dev: num-bigint |
+| `cipherrep-verifier` | domain | Pure version gate (P06), policy binding and freshness/replay checks (P02), and P10 noncryptographic pipeline; injected `ChallengeStore`, no clock | none (dep: cipherrep-types) |
+| `cipherrep-lifecycle` | domain | Authorization and contribution state machines as data tables plus CR-COM-001 local retention model; total `transition`, `replay`, `parse_events`, `evaluate_retention` (spec/lifecycle-contracts.md, spec/protocol-state-machines.md) | none (dep: cipherrep-types) |
+| `cipherrep-sdk` | adapter | Public contract v0 facade, strict parsing, and mock pipeline, diversity, retention, and fixture operations | serde, serde_json |
 | `cipherrep-ffi` | composition | C ABI over `cipherrep-sdk` | none |
 | `cipherrep-refapp` | composition | Mock reference CLI over `cipherrep-sdk` | serde, serde_json |
 | `cipherrep-wasm` | composition | WebAssembly binding over `cipherrep-sdk` under [ADR-0011](../docs/adr/0011-rust-wasm-binding.md) | serde_json, wasm-bindgen |
@@ -54,7 +54,8 @@ finding F5, which covers the crate-name list above.
   FILE-LEVEL findings ("strict parse failed"). Integers within u64 but beyond +-(2^53-1) are
   per-fixture `INVALID_ENCODING`. The split is a DECISION from R4-LANE-C.md.
 - Fail-closed profile rule: a fixture whose `profile` is not an evaluated profile
-  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`, `P05-lifecycle`)
+  (`R0-arithmetic`, `P06-version-gate`, `P02-policy-binding`, `P02-freshness`, `P05-lifecycle`,
+  `P10-pipeline`, `CR-COM-retention`, `P11-diversity-confidence`)
   is a finding even under `--profiles`.
 - Version gate (P06): major must match exactly (no downgrade, no upgrade); critical fields are
   checked at every minor; the check runs after the major check. No local minor exists in the

@@ -70,8 +70,29 @@ export function renderEnvelopeResult(container, envelope, { heading = "Evaluatio
   if (envelope.freshness_gate) {
     badges.push(badge(`freshness_gate: ${envelope.freshness_gate}`, "info"));
   }
+  if (envelope.pipeline_gate) {
+    badges.push(
+      badge(
+        `pipeline_gate: ${envelope.pipeline_gate}`,
+        envelope.pipeline_gate === "CONTINUE" ? "info" : "danger"
+      )
+    );
+  }
+  if (envelope.diversity_gate) {
+    badges.push(
+      badge(
+        `diversity_gate: ${envelope.diversity_gate}`,
+        envelope.diversity_gate === "CONTINUE" ? "info" : "danger"
+      )
+    );
+  }
   if (envelope.gate) {
-    badges.push(badge(`gate: ${envelope.gate}`, "info"));
+    badges.push(
+      badge(
+        `gate: ${envelope.gate}`,
+        envelope.gate === "CONTINUE" ? "info" : "danger"
+      )
+    );
   }
   if (envelope.status) {
     const tone =

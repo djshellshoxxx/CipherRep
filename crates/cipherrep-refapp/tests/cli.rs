@@ -417,3 +417,231 @@ fn cli_exits_nonzero_on_malformed_inputs_and_bad_arguments() {
     let out = run_cli(&["pipeline", "--input", bad_json.path().to_str().unwrap()]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn cli_export_all_scenarios_and_verify_bundle_roundtrip_and_tamper_rejection() {
+    let fdir = fixtures_dir();
+    let fdir_str = fdir.to_str().unwrap();
+
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let work_dir = std::env::temp_dir().join(format!("cipherrep-refapp-cli-bundle-{pid}-{seq}"));
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let bundle_path = work_dir.join("all-scenarios.json");
+    let bundle_str = bundle_path.to_str().unwrap();
+
+    // Export all 25 scenarios via atomic --out
+    let export_out = run_cli(&[
+        "run-scenario",
+        "--all",
+        "--fixtures-dir",
+        fdir_str,
+        "--json",
+        "--out",
+        bundle_str,
+    ]);
+    assert!(
+        export_out.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+
+    // Ensure zero .tmp siblings remain in work_dir
+    let leftover_tmp = fs::read_dir(&work_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".tmp")))
+        .count();
+    assert_eq!(leftover_tmp, 0);
+
+    // Verify exported bundle (JSON mode)
+    let verify_j = run_cli(&["verify-bundle", "--input", bundle_str, "--json"]);
+    assert!(
+        verify_j.status.success(),
+        "verify-bundle --json failed: {}",
+        String::from_utf8_lossy(&verify_j.stderr)
+    );
+    let vj: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(verify_j.stdout).unwrap()).unwrap();
+    assert_eq!(vj["schema"], MOCK_SCHEMA);
+    assert_eq!(vj["mode"], MOCK_MODE);
+    assert_eq!(vj["crypto"], MOCK_CRYPTO);
+    assert!(vj["suite_id"].is_null());
+    assert_eq!(vj["banner"], MOCK_BANNER);
+    assert!(vj["status"].is_null());
+    assert_eq!(vj["summary"]["valid_bundle"], true);
+    assert_eq!(vj["summary"]["item_count"], 25);
+    assert_eq!(vj["summary"]["schema"], MOCK_SCHEMA);
+    assert_eq!(vj["summary"]["mode"], MOCK_MODE);
+    assert_eq!(vj["summary"]["banner_verified"], true);
+
+    // Verify exported bundle (human mode)
+    let verify_h = run_cli(&["verify-bundle", "--input", bundle_str]);
+    assert!(verify_h.status.success());
+    let vh_str = String::from_utf8(verify_h.stdout).unwrap();
+    assert_eq!(vh_str.lines().next(), Some(MOCK_BANNER));
+    assert!(vh_str.contains("valid_bundle: true"));
+    assert!(vh_str.contains("item_count: 25"));
+
+    // Verify tampered bundles FAIL CLOSED with nonzero exit
+    let original = fs::read_to_string(&bundle_path).unwrap();
+    let tampered_cases: &[(&str, String)] = &[
+        (
+            "mode-real",
+            original.replacen("\"mode\": \"MOCK\"", "\"mode\": \"REAL\"", 1),
+        ),
+        (
+            "forged-status-valid",
+            original.replacen("\"status\": null", "\"status\": \"VALID\"", 1),
+        ),
+        (
+            "forged-status-continue",
+            original.replacen("\"status\": null", "\"status\": \"CONTINUE\"", 1),
+        ),
+        (
+            "missing-banner",
+            original.replacen(&format!("\"banner\": \"{MOCK_BANNER}\","), "", 1),
+        ),
+        (
+            "non-null-suite-id",
+            original.replacen("\"suite_id\": null", "\"suite_id\": \"suite-a\"", 1),
+        ),
+        (
+            "duplicate-json-key",
+            format!(
+                "{{\"schema\":\"{MOCK_SCHEMA}\",\"mode\":\"MOCK\",\"mode\":\"MOCK\",\"crypto\":\"none\",\"suite_id\":null,\"banner\":\"{MOCK_BANNER}\"}}"
+            ),
+        ),
+        (
+            "trailing-garbage",
+            format!("{original}\n{{\"extra\":true}}"),
+        ),
+    ];
+
+    for (label, content) in tampered_cases {
+        let bad_path = work_dir.join(format!("tampered-{label}.json"));
+        fs::write(&bad_path, content).unwrap();
+        let out = run_cli(&["verify-bundle", "--input", bad_path.to_str().unwrap()]);
+        assert!(
+            !out.status.success(),
+            "tampered bundle `{label}` unexpectedly succeeded"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().next(), Some(MOCK_BANNER), "{label}");
+    }
+
+    // Non-UTF-8 bundle must also fail closed
+    let non_utf8_path = work_dir.join("non-utf8.json");
+    fs::write(&non_utf8_path, [0xff_u8, 0xfe, 0xfd]).unwrap();
+    let non_utf8_out = run_cli(&["verify-bundle", "--input", non_utf8_path.to_str().unwrap()]);
+    assert!(!non_utf8_out.status.success());
+
+    // Failing --out to an existing directory must fail nonzero and leave zero .tmp siblings
+    let dir_out = run_cli(&["doctor", "--out", work_dir.to_str().unwrap()]);
+    assert!(!dir_out.status.success());
+    let leftover_after_fail = fs::read_dir(&work_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".tmp")))
+        .count();
+    assert_eq!(leftover_after_fail, 0);
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
+    let human = run_cli(&["doctor"]);
+    assert!(human.status.success());
+    let h_str = String::from_utf8(human.stdout).unwrap();
+    assert_eq!(h_str.lines().next(), Some(MOCK_BANNER));
+    assert!(h_str.contains("sdk_contract_version: 0.0.0-provisional"));
+    assert!(h_str.contains("network: false"));
+    assert!(h_str.contains("ambient_clock: false"));
+    assert!(h_str.contains("ambient_env: false"));
+    assert!(h_str.contains("default_persistence: false"));
+    assert!(h_str.contains("atomic_explicit_out: true"));
+    assert!(h_str.contains("UNLICENSED"));
+
+    let json_out = run_cli(&["doctor", "--json"]);
+    assert!(json_out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(json_out.stdout).unwrap()).unwrap();
+    assert_eq!(v["schema"], MOCK_SCHEMA);
+    assert_eq!(v["mode"], MOCK_MODE);
+    assert_eq!(v["crypto"], MOCK_CRYPTO);
+    assert!(v["suite_id"].is_null());
+    assert_eq!(v["banner"], MOCK_BANNER);
+    assert!(v["status"].is_null());
+    assert_eq!(v["summary"]["mode"], "MOCK");
+    assert_eq!(v["summary"]["crypto"], "none");
+    assert_eq!(v["summary"]["sdk_contract_version"], "0.0.0-provisional");
+    assert_eq!(v["summary"]["capabilities"]["network"], false);
+    assert_eq!(v["summary"]["capabilities"]["ambient_clock"], false);
+    assert_eq!(v["summary"]["capabilities"]["ambient_env"], false);
+    assert_eq!(v["summary"]["capabilities"]["default_persistence"], false);
+    assert_eq!(v["summary"]["capabilities"]["atomic_explicit_out"], true);
+    let gates = v["summary"]["open_decision_gates"].as_array().unwrap();
+    for gate in ["D1", "D2", "D3", "D4", "D5", "UNLICENSED"] {
+        assert!(gates.iter().any(|g| g.as_str() == Some(gate)), "{gate}");
+    }
+    assert!(!v["summary"]["non_goals"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn cli_rejects_oversized_input_files_fail_closed_w4_aud_013() {
+    let oversized_len = (cipherrep_refapp::DEFAULT_MAX_INPUT_BYTES as usize) + 64;
+    let payload = vec![b' '; oversized_len];
+
+    let big_bundle = TempFileGuard::new("oversized-bundle.json");
+    fs::write(big_bundle.path(), &payload).unwrap();
+    let vb_out = run_cli(&[
+        "verify-bundle",
+        "--input",
+        big_bundle.path().to_str().unwrap(),
+    ]);
+    assert!(!vb_out.status.success());
+    let vb_stderr = String::from_utf8_lossy(&vb_out.stderr);
+    assert_eq!(vb_stderr.lines().next(), Some(MOCK_BANNER));
+    assert!(
+        vb_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error, got: {vb_stderr}"
+    );
+
+    let pipe_out = run_cli(&["pipeline", "--input", big_bundle.path().to_str().unwrap()]);
+    assert!(!pipe_out.status.success());
+    let pipe_stderr = String::from_utf8_lossy(&pipe_out.stderr);
+    assert!(
+        pipe_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for pipeline, got: {pipe_stderr}"
+    );
+
+    let fx_out = run_cli(&["run-fixture", big_bundle.path().to_str().unwrap()]);
+    assert!(!fx_out.status.success());
+    let fx_stderr = String::from_utf8_lossy(&fx_out.stderr);
+    assert!(
+        fx_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for run-fixture, got: {fx_stderr}"
+    );
+
+    let tiny_policy = TempFileGuard::new("tiny-policy.json");
+    fs::write(
+        tiny_policy.path(),
+        r#"{"policy_id":"p","domain_id":"d","audience_id":"a","allowed_suites":["s"],"threshold":50,"minimum_count":1,"max_snapshot_age":10}"#,
+    )
+    .unwrap();
+    let chk_out = run_cli(&[
+        "check",
+        "--policy",
+        tiny_policy.path().to_str().unwrap(),
+        "--input",
+        big_bundle.path().to_str().unwrap(),
+    ]);
+    assert!(!chk_out.status.success());
+    let chk_stderr = String::from_utf8_lossy(&chk_out.stderr);
+    assert!(
+        chk_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for check, got: {chk_stderr}"
+    );
+}

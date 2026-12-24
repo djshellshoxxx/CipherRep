@@ -1,0 +1,524 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-concentrated-1x100-policy-mismatch",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 5,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 1,
+      "per_counterparty_cap": 5,
+      "min_saturated_depth": 20,
+      "min_total_ratings": 20
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-only",
+        "rating": 95,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:17",
+  "notes": "Reference pattern 1 counterparty x 100 native ratings (U=1, R_2=1, D=5, T=100) fails u_min=5 and d_min=20. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

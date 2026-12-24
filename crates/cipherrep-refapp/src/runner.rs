@@ -14,7 +14,10 @@ use cipherrep_sdk::{
     load_policy, policy_release,
 };
 
-use crate::envelope::{MockEnvelope, MockVerifierStatus, RefAppError, provisional_notice_for};
+use crate::envelope::{
+    MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockEnvelope, MockVerifierStatus, RefAppError,
+    provisional_notice_for, verify_mock_bundle_json,
+};
 use crate::json::{StrictJson, parse_strict_json};
 
 /// Default explicit resource limits for Stage R-B synthetic inputs.
@@ -141,8 +144,8 @@ pub fn run_fixture_target(target: &str, fixtures_dir: &Path) -> Result<MockEnvel
     } else {
         find_fixture_by_id(fixtures_dir, target)?
     };
-    let text = fs::read_to_string(&path)
-        .map_err(|_| RefAppError::Io("unable to read fixture file".to_owned()))?;
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    let text = crate::storage::read_bounded_utf8(&path, max_bytes, "fixture file")?;
     run_fixture_str(&text)
 }
 
@@ -152,6 +155,12 @@ pub fn run_fixture_target(target: &str, fixtures_dir: &Path) -> Result<MockEnvel
 /// # Errors
 /// Returns [`RefAppError`] if JSON parsing, SDK execution, or fixture expectation verification fails.
 pub fn run_fixture_str(fixture_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if fixture_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "fixture input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let doc =
         parse_strict_json(fixture_json).map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
     let profile = doc
@@ -277,6 +286,28 @@ pub(crate) fn envelope_from_conformance(
                 env.reason = reason.map(|r| r.as_str().to_owned());
             }
         }
+        "P11-diversity-confidence" => {
+            if status == VerifierStatus::Continue {
+                // Rule 7: CONTINUE never appears in `status`, NEVER `status: VALID`.
+                env.status = None;
+                env.diversity_gate = Some("CONTINUE".to_owned());
+                env.checks_passed
+                    .push("mock_p11_diversity_confidence".to_owned());
+                env.blocking_decisions = vec!["D1".to_owned(), "D3".to_owned(), "D4".to_owned()];
+                env.gate_pending = vec![
+                    "D1-eligible-set-completeness".to_owned(),
+                    "D3-cryptographic-verification".to_owned(),
+                    "D4-canonical-wire".to_owned(),
+                ];
+                env.disclosures.push(
+                    "PROVISIONAL P11 diversity gate CONTINUE only (never VALID); candidate metrics are not calibrated fraud probabilities and do not prove non-collusion."
+                        .to_owned(),
+                );
+            } else {
+                env.status = MockVerifierStatus::from_sdk_non_passing(status);
+                env.reason = reason.map(|r| r.as_str().to_owned());
+            }
+        }
         _ => {
             return Err(RefAppError::InvalidInput(format!(
                 "unsupported fixture profile `{profile}`"
@@ -317,7 +348,7 @@ fn verify_fixture_expected(
 
 /// Populate strictly privacy-redacted metadata from a fixture document.
 ///
-/// NEVER copies `ratings` arrays, `challenge_id`, or `seen_challenges`.
+/// NEVER copies `ratings` arrays, `counterparty_id` values, `challenge_id`, or `seen_challenges`.
 fn populate_redacted_fixture_summary(doc: &StrictJson, profile: &str, env: &mut MockEnvelope) {
     let Some(input) = doc.get("input") else {
         return;
@@ -379,6 +410,28 @@ fn populate_redacted_fixture_summary(doc: &StrictJson, profile: &str, env: &mut 
                     .insert("requested_action".to_owned(), serde_json::json!(act));
             }
         }
+        "P11-diversity-confidence" => {
+            if let Some(arr) = input.get("contributions").and_then(StrictJson::as_array) {
+                env.summary.insert(
+                    "contribution_count".to_owned(),
+                    serde_json::json!(arr.len()),
+                );
+            }
+            if let Some(pol) = input.get("policy") {
+                for key in [
+                    "min_unique_counterparties",
+                    "repeat_k",
+                    "min_repeat_counterparties",
+                    "per_counterparty_cap",
+                    "min_saturated_depth",
+                    "min_total_ratings",
+                ] {
+                    if let Some(val) = pol.get(key).and_then(StrictJson::as_int) {
+                        env.summary.insert(key.to_owned(), serde_json::json!(val));
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -395,6 +448,12 @@ pub fn run_check_str(
     input_json: &str,
     supported_major: i64,
 ) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if policy_json.len() > max_bytes || input_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "check input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let handle = init(default_client_config(supported_major, Vec::new()))?;
     let policy = match load_policy(&handle, policy_json) {
         Ok(p) => p,
@@ -519,6 +578,12 @@ pub fn run_check_str(
 /// # Errors
 /// Returns [`RefAppError`] on malformed JSON, missing required fields, or SDK error.
 pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if pipeline_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "pipeline input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
     let root = parse_strict_json(pipeline_json)
         .map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
 
@@ -903,6 +968,122 @@ pub fn run_pseudonym_preview(
     );
 
     Ok(env)
+}
+
+/// Provisional SDK contract version label reported by [`run_doctor`].
+pub const SDK_CONTRACT_VERSION: &str = "0.0.0-provisional";
+
+/// Verify a previously exported `refapp-mock-v0` JSON bundle and wrap the structured result in a
+/// Stage R-B [`MockEnvelope`].
+///
+/// # Errors
+/// Returns [`RefAppError`] if strict I-JSON parsing or anti-overclaim invariants fail.
+pub fn run_verify_bundle_str(bundle_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let verified = verify_mock_bundle_json(bundle_json)?;
+    let mut env = MockEnvelope::new("verify-bundle");
+    env.status = None;
+    env.checks_passed = vec![
+        "strict_i_json".to_owned(),
+        "mock_envelope_invariants".to_owned(),
+        "anti_overclaim_guard".to_owned(),
+    ];
+    env.summary.insert(
+        "valid_bundle".to_owned(),
+        serde_json::json!(verified.valid_bundle),
+    );
+    env.summary.insert(
+        "item_count".to_owned(),
+        serde_json::json!(verified.item_count),
+    );
+    env.summary
+        .insert("schema".to_owned(), serde_json::json!(verified.schema));
+    env.summary
+        .insert("mode".to_owned(), serde_json::json!(verified.mode));
+    env.summary.insert(
+        "banner_verified".to_owned(),
+        serde_json::json!(verified.banner_verified),
+    );
+    env.summary.insert(
+        "bundle_kind".to_owned(),
+        serde_json::json!(verified.bundle_kind),
+    );
+    env.disclosures.push(
+        "Bundle verification checks Stage R-B refapp-mock-v0 JSON invariants, mandatory MOCK banner, and anti-overclaim rules only; it performs NO cryptographic signature or proof verification."
+            .to_owned(),
+    );
+    Ok(env)
+}
+
+/// Emit structured noncryptographic diagnostics, explicit capability inventory, open decision
+/// gates (`D1`–`D5`, `UNLICENSED`), and non-goals without reading ambient environment, clock,
+/// network, or filesystem.
+#[must_use]
+pub fn run_doctor() -> MockEnvelope {
+    let mut env = MockEnvelope::new("doctor");
+    env.status = None;
+    env.blocking_decisions = vec![
+        "D1".to_owned(),
+        "D2".to_owned(),
+        "D3".to_owned(),
+        "D4".to_owned(),
+        "D5".to_owned(),
+        "UNLICENSED".to_owned(),
+    ];
+    env.gate_pending = vec![
+        "D1-eligible-set-completeness".to_owned(),
+        "D2-trust-model-and-custodians".to_owned(),
+        "D3-cryptographic-verification".to_owned(),
+        "D4-canonical-wire".to_owned(),
+        "D5-revocation-and-freshness-policy".to_owned(),
+        "L-license-selection-UNLICENSED".to_owned(),
+    ];
+    env.checks_passed = vec![
+        "noncryptographic_boundary".to_owned(),
+        "zero_ambient_capabilities".to_owned(),
+        "atomic_explicit_out_ready".to_owned(),
+    ];
+    env.disclosures = vec![
+        "Stage R-B is MOCK / NONCRYPTOGRAPHIC; no signatures, commitments, zero-knowledge proofs, or key material exist."
+            .to_owned(),
+        "Zero ambient capabilities: no network access, no ambient clock reads, no environment variable reads, and no default persistence (disk writes occur only to explicit --out <FILE> via atomic sibling temp + sync_all + rename)."
+            .to_owned(),
+        "Open decision gates D1-D5 and license status UNLICENSED block production or cryptographic claims."
+            .to_owned(),
+    ];
+    env.summary
+        .insert("schema".to_owned(), serde_json::json!(MOCK_SCHEMA));
+    env.summary
+        .insert("mode".to_owned(), serde_json::json!(MOCK_MODE));
+    env.summary
+        .insert("crypto".to_owned(), serde_json::json!(MOCK_CRYPTO));
+    env.summary.insert(
+        "sdk_contract_version".to_owned(),
+        serde_json::json!(SDK_CONTRACT_VERSION),
+    );
+    env.summary.insert(
+        "capabilities".to_owned(),
+        serde_json::json!({
+            "network": false,
+            "ambient_clock": false,
+            "ambient_env": false,
+            "default_persistence": false,
+            "atomic_explicit_out": true
+        }),
+    );
+    env.summary.insert(
+        "open_decision_gates".to_owned(),
+        serde_json::json!(["D1", "D2", "D3", "D4", "D5", "UNLICENSED"]),
+    );
+    env.summary.insert(
+        "non_goals".to_owned(),
+        serde_json::json!([
+            "Sybil resistance",
+            "Global traffic analysis / network anonymity",
+            "Rating truthfulness",
+            "Production identity or cryptography"
+        ]),
+    );
+    env
 }
 
 fn require_obj<'a>(obj: &'a StrictJson, key: &str) -> Result<&'a StrictJson, RefAppError> {

@@ -11,7 +11,8 @@
     "src/format.rs",
     "src/onboarding.rs",
     "src/runner.rs",
-    "src/scenarios.rs"
+    "src/scenarios.rs",
+    "src/storage.rs"
   ],
   "dependencies": {
     "workspace": [
@@ -54,7 +55,8 @@
       "src/json.rs",
       "src/onboarding.rs",
       "src/runner.rs",
-      "src/scenarios.rs"
+      "src/scenarios.rs",
+      "src/storage.rs"
     ]
   },
   "consumerExample": "tests/refapp.rs",
@@ -68,7 +70,8 @@
       "P02-freshness",
       "P05-lifecycle",
       "P10-pipeline",
-      "CR-COM-retention"
+      "CR-COM-retention",
+      "P11-diversity-confidence"
     ],
     "status": "PROVISIONAL"
   },

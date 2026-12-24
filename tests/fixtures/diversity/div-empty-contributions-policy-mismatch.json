@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-empty-contributions-policy-mismatch",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 1,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 0,
+      "per_counterparty_cap": 1,
+      "min_saturated_depth": 1,
+      "min_total_ratings": 1
+    },
+    "contributions": []
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:11-13",
+  "notes": "Empty native contribution set yields U=0, R_2=0, D=0, T=0 and fails thresholds with POLICY_MISMATCH. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

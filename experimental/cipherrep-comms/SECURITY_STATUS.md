@@ -8,7 +8,8 @@
 
 - **Code audit:** NONE (external independent audit pending; internal Wave 2 automated/compiler-backed
   audit findings `AUD-002`–`AUD-005`, `AUD-011`–`AUD-014`, and `AUD-020` were remediated and
-  compiler-verified in Wave 3).
+  compiler-verified in Wave 3, and internal Wave 4 findings `W4-AUD-001`, `W4-AUD-002`,
+  `W4-AUD-003`, `W4-AUD-010`, and `W4-AUD-011` were remediated and compiler-verified in Wave 4).
 - **Protocol formal verification:** NONE.
 - **Side-channel hardware testing:** Static release assembly inspection confirmed zero division
   instructions (`div`/`idiv`) in `cipherrep_comms::*` functions and preserved `zeroize` calls at
@@ -31,19 +32,26 @@ MIT/Apache-2.0/BSD-3-Clause Rust crates (exact versions and licenses pinned in
   separation); `hmac` + `sha2` (independent Encrypt-then-MAC HMAC-SHA256 in the opt-in research OTP module).
 - **Memory & Comparison Hygiene:** `zeroize` (`Zeroize`, `ZeroizeOnDrop`, `Zeroizing`), `subtle`
   (`ConstantTimeEq`, `ConstantTimeLess`, `Choice`), `#![forbid(unsafe_code)]`,
-  `[profile.release] overflow-checks = true`, in-place `SecretKey::try_new_with`/`new_with`
-  construction, fixed-size `Zeroizing` AEAD nonces, full-capacity `PlaintextBuf` zeroization,
-  heap-pinned `Box<StoredMessage>` / `Box<SkippedKeyEntry>` entries in `BTreeMap`, and redacted
-  `Debug` on all secret-bearing types.
+  `[profile.release] overflow-checks = true`, in-place `SecretKey::try_new_with`/`new_with` and
+  out-parameter key derivation (`derive_snapshot_key_into`,
+  `derive_storage_entry_key_and_nonce_into`) eliminating `Result<SecretKey, _>` stack-return copies
+  (`W4-AUD-003`), heap-pinned `Box<SecretKey>` for `VaultCompartment` master storage keys
+  (`IntoBoxedSecretKey`), direct heap-allocated `Box<StoredMessage>` sealing without staging secret
+  key/nonce fields on the stack, fixed-size `Zeroizing` AEAD nonces, full-capacity `PlaintextBuf`
+  zeroization, `ZeroizeOnDrop` / `Drop` ciphertext wiping on `QueuedEnvelope` and `QueuedPayload`
+  (`W4-AUD-010`), heap-pinned `Box<SkippedKeyEntry>` entries in `BTreeMap`, and redacted `Debug` on
+  all secret-bearing types.
 
-**Residual upstream zeroization limitations (`AUD-004`):**
+**Residual upstream zeroization limitations (`AUD-004`, `W4-AUD-003`):**
 
 - `hkdf 0.12.4`, `hmac 0.12.1`, and `sha2 0.10.9` (RustCrypto `0.12.x`) do **not** implement
-  `Zeroize` or `Drop` on internal SHA-256 block/compression state, HKDF PRK state (`Hkdf<Sha256>`),
-  or HMAC inner/outer pad states (`Hmac<Sha256>`). Every caller in `cipherrep-comms` wraps IKM,
-  salt, OKM, and derived MAC keys in `SecretKey` / `Zeroizing` / `PlaintextBuf`, and full internal
-  HKDF/HMAC state zeroization awaits upstream RustCrypto `0.13+` or alternative zeroizing KDF/HMAC
-  crates prior to any production promotion.
+  `Zeroize` or `Drop` on internal SHA-256 block/compression state, HKDF PRK state (`Hkdf<Sha256>`,
+  80-byte stack frame visible in `--release` LLVM IR inside `derive_snapshot_key_into` and
+  `seal_stored_message`), or HMAC inner/outer pad states (`Hmac<Sha256>`). Every caller in
+  `cipherrep-comms` wraps IKM, salt, OKM, and derived keys/nonces in heap-pinned `Box<SecretKey>` /
+  `SecretKey` / `Zeroizing` / `PlaintextBuf`, and full internal HKDF/HMAC state zeroization awaits
+  upstream RustCrypto `0.13+` or alternative zeroizing KDF/HMAC crates prior to any production
+  promotion.
 - Upstream `polyval 0.6.2` leaves `zeroize` commented out on its `aarch64` `pmull` backend;
   x86_64 and software backends wipe on drop.
 
@@ -81,11 +89,36 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
 
 - `VaultCompartment::purge_expired(now)` zeroizes and removes **only** the per-message key, nonce,
   and ciphertext held inside the current in-process `VaultCompartment` instance.
-- Local purging **cannot** guarantee:
+- `VaultCompartment::export_snapshot` / `import_snapshot` and `EvidenceLedger::export_snapshot` /
+  `import_snapshot` encrypt each compartment under separate HKDF-SHA256 keys derived from
+  `(backup_key, generation, suite, domain_label)` with distinct domain labels
+  (`cipherrep.exp.comms.v0.vault-snapshot` vs. `cipherrep.exp.comms.v0.evidence-snapshot`),
+  dispatching `XChaCha20-Poly1305` directly with the 192-bit random nonce or `AES-256-GCM` with
+  per-export 192-bit nonce/salt extension (deriving both the 256-bit AES key and 96-bit GCM nonce
+  from all 24 random nonce bytes to eliminate 96-bit random-nonce birthday bounds across stateless
+  exports) and failing closed (`UnsupportedSuite`) on `StaticPsk` or unsupported suites
+  (`W4-AUD-011`). Vault snapshots persist the monotonic `storage_counter` inside the authenticated
+  payload and restore it monotonically (`max(current_counter, snapshot_counter)`) so storing
+  messages after restart never reuses `(per_message_key, nonce)` pairs (`W4-AUD-001`), skip
+  already-expired conversational records before decryption during export (`export_now`) and before
+  key derivation / AEAD sealing during restore (`W4-AUD-011`), enforce rollback detection
+  (`generation < min_accepted_generation` -> `SnapshotRollbackRejected`), verify append-only
+  evidence monotonicity, and serialize into exact-sized zero-reallocation `PlaintextBuf` buffers.
+- `OfflineQueue` operates strictly inside the transport compartment (holding only encrypted
+  `RatchetMessage` / `StaticPskMessage` wire envelopes, never plaintext or decryption keys),
+  enforces authenticated `sent_at` consistency between `QueuedEnvelope` and its AEAD-bound wire
+  header (`W4-AUD-002`), per-envelope ciphertext caps (`PlaintextTooLarge`), bounded count and
+  total byte capacity (`QueueFull`, default 64 MiB), deduplication (`DuplicateMessageId`),
+  `ZeroizeOnDrop` / `Drop` ciphertext wiping on dropped, rejected, or popped envelopes
+  (`W4-AUD-010`), and pre-transmission pruning of expired `AfterSend` ciphertexts while preserving
+  unread `AfterRead` and `NoExpiry` envelopes.
+- Local purging, restart purge-on-restore, and pre-send queue pruning **cannot** guarantee:
   - deletion on remote peer devices or intermediaries;
   - removal from OS swap/pagefiles, hibernation images, or kernel crash/core dumps;
   - physical erasure from SSD wear-leveling blocks, copy-on-write filesystems, or filesystem journals;
-  - removal from third-party device backups, cloud sync snapshots, screenshots, or manual transcription.
+  - removal from third-party device backups, cloud sync snapshots, screenshots, or manual transcription;
+  - enforcement of monotonic `min_accepted_generation` without caller-persisted monotonic state
+    (e.g., trusted hardware counter or durable state store outside the restored backup blob).
 - Callers must never present expiring messaging as guaranteed remote deletion or forensic-grade physical destruction.
 
 ## 5. Metadata Leakage & Padding Limits
@@ -109,7 +142,7 @@ Padding does **not** conceal:
 - message timing, cadence, or burst volume;
 - sender/recipient network metadata or conversation participation;
 - coarse message size classes across block boundaries;
-- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `retention`, `padding_block_size`), which are authenticated in AAD rather than hidden.
+- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `retention`, `sent_at`, `padding_block_size`) and snapshot envelope metadata (`domain`, `protocol_version`, `suite`, `generation`, `record_count`, `nonce`), which are authenticated in AAD rather than hidden.
 
 ## 6. Research-Only OTP Disclaimer (`experimental-otp-research`)
 
@@ -122,11 +155,19 @@ deployment due to the extreme key-distribution and zero-reuse failure modes inhe
 
 ## 7. Known Gaps & Promotion Criteria
 
+An in-tree deterministic SplitMix64 fuzz/stress qualification suite (`tests/fuzz_comms.rs`,
+22,000+ iterations across snapshot wire parsing/mutations, padding validation, and interleaved
+`FsSession` / `OfflineQueue` / `VaultCompartment` / restart / `EvidenceLedger` invariants across
+both `XChaCha20-Poly1305` and `AES-256-GCM`) and targeted qualification tests
+(`tests/snapshot_queue_tests.rs`) exercise expiry across restart, backup rollback detection,
+offline queues, and clock uncertainty. The crate remains strictly `experimental-unqualified`.
+
 Before any portion of this experimental crate could be considered for promotion out of
 `experimental/`:
 
 1. Formal resolution of owner gate `D3` (and related `D4`/`D5` wire/privacy decisions) via accepted ADRs.
 2. Independent external cryptographic design and implementation audit.
 3. Cross-language normative wire encoding and interoperability test vectors (`M3`).
-4. Fuzzing (e.g., `cargo-fuzz` / libFuzzer) over header parsing, padding, and ratchet state transitions.
+4. Continuous coverage-guided fuzzing (e.g., `cargo-fuzz` / libFuzzer) over wire parsing, padding,
+   snapshot decoding, and ratchet state transitions.
 5. Runtime statistical timing evaluation (e.g., `dudect`) on target deployment architectures.

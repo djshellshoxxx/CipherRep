@@ -28,18 +28,22 @@ mod json;
 pub mod onboarding;
 pub mod runner;
 pub mod scenarios;
+pub mod storage;
 
 pub use crate::envelope::{
-    MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockBatchEnvelope, MockEnvelope,
-    MockVerifierStatus, NullSuite, RefAppError, provisional_notice_for, verify_output_safety,
+    BundleVerification, MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockBatchEnvelope,
+    MockEnvelope, MockVerifierStatus, NullSuite, RefAppError, provisional_notice_for,
+    verify_mock_bundle_json, verify_output_safety,
 };
 pub use crate::format::{render_batch, render_envelope};
 pub use crate::onboarding::{ONBOARDING_STEPS, OnboardingStep, run_onboarding};
 pub use crate::runner::{
-    DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_LIST_LENGTH, default_client_config, find_fixture_by_id,
-    resolve_fixtures_dir, run_check_str, run_fixture_str, run_fixture_target, run_messaging_demo,
-    run_pipeline_str, run_pseudonym_preview,
+    DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_LIST_LENGTH, SDK_CONTRACT_VERSION, default_client_config,
+    find_fixture_by_id, resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_str,
+    run_fixture_target, run_messaging_demo, run_pipeline_str, run_pseudonym_preview,
+    run_verify_bundle_str,
 };
 pub use crate::scenarios::{
     SCENARIOS, ScenarioKind, ScenarioSpec, find_scenario, run_all_scenarios, run_scenario,
 };
+pub use crate::storage::{read_bounded_bytes, read_bounded_utf8, write_atomic_file};

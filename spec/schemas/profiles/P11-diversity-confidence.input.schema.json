@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P11-diversity-confidence.input.schema.json",
+  "title": "P11-diversity-confidence mock input (fixture-level; noncryptographic relationship-diversity and native-issuance gate)",
+  "description": "Well-formed shape of tests/fixtures/diversity/*. PROVISIONAL candidate metrics (breadth U, repeat coverage R_k, saturated depth D=sum_i min(n_i,cap), total T) and native-only issuance provenance check (spec/relationship-diversity-confidence.md, spec/native-issuance-policy.md). Non-native provenance values (imported, legacy, external, wrapped) are well-formed inputs that fail closed with INVALID/INVALID_ELIGIBILITY; unknown provenance strings fail INVALID/INVALID_ENCODING. Never claims calibrated fraud probabilities, non-collusion, or cryptographic VALID (all-pass returns CONTINUE).",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "policy",
+    "contributions"
+  ],
+  "properties": {
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_unique_counterparties",
+        "repeat_k",
+        "min_repeat_counterparties",
+        "per_counterparty_cap",
+        "min_saturated_depth",
+        "min_total_ratings"
+      ],
+      "properties": {
+        "min_unique_counterparties": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repeat_k": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "min_repeat_counterparties": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "per_counterparty_cap": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_saturated_depth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_total_ratings": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "contributions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "counterparty_id",
+          "rating",
+          "provenance"
+        ],
+        "properties": {
+          "counterparty_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "native",
+              "imported",
+              "legacy",
+              "external",
+              "wrapped"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

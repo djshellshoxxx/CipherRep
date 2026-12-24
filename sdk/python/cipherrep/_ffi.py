@@ -16,10 +16,21 @@ CR_OK = 0
 CR_ERR_BUFFER_TOO_SMALL = -1
 CR_ERR_INTERNAL_PANIC = -2
 
+CR_EXPIRY_NO_EXPIRY = 0
+CR_EXPIRY_AFTER_SEND = 1
+CR_EXPIRY_AFTER_READ = 2
+
 
 class CrBuffer(ctypes.Structure):
     _fields_ = [
         ("data", ctypes.c_void_p),
+        ("len", ctypes.c_size_t),
+    ]
+
+
+class CrStr(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.POINTER(ctypes.c_uint8)),
         ("len", ctypes.c_size_t),
     ]
 
@@ -80,6 +91,62 @@ class CrLifecycleResult(ctypes.Structure):
         ("struct_size", ctypes.c_size_t),
         ("next_state", CrBuffer),
         ("idempotent_replay", ctypes.c_bool),
+    ]
+
+
+class CrLifecycleTrace(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("machine", CrStr),
+        ("events", ctypes.POINTER(CrStr)),
+        ("events_count", ctypes.c_size_t),
+    ]
+
+
+class CrPipelineInput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("version_major", ctypes.c_int64),
+        ("version_minor", ctypes.c_int64),
+        ("critical_fields", ctypes.POINTER(CrStr)),
+        ("critical_count", ctypes.c_size_t),
+        ("policy_id", CrStr),
+        ("domain_id", CrStr),
+        ("suite_id", CrStr),
+        ("audience_id", CrStr),
+        ("issued_at", ctypes.c_int64),
+        ("expires_at", ctypes.c_int64),
+        ("snapshot_time", ctypes.c_int64),
+        ("challenge_id", CrStr),
+        ("now", ctypes.c_int64),
+        ("lifecycle_traces", ctypes.POINTER(CrLifecycleTrace)),
+        ("lifecycle_traces_count", ctypes.c_size_t),
+        ("ratings", ctypes.POINTER(ctypes.c_int64)),
+        ("ratings_len", ctypes.c_size_t),
+    ]
+
+
+class CrRetentionInput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("record_class", CrStr),
+        ("policy_mode", ctypes.c_int32),
+        ("policy_ttl", ctypes.c_int64),
+        ("sent_at", ctypes.c_int64),
+        ("has_read_at", ctypes.c_bool),
+        ("read_at", ctypes.c_int64),
+        ("now", ctypes.c_int64),
+        ("requested_action", CrStr),
+    ]
+
+
+class CrRetentionResult(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("status", ctypes.c_int32),
+        ("reason", ctypes.c_int32),
+        ("final_state", CrBuffer),
+        ("mock", ctypes.c_bool),
     ]
 
 
@@ -229,6 +296,23 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
     ]
     lib.cr_lifecycle_apply_event.restype = ctypes.c_int32
 
+    lib.cr_evaluate_pipeline.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(CrPipelineInput),
+        ctypes.POINTER(CrStr),
+        ctypes.c_size_t,
+        ctypes.POINTER(CrVerificationResult),
+    ]
+    lib.cr_evaluate_pipeline.restype = ctypes.c_int32
+
+    lib.cr_evaluate_retention.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(CrRetentionInput),
+        ctypes.POINTER(CrRetentionResult),
+    ]
+    lib.cr_evaluate_retention.restype = ctypes.c_int32
+
     lib.cr_verify_presentation.argtypes = [
         ctypes.c_void_p,
         ctypes.c_void_p,
@@ -299,6 +383,30 @@ def make_u8_buffer(raw: bytes) -> tuple[ctypes.Array | None, int]:
         return None, 0
     arr = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
     return arr, len(raw)
+
+
+def make_cr_str(raw: bytes) -> tuple[CrStr, ctypes.Array | None]:
+    """Create a CrStr view over validated UTF-8 bytes; caller keeps returned array alive."""
+    if b"\x00" in raw:
+        raise ValueError("embedded NUL byte is not permitted in CrStr")
+    arr, length = make_u8_buffer(raw)
+    return CrStr(data=arr, len=length), arr
+
+
+def make_cr_str_array(
+    items: list[bytes] | tuple[bytes, ...],
+) -> tuple[ctypes.Array | None, int, list[ctypes.Array | None]]:
+    """Build a ctypes CrStr array holding views over validated UTF-8 byte buffers."""
+    if not items:
+        return None, 0, []
+    views: list[CrStr] = []
+    keepalive: list[ctypes.Array | None] = []
+    for item in items:
+        view, arr = make_cr_str(item)
+        views.append(view)
+        keepalive.append(arr)
+    arr_struct = (CrStr * len(views))(*views)
+    return arr_struct, len(views), keepalive
 
 
 def make_c_str_array(items: list[bytes] | tuple[bytes, ...]) -> tuple[ctypes.Array | None, int, list[bytes]]:

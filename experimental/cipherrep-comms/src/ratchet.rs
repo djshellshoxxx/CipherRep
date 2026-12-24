@@ -136,6 +136,8 @@ pub struct RatchetHeader {
     pub counter: u64,
     /// Retention policy authenticated in AEAD AAD.
     pub retention: RetentionPolicy,
+    /// Caller-supplied sending timestamp (Unix epoch seconds) authenticated in AEAD AAD.
+    pub sent_at: u64,
     /// Optional power-of-two padding block size used when sealing.
     pub padding_block_size: Option<u32>,
 }
@@ -479,12 +481,14 @@ impl FsSession {
         Ok(self.dh_local.public_bytes())
     }
 
-    /// Encrypts and authenticates `plaintext`, binding `retention` and optional padding block
-    /// size into AEAD AAD, then advances and zeroizes the consumed sending chain key.
+    /// Encrypts and authenticates `plaintext`, binding `retention`, explicit `sent_at` timestamp,
+    /// and optional padding block size into AEAD AAD, then advances and zeroizes the consumed
+    /// sending chain key.
     pub fn encrypt<R: RngCore + CryptoRng>(
         &mut self,
         plaintext: &[u8],
         retention: RetentionPolicy,
+        sent_at: u64,
         padding_block_size: Option<usize>,
         rng: &mut R,
     ) -> Result<RatchetMessage, CommsError> {
@@ -524,6 +528,7 @@ impl FsSession {
             prev_chain_len: Some(self.prev_send_chain_len),
             dh_public: Some(dh_public),
             retention,
+            sent_at,
             padding_block_size: padding_u32,
         }
         .to_canonical_bytes()?;
@@ -548,6 +553,7 @@ impl FsSession {
             prev_chain_len: self.prev_send_chain_len,
             counter: self.send_counter,
             retention,
+            sent_at,
             padding_block_size: padding_u32,
         };
         self.send_counter = next_counter;
@@ -588,6 +594,7 @@ impl FsSession {
             prev_chain_len: Some(hdr.prev_chain_len),
             dh_public: Some(hdr.dh_public),
             retention: hdr.retention,
+            sent_at: hdr.sent_at,
             padding_block_size: hdr.padding_block_size,
         }
         .to_canonical_bytes()?;
@@ -935,6 +942,8 @@ pub struct StaticPskMessage {
     pub counter: u64,
     /// Retention policy bound into AAD.
     pub retention: RetentionPolicy,
+    /// Caller-supplied sending timestamp (Unix epoch seconds) bound into AAD.
+    pub sent_at: u64,
     /// Optional power-of-two padding block size.
     pub padding_block_size: Option<u32>,
     /// AEAD ciphertext including 16-byte tag.
@@ -1014,11 +1023,13 @@ impl StaticPskSession {
         Ok((msg_key, nonce_buf))
     }
 
-    /// Encrypts a message under the static PSK with a strictly monotonic counter.
+    /// Encrypts a message under the static PSK with a strictly monotonic counter, binding
+    /// `retention` and explicit `sent_at` timestamp into AEAD AAD.
     pub fn encrypt(
         &mut self,
         plaintext: &[u8],
         retention: RetentionPolicy,
+        sent_at: u64,
         padding_block_size: Option<usize>,
     ) -> Result<StaticPskMessage, CommsError> {
         let suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
@@ -1045,6 +1056,7 @@ impl StaticPskSession {
             prev_chain_len: None,
             dh_public: None,
             retention,
+            sent_at,
             padding_block_size: padding_u32,
         }
         .to_canonical_bytes()?;
@@ -1062,6 +1074,7 @@ impl StaticPskSession {
             sender_id: self.local_id.clone(),
             counter,
             retention,
+            sent_at,
             padding_block_size: padding_u32,
             ciphertext,
         })
@@ -1110,6 +1123,7 @@ impl StaticPskSession {
             prev_chain_len: None,
             dh_public: None,
             retention: message.retention,
+            sent_at: message.sent_at,
             padding_block_size: message.padding_block_size,
         }
         .to_canonical_bytes()?;
@@ -1287,18 +1301,21 @@ mod tests {
         let m0 = alice.encrypt(
             b"secret-past-0",
             RetentionPolicy::NoExpiry,
+            1_000,
             None,
             &mut a_rng,
         )?;
         let m1 = alice.encrypt(
             b"secret-past-1",
             RetentionPolicy::NoExpiry,
+            1_001,
             None,
             &mut a_rng,
         )?;
         let m2 = alice.encrypt(
             b"secret-past-2",
             RetentionPolicy::NoExpiry,
+            1_002,
             None,
             &mut a_rng,
         )?;
@@ -1325,6 +1342,7 @@ mod tests {
             prev_chain_len: Some(m0.header.prev_chain_len),
             dh_public: Some(m0.header.dh_public),
             retention: m0.header.retention,
+            sent_at: m0.header.sent_at,
             padding_block_size: m0.header.padding_block_size,
         }
         .to_canonical_bytes()?;
@@ -1383,6 +1401,7 @@ mod tests {
         let m0 = alice.encrypt(
             b"pre-compromise",
             RetentionPolicy::NoExpiry,
+            1_000,
             None,
             &mut a_rng,
         )?;
@@ -1396,6 +1415,7 @@ mod tests {
         let m1 = alice.encrypt(
             b"same-chain-exposed",
             RetentionPolicy::NoExpiry,
+            1_001,
             None,
             &mut a_rng,
         )?;
@@ -1407,12 +1427,19 @@ mod tests {
 
         // Now Bob replies -> Bob generates a fresh X25519 ephemeral keypair (unknown to attacker!),
         // and Alice receives it and replies with her own fresh X25519 ephemeral keypair!
-        let reply = bob.encrypt(b"bob-fresh-dh", RetentionPolicy::NoExpiry, None, &mut b_rng)?;
+        let reply = bob.encrypt(
+            b"bob-fresh-dh",
+            RetentionPolicy::NoExpiry,
+            1_002,
+            None,
+            &mut b_rng,
+        )?;
         assert_eq!(alice.decrypt(&reply)?.as_slice(), b"bob-fresh-dh");
 
         let healed_msg = alice.encrypt(
             b"post-compromise-healed-secret",
             RetentionPolicy::NoExpiry,
+            1_003,
             None,
             &mut a_rng,
         )?;
@@ -1460,6 +1487,7 @@ mod tests {
             e1_msgs.push(alice.encrypt(
                 format!("e1-{i}").as_bytes(),
                 RetentionPolicy::NoExpiry,
+                1_000 + i as u64,
                 None,
                 &mut a_rng,
             )?);
@@ -1476,6 +1504,7 @@ mod tests {
             e2_msgs.push(alice.encrypt(
                 format!("e2-{i}").as_bytes(),
                 RetentionPolicy::NoExpiry,
+                2_000 + i as u64,
                 None,
                 &mut a_rng,
             )?);
@@ -1522,6 +1551,7 @@ mod tests {
             e1_msgs.push(alice.encrypt(
                 format!("pin-e1-{i}").as_bytes(),
                 RetentionPolicy::NoExpiry,
+                1_000 + i as u64,
                 None,
                 &mut a_rng,
             )?);
@@ -1544,6 +1574,7 @@ mod tests {
             e2_msgs.push(alice.encrypt(
                 format!("pin-e2-{i}").as_bytes(),
                 RetentionPolicy::NoExpiry,
+                2_000 + i as u64,
                 None,
                 &mut a_rng,
             )?);

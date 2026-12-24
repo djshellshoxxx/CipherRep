@@ -88,6 +88,14 @@
         "arithmetic-rating-string-element",
         "arithmetic-ratings-not-list",
         "arithmetic-threshold-out-of-range",
+        "div-encoding-cap-zero",
+        "div-encoding-contributions-not-list",
+        "div-encoding-empty-counterparty-id",
+        "div-encoding-rating-negative",
+        "div-encoding-rating-too-high",
+        "div-encoding-repeat-k-one",
+        "div-encoding-u-min-zero",
+        "div-encoding-unknown-provenance",
         "fresh-empty-challenge",
         "fresh-expires-before-issued",
         "fresh-negative-max-age",
@@ -237,6 +245,12 @@
         "arithmetic-min-count-not-met",
         "arithmetic-spec-fail-1799-of-20",
         "arithmetic-threshold-100-one-short",
+        "div-boundary-repeat-one-short",
+        "div-boundary-total-one-short",
+        "div-broad-shallow-100x1-fails-r2",
+        "div-cap-saturation-blocks-depth",
+        "div-concentrated-1x100-policy-mismatch",
+        "div-empty-contributions-policy-mismatch",
         "pipe-arithmetic-min-count-not-met",
         "pipe-arithmetic-threshold-not-met",
         "pipe-policy-domain-before-freshness",
@@ -435,8 +449,13 @@
       "decision_pending": [
         "B9b"
       ],
-      "fixtures_using": [],
-      "notes": "Outcome not stated in any spec. No fixture."
+      "fixtures_using": [
+        "div-provenance-external-rejected",
+        "div-provenance-imported-rejected",
+        "div-provenance-legacy-rejected",
+        "div-provenance-wrapped-rejected"
+      ],
+      "notes": "Outcome mapping provisional (proposed_status INVALID); exercised by P11-diversity-confidence non-native provenance fixtures (spec/native-issuance-policy.md)."
     },
     {
       "code": "AGGREGATE_MISMATCH",

@@ -1,10 +1,18 @@
-//! Exact integer arithmetic for the R0 reputation threshold profile.
+//! Exact integer arithmetic for the R0 reputation threshold and P11 diversity-confidence profiles.
 //!
-//! Noncryptographic. Implements spec/reputation-arithmetic-v0.md: `N >= M`,
-//! `S >= T * N`, `0 <= S <= 100 * N`, `N = 0` fails, integer-only, checked.
-//! Layer `domain` (PROVISIONAL). Total function: never panics, never wraps.
+//! Noncryptographic. Implements spec/reputation-arithmetic-v0.md (`R0-arithmetic`:
+//! `N >= M`, `S >= T * N`, `0 <= S <= 100 * N`, `N = 0` fails, integer-only, checked)
+//! and PROVISIONAL candidate metrics for `P11-diversity-confidence`
+//! (spec/relationship-diversity-confidence.md, spec/native-issuance-policy.md).
+//! Layer `domain` (PROVISIONAL). Total functions: never panic, never wrap.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+
+pub mod diversity;
+
+pub use diversity::{
+    DiversityContribution, DiversityEvaluation, DiversityPolicy, Provenance, evaluate_diversity,
+};
 
 use cipherrep_types::{Outcome, Reason, Status};
 

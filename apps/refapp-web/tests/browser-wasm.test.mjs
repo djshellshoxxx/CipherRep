@@ -50,6 +50,7 @@ async function openStudio(t, { artifactFailure } = {}) {
   let stderr = "";
   const pending = new Map();
   const pageEvents = new EventEmitter();
+  const consoleErrors = [];
   const rejectPending = (error) => pending.forEach(({ reject }) => reject(error));
   chrome.stdio[2].setEncoding("utf8");
   chrome.stdio[2].on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
@@ -61,8 +62,14 @@ async function openStudio(t, { artifactFailure } = {}) {
     const messages = (partial + chunk).split("\0");
     partial = messages.pop();
     for (const message of messages) {
-      const { id, error, result, method, sessionId } = JSON.parse(message);
+      const { id, error, result, method, params, sessionId } = JSON.parse(message);
       if (method === "Page.loadEventFired") pageEvents.emit(sessionId);
+      if (method === "Runtime.consoleAPICalled" && params?.type === "error") {
+        consoleErrors.push(params.args?.map((a) => a.value ?? a.description).join(" ") || "console.error");
+      }
+      if (method === "Runtime.exceptionThrown") {
+        consoleErrors.push(params?.exceptionDetails?.text || "uncaught exception");
+      }
       const callback = pending.get(id);
       if (!callback) continue;
       pending.delete(id);
@@ -87,6 +94,7 @@ async function openStudio(t, { artifactFailure } = {}) {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Page.enable", {}, sessionId);
+  await send("Runtime.enable", {}, sessionId);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `
     globalThis.studioWasmInstances = 0;
     for (const method of ["instantiate", "instantiateStreaming"]) {
@@ -108,6 +116,9 @@ async function openStudio(t, { artifactFailure } = {}) {
     assert.equal(reply.exceptionDetails, undefined, reply.result.description);
     return reply.result.value;
   }
+  evaluate.consoleErrors = consoleErrors;
+  evaluate.setViewport = (width, height) =>
+    send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
   const expected = artifactFailure ? "CAPABILITY_UNAVAILABLE" : "Rust/WASM SDK loaded";
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await evaluate(`document.querySelector("#studio-sdk-status")?.textContent.includes(${JSON.stringify(expected)})`)) {
@@ -122,13 +133,13 @@ async function fixture(path) {
   return JSON.parse(await readFile(new URL(`../../../tests/fixtures/${path}.json`, import.meta.url), "utf8"));
 }
 
-test("Chromium instantiates the Rust/WASM SDK, matches all 144 approved fixtures, and renders Studio outcomes", { timeout: 20_000 }, async (t) => {
+test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures, and renders Studio outcomes", { timeout: 20_000 }, async (t) => {
   const evaluate = await openStudio(t);
   assert.equal(await evaluate("studioWasmInstances"), 1);
   const root = new URL("../../../tests/fixtures/", import.meta.url);
   const paths = (await readdir(root, { recursive: true })).map((path) => path.replaceAll("\\", "/"))
     .filter((path) => path.endsWith(".json") && !path.startsWith("schema/")).sort();
-  assert.equal(paths.length, 144);
+  assert.equal(paths.length, 166);
   const documents = await Promise.all(paths.map((path) => readFile(new URL(path, root), "utf8")));
   const expectedFixtures = documents.map((document) => JSON.parse(document));
   const { backend, results } = await evaluate(`(async () => {
@@ -159,7 +170,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 144 approved fixtures
   assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="tabpanel"]')).every(
     panel => panel.contains(document.getElementById(panel.getAttribute('aria-labelledby')))
   )`), true);
-  assert.equal(await evaluate(`document.querySelectorAll('[role="tabpanel"]').length`), 6);
+  assert.equal(await evaluate(`document.querySelectorAll('[role="tabpanel"]').length`), 7);
+  assert.equal(await evaluate(`document.querySelectorAll('[role="tab"]').length`), 7);
 
   for (const [id, path] of [
     ["DS-001", "arithmetic/arithmetic-spec-pass-1800-of-20"],
@@ -217,7 +229,8 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 144 approved fixtures
       return JSON.parse(panel.querySelector('.json-preview').textContent);
     });
   })()`);
-  assert.equal(pipelineRuns[0].status, "CONTINUE");
+  assert.equal(pipelineRuns[0].pipeline_gate, "CONTINUE");
+  assert.equal(pipelineRuns[0].status, null);
   for (const blocked of pipelineRuns.slice(1, 3)) {
     assert.equal(blocked.status, "INDETERMINATE");
     assert.equal(blocked.reason, "CAPABILITY_UNAVAILABLE");
@@ -229,6 +242,99 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 144 approved fixtures
     assert.equal(invalid.reason, "INVALID_INPUT");
     assert.equal(invalid.authorizesClaim, false);
   }
+
+  // Exercise Panel 7 (Conformance Fixture Explorer & Offline Bundle Validator) in Chrome
+  await evaluate(`document.querySelector('[data-panel-target="panel-conformance"]').click()`);
+  let fixtureRowCount = 0;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    fixtureRowCount = await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length`);
+    if (fixtureRowCount === 166) break;
+    await delay(50);
+  }
+  assert.equal(fixtureRowCount, 166, "Panel 7 must load all 166 fixtures from /api/fixtures");
+
+  // Filter by R0-arithmetic and run arithmetic-spec-pass-1800-of-20 live in Rust/WASM
+  await evaluate(`(() => {
+    document.querySelector('[data-profile-filter="R0-arithmetic"]').click();
+    const search = document.querySelector('#conf-search-input');
+    search.value = 'arithmetic-spec-pass-1800-of-20';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  assert.equal(await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length`), 1);
+
+  await evaluate(`document.querySelector('#conf-fixture-table tbody tr button').click()`);
+  let confState = null;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    confState = await evaluate(`(() => {
+      const panel = document.querySelector('#panel-conformance');
+      const row = panel.querySelector('#conf-fixture-table tbody tr');
+      const matchText = row?.cells[4]?.textContent?.trim();
+      const latencyText = row?.cells[5]?.textContent?.trim();
+      const pres = panel.querySelectorAll('.json-preview');
+      if (matchText !== 'MATCH' || pres.length < 2) return null;
+      return {
+        matchText,
+        latencyText,
+        expectedCell: row.cells[2].textContent.trim(),
+        actualCell: row.cells[3].textContent.trim(),
+        rawFixture: JSON.parse(pres[0].textContent),
+        wasmResult: JSON.parse(pres[1].textContent),
+      };
+    })()`);
+    if (confState) break;
+    await delay(50);
+  }
+  assert.ok(confState, "Panel 7 fixture run must render MATCH and raw/result JSON");
+  assert.equal(confState.matchText, "MATCH");
+  assert.match(confState.latencyText, /ms$/);
+  assert.equal(confState.expectedCell, "VALID / null / null");
+  assert.equal(confState.actualCell, "VALID / null / null");
+  assert.equal(confState.rawFixture.fixture_id, "arithmetic-spec-pass-1800-of-20");
+  assert.equal(confState.wasmResult.mode, "MOCK");
+  assert.equal(confState.wasmResult.arithmetic_gate, "PASS");
+  assert.equal(confState.wasmResult.status, null);
+
+  // Run Filtered Suite in Rust/WASM on P05-lifecycle (22 fixtures)
+  await evaluate(`(() => {
+    const search = document.querySelector('#conf-search-input');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-profile-filter="P05-lifecycle"]').click();
+    document.querySelector('#conf-run-filtered').click();
+  })()`);
+  let suiteMatched = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    suiteMatched = await evaluate(`(() => {
+      const panel = document.querySelector('#panel-conformance');
+      return panel.textContent.includes('Matched: 22/22') && panel.textContent.includes('22 MATCH, 0 MISMATCH');
+    })()`);
+    if (suiteMatched) break;
+    await delay(50);
+  }
+  assert.equal(suiteMatched, true, "Filtered suite run for P05-lifecycle must report 22/22 MATCH");
+
+  // Exercise Section B Offline Bundle Validator in Chrome
+  const validBundleText = await evaluate(`(() => {
+    document.querySelector('#conf-load-valid-sample').click();
+    return document.querySelector('#panel-conformance').textContent;
+  })()`);
+  assert.ok(validBundleText.includes("VALID refapp-mock-v0 BUNDLE"));
+
+  const forgedBundleText = await evaluate(`(() => {
+    document.querySelector('#conf-load-forged-sample').click();
+    return document.querySelector('#panel-conformance').textContent;
+  })()`);
+  assert.ok(forgedBundleText.includes("REJECTED"));
+  assert.ok(forgedBundleText.includes('status must NEVER be "VALID"'));
+
+  // Responsive check at 375px and 1280px (zero horizontal overflow)
+  for (const [width, height] of [[375, 812], [1280, 800]]) {
+    await evaluate.setViewport(width, height);
+    const overflow = await evaluate(`document.documentElement.scrollWidth > window.innerWidth`);
+    assert.equal(overflow, false, `Horizontal overflow detected at ${width}x${height}`);
+  }
+
+  assert.deepEqual(evaluate.consoleErrors, [], `Unexpected console errors: ${evaluate.consoleErrors.join("; ")}`);
 });
 
 for (const artifactFailure of ["missing", "corrupt"]) {

@@ -1,0 +1,43 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-zero-ratings-counted-continue",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 2,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 2,
+      "per_counterparty_cap": 2,
+      "min_saturated_depth": 4,
+      "min_total_ratings": 4
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-1",
+        "rating": 0,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-1",
+        "rating": 0,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-2",
+        "rating": 0,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-2",
+        "rating": 0,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:26",
+  "notes": "Unfavorable zero ratings (rating=0) remain eligible native contributions counted in U, R_2, D, T. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

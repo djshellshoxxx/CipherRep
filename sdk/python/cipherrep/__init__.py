@@ -18,6 +18,9 @@ from pathlib import Path
 
 from ._ffi import (
     CR_ERR_BUFFER_TOO_SMALL,
+    CR_EXPIRY_AFTER_READ,
+    CR_EXPIRY_AFTER_SEND,
+    CR_EXPIRY_NO_EXPIRY,
     CR_OK,
     CrConformanceResult,
     CrCredentialInput,
@@ -25,13 +28,19 @@ from ._ffi import (
     CrInitConfig,
     CrLifecycleEvent,
     CrLifecycleResult,
+    CrLifecycleTrace,
+    CrPipelineInput,
     CrPresentationInput,
     CrPresentedBinding,
+    CrRetentionInput,
+    CrRetentionResult,
     CrVerificationResult,
     consume_utf8_buffer,
     free_buffer,
     load_library,
     make_c_str_array,
+    make_cr_str,
+    make_cr_str_array,
     make_u8_buffer,
 )
 
@@ -95,6 +104,36 @@ class LifecycleMachine(str, Enum):
     CONTRIBUTION = "contribution"
     SNAPSHOT = "snapshot"
     PRESENTATION = "presentation"
+
+
+class RecordClass(str, Enum):
+    """Record class separating conversational messages from reputation evidence (CR-COM-001)."""
+
+    CONVERSATIONAL_MESSAGE = "conversational_message"
+    REPUTATION_EVIDENCE = "reputation_evidence"
+
+
+class ExpiryMode(str, Enum):
+    """Participant-configured local expiry policy mode (CR-COM-retention)."""
+
+    NO_EXPIRY = "no_expiry"
+    AFTER_SEND = "after_send"
+    AFTER_READ = "after_read"
+
+
+class RetentionAction(str, Enum):
+    """Action requested during CR-COM-retention evaluation."""
+
+    EVALUATE = "evaluate"
+    PURGE = "purge"
+
+
+class RetentionState(str, Enum):
+    """Resulting state of the CR-COM-001 messaging retention state machine."""
+
+    RETAINED = "retained"
+    EXPIRED_PURGE_ELIGIBLE = "expired_purge_eligible"
+    PURGED = "purged"
 
 
 class CipherRepError(Exception):
@@ -331,6 +370,85 @@ class LifecycleResult:
 
     next_state: str
     idempotent_replay: bool
+
+
+@dataclass(frozen=True)
+class VersionClaim:
+    """Incoming protocol version header."""
+
+    major: int
+    minor: int
+    critical_fields: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
+class PipelineLifecycleTrace:
+    """Single lifecycle precondition trace checked in stage 4 of evaluate_pipeline."""
+
+    machine: LifecycleMachine | str
+    events: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
+class PipelineInput:
+    """Typed input to evaluate_pipeline (P10-pipeline, PROVISIONAL)."""
+
+    version: VersionClaim
+    presented_binding: PresentedBinding
+    presentation: FreshnessPresentation
+    now: int
+    ratings: Sequence[int]
+    lifecycle_traces: Sequence[PipelineLifecycleTrace] = ()
+
+
+@dataclass(frozen=True)
+class ExpiryPolicy:
+    """Participant-configured local expiry policy (CR-COM-retention, PROVISIONAL)."""
+
+    mode: ExpiryMode | str
+    ttl: int | None = None
+
+    @classmethod
+    def no_expiry(cls) -> ExpiryPolicy:
+        """Record does not expire automatically."""
+        return cls(mode=ExpiryMode.NO_EXPIRY, ttl=None)
+
+    @classmethod
+    def after_send(cls, ttl: int) -> ExpiryPolicy:
+        """Record expires at half-open boundary now >= sent_at + ttl."""
+        return cls(mode=ExpiryMode.AFTER_SEND, ttl=ttl)
+
+    @classmethod
+    def after_read(cls, ttl: int) -> ExpiryPolicy:
+        """Record expires at half-open boundary now >= read_at + ttl once read."""
+        return cls(mode=ExpiryMode.AFTER_READ, ttl=ttl)
+
+
+@dataclass(frozen=True)
+class RetentionInput:
+    """Typed input to evaluate_retention (CR-COM-retention, PROVISIONAL)."""
+
+    record_class: RecordClass | str
+    policy: ExpiryPolicy
+    sent_at: int
+    now: int
+    requested_action: RetentionAction | str
+    read_at: int | None = None
+
+
+@dataclass(frozen=True)
+class RetentionResult:
+    """Result of evaluate_retention (noncryptographic; never emits VALID or authorizes a claim)."""
+
+    status: VerifierStatus
+    reason: ErrorCode | None
+    state: RetentionState | None
+    mock: bool = True
+
+    @property
+    def authorizes_claim(self) -> bool:
+        """Always False: local retention evaluation never authorizes a CipherRep claim."""
+        return False
 
 
 @dataclass(frozen=True)
@@ -629,6 +747,167 @@ def lifecycle_apply_event(handle: ClientHandle, event: LifecycleEvent) -> Lifecy
         raise
 
 
+def _make_checked_cr_str_array(
+    items: Sequence[str],
+    field_name: str,
+) -> tuple[ctypes.Array | None, int, list[ctypes.Array | None]]:
+    encoded = [_encode_c_str(s, field_name) for s in items]
+    return make_cr_str_array(encoded)
+
+
+def evaluate_pipeline(
+    handle: ClientHandle,
+    policy: PolicyHandle,
+    pipeline_input: PipelineInput,
+    seen_challenges: Sequence[str] = (),
+) -> VerificationResult:
+    """Evaluate the full P10 noncryptographic verification pipeline (all-pass yields CONTINUE, never VALID)."""
+    c_ptr = handle._require_ptr()
+    p_ptr = policy._require_ptr()
+    lib = handle._lib
+
+    keepalive: list[object] = []
+
+    crit_arr, crit_len, crit_refs = _make_checked_cr_str_array(
+        pipeline_input.version.critical_fields, "critical_fields"
+    )
+    keepalive.extend((crit_arr, crit_refs))
+
+    pol_view, pol_buf = make_cr_str(_encode_c_str(pipeline_input.presented_binding.policy_id, "policy_id"))
+    dom_view, dom_buf = make_cr_str(_encode_c_str(pipeline_input.presented_binding.domain_id, "domain_id"))
+    suite_view, suite_buf = make_cr_str(_encode_c_str(pipeline_input.presented_binding.suite_id, "suite_id"))
+    aud_view, aud_buf = make_cr_str(_encode_c_str(pipeline_input.presented_binding.audience_id, "audience_id"))
+    chal_view, chal_buf = make_cr_str(_encode_c_str(pipeline_input.presentation.challenge_id, "challenge_id"))
+    keepalive.extend((pol_buf, dom_buf, suite_buf, aud_buf, chal_buf))
+
+    seen_arr, seen_len, seen_refs = _make_checked_cr_str_array(seen_challenges, "seen_challenges")
+    keepalive.extend((seen_arr, seen_refs))
+
+    c_traces_list: list[CrLifecycleTrace] = []
+    for trace in pipeline_input.lifecycle_traces:
+        machine_val = trace.machine.value if isinstance(trace.machine, LifecycleMachine) else trace.machine
+        m_view, m_buf = make_cr_str(_encode_c_str(machine_val, "machine"))
+        ev_arr, ev_len, ev_refs = _make_checked_cr_str_array(trace.events, "events")
+        keepalive.extend((m_buf, ev_arr, ev_refs))
+        c_traces_list.append(
+            CrLifecycleTrace(
+                struct_size=ctypes.sizeof(CrLifecycleTrace),
+                machine=m_view,
+                events=ev_arr,
+                events_count=ev_len,
+            )
+        )
+    traces_arr = (CrLifecycleTrace * len(c_traces_list))(*c_traces_list) if c_traces_list else None
+    keepalive.append(traces_arr)
+
+    checked_ratings = [_coerce_i64_or_unsafe(r, "rating") for r in pipeline_input.ratings]
+    ratings_arr = (ctypes.c_int64 * len(checked_ratings))(*checked_ratings) if checked_ratings else None
+    keepalive.append(ratings_arr)
+
+    c_in = CrPipelineInput(
+        struct_size=ctypes.sizeof(CrPipelineInput),
+        version_major=_coerce_i64_or_unsafe(pipeline_input.version.major, "major"),
+        version_minor=_coerce_i64_or_unsafe(pipeline_input.version.minor, "minor"),
+        critical_fields=crit_arr,
+        critical_count=crit_len,
+        policy_id=pol_view,
+        domain_id=dom_view,
+        suite_id=suite_view,
+        audience_id=aud_view,
+        issued_at=_coerce_i64_or_unsafe(pipeline_input.presentation.issued_at, "issued_at"),
+        expires_at=_coerce_i64_or_unsafe(pipeline_input.presentation.expires_at, "expires_at"),
+        snapshot_time=_coerce_i64_or_unsafe(pipeline_input.presentation.snapshot_time, "snapshot_time"),
+        challenge_id=chal_view,
+        now=_coerce_i64_or_unsafe(pipeline_input.now, "now"),
+        lifecycle_traces=traces_arr,
+        lifecycle_traces_count=len(c_traces_list),
+        ratings=ratings_arr,
+        ratings_len=len(checked_ratings),
+    )
+    out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
+    rc = lib.cr_evaluate_pipeline(c_ptr, p_ptr, ctypes.byref(c_in), seen_arr, seen_len, ctypes.byref(out))
+    _ = keepalive
+    _raise_for_rc(lib, rc, blocked_by=("B15",) if rc == 21 else ())
+    return _parse_verification_result(lib, out)
+
+
+def evaluate_retention(handle: ClientHandle, retention_input: RetentionInput) -> RetentionResult:
+    """Evaluate CR-COM-001 message expiry and evidence retention rules (never emits VALID)."""
+    c_ptr = handle._require_ptr()
+    lib = handle._lib
+
+    rc_val = (
+        retention_input.record_class.value
+        if isinstance(retention_input.record_class, RecordClass)
+        else retention_input.record_class
+    )
+    act_val = (
+        retention_input.requested_action.value
+        if isinstance(retention_input.requested_action, RetentionAction)
+        else retention_input.requested_action
+    )
+    mode_val = (
+        retention_input.policy.mode.value
+        if isinstance(retention_input.policy.mode, ExpiryMode)
+        else retention_input.policy.mode
+    )
+    # Validate all string labels for embedded NUL / lone surrogates before FFI.
+    rc_view, rc_buf = make_cr_str(_encode_c_str(rc_val, "record_class"))
+    act_view, act_buf = make_cr_str(_encode_c_str(act_val, "requested_action"))
+    _encode_c_str(mode_val, "policy.mode")
+
+    policy_ttl = 0
+    if mode_val == ExpiryMode.NO_EXPIRY.value:
+        policy_mode = CR_EXPIRY_NO_EXPIRY if retention_input.policy.ttl is None else -1
+    elif mode_val == ExpiryMode.AFTER_SEND.value:
+        if retention_input.policy.ttl is None:
+            policy_mode = -1
+        else:
+            policy_mode = CR_EXPIRY_AFTER_SEND
+            policy_ttl = _coerce_i64_or_unsafe(retention_input.policy.ttl, "ttl")
+    elif mode_val == ExpiryMode.AFTER_READ.value:
+        if retention_input.policy.ttl is None:
+            policy_mode = -1
+        else:
+            policy_mode = CR_EXPIRY_AFTER_READ
+            policy_ttl = _coerce_i64_or_unsafe(retention_input.policy.ttl, "ttl")
+    else:
+        policy_mode = -1
+
+    has_read_at = retention_input.read_at is not None
+    read_at = _coerce_i64_or_unsafe(retention_input.read_at, "read_at") if retention_input.read_at is not None else 0
+
+    c_in = CrRetentionInput(
+        struct_size=ctypes.sizeof(CrRetentionInput),
+        record_class=rc_view,
+        policy_mode=policy_mode,
+        policy_ttl=policy_ttl,
+        sent_at=_coerce_i64_or_unsafe(retention_input.sent_at, "sent_at"),
+        has_read_at=has_read_at,
+        read_at=read_at,
+        now=_coerce_i64_or_unsafe(retention_input.now, "now"),
+        requested_action=act_view,
+    )
+    out = CrRetentionResult(struct_size=ctypes.sizeof(CrRetentionResult))
+    rc = lib.cr_evaluate_retention(c_ptr, ctypes.byref(c_in), ctypes.byref(out))
+    _ = (rc_buf, act_buf)
+    try:
+        _raise_for_rc(lib, rc)
+        state_str = consume_utf8_buffer(lib, out.final_state)
+        state = RetentionState(state_str) if state_str is not None else None
+        status = _STATUS_BY_NUM.get(out.status, VerifierStatus.INVALID)
+        reason = _decode_error_code(lib, out.reason) if out.reason != 0 else None
+        return RetentionResult(
+            status=status,
+            reason=reason,
+            state=state,
+            mock=bool(out.mock),
+        )
+    except Exception:
+        free_buffer(lib, out.final_state)
+        raise
+
+
 def verify_presentation(
     handle: ClientHandle,
     policy: PolicyHandle,
@@ -638,14 +917,13 @@ def verify_presentation(
     c_ptr = handle._require_ptr()
     p_ptr = policy._require_ptr()
     lib = handle._lib
-    p_buf, p_len = make_u8_buffer(bytes(inp.presentation))
-    c_buf, c_len = make_u8_buffer(bytes(inp.challenge))
+    # Skip copying opaque presentation/challenge byte payloads for unconditionally blocked D3/D4 ops.
     c_in = CrPresentationInput(
         struct_size=ctypes.sizeof(CrPresentationInput),
-        presentation_bytes=p_buf,
-        presentation_len=p_len,
-        challenge_bytes=c_buf,
-        challenge_len=c_len,
+        presentation_bytes=None,
+        presentation_len=0,
+        challenge_bytes=None,
+        challenge_len=0,
         audience=_encode_c_str(inp.audience, "audience"),
         snapshot_id=_encode_c_str(inp.snapshot.snapshot_id, "snapshot_id"),
         snapshot_epoch=_coerce_i64_or_unsafe(inp.snapshot.epoch, "epoch"),
@@ -666,11 +944,12 @@ def validate_credential(handle: ClientHandle, inp: CredentialInput) -> Verificat
     """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
     c_ptr = handle._require_ptr()
     lib = handle._lib
-    c_buf, c_len = make_u8_buffer(bytes(inp.credential_bytes))
+    _ = inp
+    # Skip copying opaque credential byte payloads for unconditionally blocked D3/D4 ops.
     c_in = CrCredentialInput(
         struct_size=ctypes.sizeof(CrCredentialInput),
-        credential_bytes=c_buf,
-        credential_len=c_len,
+        credential_bytes=None,
+        credential_len=0,
     )
     out = CrVerificationResult(struct_size=ctypes.sizeof(CrVerificationResult))
     rc = lib.cr_validate_credential(c_ptr, ctypes.byref(c_in), ctypes.byref(out))
@@ -725,25 +1004,37 @@ __all__ = [
     "CredentialInput",
     "ErrorCategory",
     "ErrorCode",
+    "ExpiryMode",
+    "ExpiryPolicy",
     "FreshnessPresentation",
     "IndeterminateError",
     "InvalidInputError",
     "LifecycleEvent",
     "LifecycleMachine",
     "LifecycleResult",
+    "PipelineInput",
+    "PipelineLifecycleTrace",
     "PolicyHandle",
     "PresentationInput",
     "PresentedBinding",
+    "RecordClass",
     "ResourceLimits",
+    "RetentionAction",
+    "RetentionInput",
+    "RetentionResult",
+    "RetentionState",
     "SnapshotRef",
     "StaleError",
     "UnsupportedError",
     "VerificationResult",
     "VerifierStatus",
+    "VersionClaim",
     "check_freshness",
     "check_policy_binding",
     "conformance_run",
+    "evaluate_pipeline",
     "evaluate_policy",
+    "evaluate_retention",
     "handle_release",
     "init",
     "lifecycle_apply_event",

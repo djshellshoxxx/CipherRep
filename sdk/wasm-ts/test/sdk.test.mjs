@@ -268,7 +268,7 @@ describe("CipherRep WASM/TS SDK v0", () => {
   });
 
   it("evaluates P10 pipeline with fail-closed precedence and never emits VALID", () => {
-    assert.equal(KNOWN_PROFILES.length, 7);
+    assert.equal(KNOWN_PROFILES.length, 8);
     const handle = init(DEFAULT_CONFIG);
     const policy = loadPolicy(handle, SAMPLE_POLICY);
 
@@ -440,9 +440,9 @@ describe("CipherRep WASM/TS SDK v0", () => {
     handle.free();
   });
 
-  it("matches all 144 checked-in conformance fixtures identically", () => {
+  it("matches all 166 checked-in conformance fixtures identically", () => {
     const files = [...walkFixtures(FIXTURES_DIR)];
-    assert.equal(files.length, 144);
+    assert.equal(files.length, 166);
     const handle = init(DEFAULT_CONFIG);
     for (const file of files) {
       const bytes = readFileSync(file);

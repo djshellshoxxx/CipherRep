@@ -34,6 +34,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -50,6 +51,7 @@ on:
       - "branding/**"
       - "CDL-BRANDING.md"
       - "examples/**"
+      - "experimental/**"
       - "tests/**"
       - "tools/**"
       - "spec/schemas/**"
@@ -202,7 +204,7 @@ class ChecksOnTemplates(unittest.TestCase):
         self.assert_violation(RUST_WF, "      - \"tests/**\"\n", "", "tests/**")
 
     def test_sdk_app_and_consumer_paths_required_for_each_trigger(self):
-        for path in ("sdk/**", "apps/**", "examples/**"):
+        for path in ("sdk/**", "apps/**", "examples/**", "experimental/**"):
             line = f'      - "{path}"\n'
             for trigger, offset in (("push", RUST_WF.index(line)), ("pull_request", RUST_WF.rindex(line))):
                 with self.subTest(path=path, trigger=trigger):
@@ -256,6 +258,27 @@ class ChecksOnTemplates(unittest.TestCase):
 class RealAndCliTests(unittest.TestCase):
     def test_real_workflows_pass(self):
         self.assertEqual(cw.check_dir(os.path.join(ROOT, ".github", "workflows")), [])
+
+    def test_real_rust_ci_includes_native_sdks_and_experimental_comms(self):
+        wf_path = os.path.join(ROOT, ".github", "workflows", "rust-ci.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            doc = cw.parse_subset(f.read())
+        self.assertIn("experimental/**", doc["on"]["push"]["paths"])
+        self.assertIn("experimental/**", doc["on"]["pull_request"]["paths"])
+        self.assertIn("native-sdks", doc["jobs"])
+        self.assertIn("experimental-comms", doc["jobs"])
+        rust_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["rust"]["steps"])
+        self.assertIn("tools/test_module_boundaries.py", rust_runs)
+        self.assertIn("tools/check_isolated_modules.py", rust_runs)
+        self.assertIn("tools/test_check_isolated_modules.py", rust_runs)
+        self.assertIn("tools/test_fuzz_differential.py", rust_runs)
+        cross_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["cross-eval"]["steps"])
+        self.assertIn("tools/fuzz_differential.py --cases 300", cross_runs)
+        native_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["native-sdks"]["steps"])
+        self.assertIn("python3 -I -m unittest discover -s sdk/python/cipherrep -v", native_runs)
+        self.assertIn("GOEXPERIMENT=cgocheck2", native_runs)
+        self.assertIn("go test -race -count=1 -v ./...", native_runs)
+        self.assertIn("-fsanitize=address,undefined", native_runs)
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:

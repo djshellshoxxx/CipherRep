@@ -157,7 +157,7 @@ fn negotiate_requires_explicit_opt_in_for_non_fs_and_forbids_downgrade() -> Resu
 
 #[test]
 fn hkdf_labels_are_domain_separated_and_unique() {
-    let labels: [&[u8]; 9] = [
+    let labels: [&[u8]; 11] = [
         hkdf_labels::ROOT_INIT,
         hkdf_labels::DH_RATCHET,
         hkdf_labels::CHAIN_STEP,
@@ -167,6 +167,8 @@ fn hkdf_labels_are_domain_separated_and_unique() {
         hkdf_labels::STORAGE_NONCE,
         hkdf_labels::STATIC_PSK_MESSAGE_KEY,
         hkdf_labels::STATIC_PSK_MESSAGE_NONCE,
+        hkdf_labels::VAULT_SNAPSHOT,
+        hkdf_labels::EVIDENCE_SNAPSHOT,
     ];
     for (i, a) in labels.iter().enumerate() {
         assert!(a.starts_with(b"cipherrep.exp.comms.v0."));

@@ -44,6 +44,34 @@ const AAD_DOMAIN_TAG: &[u8] = b"cipherrep.exp.comms.v0.aad\0";
 pub struct SecretKey([u8; KEY_LEN]);
 
 impl SecretKey {
+    /// Constructs an all-zero [`SecretKey`] placeholder strictly for in-place crate-internal
+    /// population (for example, direct HKDF expansion into heap-boxed or caller-owned buffers).
+    #[must_use]
+    pub(crate) fn zeroed() -> Self {
+        Self([0u8; KEY_LEN])
+    }
+
+    /// Allocates an all-zero [`SecretKey`] directly on the heap for in-place population
+    /// without staging secret bytes on the stack (`W4-AUD-003`).
+    #[must_use]
+    pub(crate) fn new_boxed_zeroed() -> Box<Self> {
+        Box::new(Self([0u8; KEY_LEN]))
+    }
+
+    /// Populates this [`SecretKey`] in place via a fallible writer closure.
+    ///
+    /// Zeroizes the buffer before returning if `f` fails so partial key material never survives.
+    pub(crate) fn try_write_in_place<F, E>(&mut self, f: F) -> Result<(), E>
+    where
+        F: FnOnce(&mut [u8; KEY_LEN]) -> Result<(), E>,
+    {
+        if let Err(err) = f(&mut self.0) {
+            self.zeroize();
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Constructs a [`SecretKey`] in place via a fallible writer closure, avoiding intermediate
     /// unzeroized `[u8; 32]` stack copies.
     ///
@@ -69,12 +97,43 @@ impl SecretKey {
         key
     }
 
+    /// Constructs a heap-pinned `Box<SecretKey>` in place via an infallible writer closure
+    /// without staging secret bytes in a stack temporary (`W4-AUD-003`).
+    #[must_use]
+    pub fn new_boxed_with<F>(f: F) -> Box<Self>
+    where
+        F: FnOnce(&mut [u8; KEY_LEN]),
+    {
+        let mut key = Self::new_boxed_zeroed();
+        f(&mut key.0);
+        key
+    }
+
     /// Wraps raw 32-byte key material and zeroizes the local parameter buffer before returning.
     #[must_use]
     pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
         let key = Self::new_with(|dst| dst.copy_from_slice(&bytes));
         bytes.zeroize();
         key
+    }
+
+    /// Wraps raw 32-byte key material directly into a heap-pinned `Box<SecretKey>` and
+    /// zeroizes the local parameter buffer before returning (`W4-AUD-003`).
+    #[must_use]
+    pub fn from_bytes_boxed(mut bytes: [u8; KEY_LEN]) -> Box<Self> {
+        let key = Self::new_boxed_with(|dst| dst.copy_from_slice(&bytes));
+        bytes.zeroize();
+        key
+    }
+
+    /// Moves this [`SecretKey`] into a heap-pinned `Box<SecretKey>` and explicitly zeroizes
+    /// the stack-resident source buffer before returning (`W4-AUD-003`).
+    #[must_use]
+    pub fn into_boxed(mut self) -> Box<Self> {
+        let mut boxed = Self::new_boxed_zeroed();
+        boxed.0.copy_from_slice(&self.0);
+        self.zeroize();
+        boxed
     }
 
     /// Parses a 32-byte slice into a [`SecretKey`] in place, failing closed on length mismatch.
@@ -89,6 +148,13 @@ impl SecretKey {
     #[must_use]
     pub fn generate<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
         Self::new_with(|dst| rng.fill_bytes(dst))
+    }
+
+    /// Generates a fresh 256-bit key directly into a heap-pinned `Box<SecretKey>` from an
+    /// injected cryptographic RNG (`W4-AUD-003`).
+    #[must_use]
+    pub fn generate_boxed<R: RngCore + CryptoRng>(rng: &mut R) -> Box<Self> {
+        Self::new_boxed_with(|dst| rng.fill_bytes(dst))
     }
 
     /// Generates a fresh 256-bit key using OS randomness (`rand_core::OsRng`).
@@ -109,6 +175,27 @@ impl SecretKey {
     #[must_use]
     pub fn is_all_zero(&self) -> bool {
         bool::from(self.0.ct_eq(&[0u8; KEY_LEN]))
+    }
+}
+
+/// Conversion into a heap-pinned `Box<SecretKey>` that explicitly zeroizes any stack-resident
+/// source [`SecretKey`] after moving into heap storage (`W4-AUD-003`).
+pub trait IntoBoxedSecretKey {
+    /// Converts `self` into a heap-pinned `Box<SecretKey>`, wiping any stack source bytes.
+    fn into_boxed_secret_key(self) -> Box<SecretKey>;
+}
+
+impl IntoBoxedSecretKey for Box<SecretKey> {
+    #[inline]
+    fn into_boxed_secret_key(self) -> Box<SecretKey> {
+        self
+    }
+}
+
+impl IntoBoxedSecretKey for SecretKey {
+    #[inline]
+    fn into_boxed_secret_key(self) -> Box<SecretKey> {
+        self.into_boxed()
     }
 }
 
@@ -227,8 +314,8 @@ impl fmt::Debug for PlaintextBuf {
 ///
 /// Binds protocol version, suite identifier, conversation context, sender identity,
 /// ratchet epoch/counter, optional previous chain length, optional DH public key,
-/// retention policy, and optional padding block size so tampering with any metadata
-/// field causes AEAD authentication failure.
+/// retention policy, sending timestamp (`sent_at`), and optional padding block size so
+/// tampering with any metadata field causes AEAD authentication failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AadContext {
     /// Experimental protocol version.
@@ -249,6 +336,9 @@ pub struct AadContext {
     pub dh_public: Option<[u8; 32]>,
     /// Retention policy bound into AAD so TTL tampering fails authentication.
     pub retention: RetentionPolicy,
+    /// Explicit caller-supplied sending timestamp (Unix epoch seconds) bound into AAD so
+    /// queue/relay `AfterSend` expiry tampering fails authentication (`W4-AUD-002`).
+    pub sent_at: u64,
     /// Optional power-of-two padding block size bound into AAD to prevent padding-strip tampering.
     pub padding_block_size: Option<u32>,
 }
@@ -289,6 +379,7 @@ impl AadContext {
             .saturating_add(33)
             .saturating_add(4)
             .saturating_add(retention_bytes.len())
+            .saturating_add(8)
             .saturating_add(5);
 
         let mut out = Vec::with_capacity(total_cap);
@@ -321,6 +412,7 @@ impl AadContext {
         }
         out.extend_from_slice(&retention_len.to_be_bytes());
         out.extend_from_slice(&retention_bytes);
+        out.extend_from_slice(&self.sent_at.to_be_bytes());
         match self.padding_block_size {
             Some(bs) => {
                 out.push(1u8);

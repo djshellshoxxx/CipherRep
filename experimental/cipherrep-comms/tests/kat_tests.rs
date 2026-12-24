@@ -133,12 +133,13 @@ fn kat_fs_session_aes256_gcm_matches_independent_openssl_vector() -> Result<(), 
     let msg0 = alice.encrypt(
         b"cipherrep-fs-kat-message-0",
         RetentionPolicy::AfterSend { ttl_secs: 300 },
+        1_700_000_000,
         None,
         &mut alice_rng,
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "7bfb537c46d0f4475af0f803da2c832b8a9135de6caef9e762ea62113e618f1d34f3f086aac6fd13a8ee"
+        "7bfb537c46d0f4475af0f803da2c832b8a9135de6caef9e762ea5e087f7fe80bb7e107f8750b065b6ecb"
     );
     assert_eq!(
         bob.decrypt(&msg0)?.as_slice(),
@@ -176,23 +177,25 @@ fn kat_fs_session_xchacha20_poly1305_matches_independent_openssl_vectors() -> Re
     let msg0 = alice.encrypt(
         b"cipherrep-fs-xchacha-msg-0",
         RetentionPolicy::NoExpiry,
+        1_700_000_000,
         None,
         &mut alice_rng,
     )?;
     assert_eq!(
         to_hex(&msg0.ciphertext),
-        "2974ed3eab51d8be8c66c3e6b63d143089ecbe1165c32ce3f8825de3d9a995336970229185a9a603e7ae"
+        "2974ed3eab51d8be8c66c3e6b63d143089ecbe1165c32ce3f88275505d5f12c27d33ff14b5ce878542b2"
     );
 
     let msg1 = alice.encrypt(
         b"cipherrep-fs-xchacha-msg-1",
         RetentionPolicy::AfterRead { ttl_secs: 45 },
+        1_700_000_005,
         None,
         &mut alice_rng,
     )?;
     assert_eq!(
         to_hex(&msg1.ciphertext),
-        "9191ba1e242dd81a74a871cd552651b33417bd46bdc4fee6a270c93d399dca2275d3d5eab783e69fa5a4"
+        "9191ba1e242dd81a74a871cd552651b33417bd46bdc4fee6a2703656b7875df61e58784dc93f8aa9bda7"
     );
 
     assert_eq!(
@@ -258,6 +261,7 @@ fn stress_combined_ratchet_and_vault_purges_preserve_evidence() -> Result<(), Co
         let wire = alice.encrypt(
             format!("chat-{i}").as_bytes(),
             policy,
+            now,
             Some(64),
             &mut alice_rng,
         )?;
@@ -268,7 +272,13 @@ fn stress_combined_ratchet_and_vault_purges_preserve_evidence() -> Result<(), Co
             slot.copy_from_slice(&i.to_be_bytes());
         }
         let id = MessageId(msg_id);
-        vault.store_message(id, pt.as_slice(), wire.header.retention, now, Some(64))?;
+        vault.store_message(
+            id,
+            pt.as_slice(),
+            wire.header.retention,
+            wire.header.sent_at,
+            Some(64),
+        )?;
         if matches!(policy, RetentionPolicy::AfterRead { .. }) {
             vault.mark_read(&id, now)?;
         }
@@ -317,6 +327,7 @@ fn os_rng_feature_end_to_end_fs_session_exchange() -> Result<(), CommsError> {
     let m1 = alice.encrypt(
         b"os-rng forward secret msg",
         RetentionPolicy::AfterSend { ttl_secs: 60 },
+        1_700_000_000,
         Some(256),
         &mut os_rng,
     )?;
@@ -325,6 +336,7 @@ fn os_rng_feature_end_to_end_fs_session_exchange() -> Result<(), CommsError> {
     let m2 = bob.encrypt(
         b"os-rng reply with fresh dh",
         RetentionPolicy::AfterRead { ttl_secs: 30 },
+        1_700_000_010,
         Some(256),
         &mut os_rng,
     )?;

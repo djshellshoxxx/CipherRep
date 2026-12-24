@@ -1,0 +1,54 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "div-boundary-total-one-short",
+  "profile": "P11-diversity-confidence",
+  "kind": "diversity-mock",
+  "input": {
+    "policy": {
+      "min_unique_counterparties": 3,
+      "repeat_k": 2,
+      "min_repeat_counterparties": 2,
+      "per_counterparty_cap": 2,
+      "min_saturated_depth": 5,
+      "min_total_ratings": 7
+    },
+    "contributions": [
+      {
+        "counterparty_id": "cp-a",
+        "rating": 90,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-a",
+        "rating": 85,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-a",
+        "rating": 80,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-b",
+        "rating": 75,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-b",
+        "rating": 70,
+        "provenance": "native"
+      },
+      {
+        "counterparty_id": "cp-c",
+        "rating": 65,
+        "provenance": "native"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/relationship-diversity-confidence.md:13",
+  "notes": "Total native ratings one below threshold (T=6 < t_min=7 while U, R_2, D meet exact bounds) fails POLICY_MISMATCH. PROVISIONAL candidate metric mock (noncryptographic); not a calibrated fraud probability, does not prove non-collusion, and CONTINUE is not a verifier VALID outcome."
+}

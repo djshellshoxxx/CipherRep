@@ -190,13 +190,14 @@ type SDKError struct {
 }
 
 func (e *SDKError) Error() string {
+	text := fmt.Sprintf("%s [%s]", e.Code, e.Category)
 	if len(e.BlockedBy) > 0 {
-		return fmt.Sprintf("%s [%s] (blocked by %v): %s", e.Code, e.Category, e.BlockedBy, e.Message)
+		text += fmt.Sprintf(" (blocked by %v)", e.BlockedBy)
 	}
 	if e.Message != "" {
-		return fmt.Sprintf("%s [%s]: %s", e.Code, e.Category, e.Message)
+		text += ": " + e.Message
 	}
-	return fmt.Sprintf("%s [%s]", e.Code, e.Category)
+	return text
 }
 
 // Unwrap returns the CR-ENG-002 category sentinel for errors.Is.

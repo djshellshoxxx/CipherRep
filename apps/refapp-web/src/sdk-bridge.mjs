@@ -11,7 +11,6 @@ export const SdkError = sdk.CipherRepError;
 export const loadWasm = sdk.loadWasm;
 export const parseStrictIJson = sdk.parseStrictIJson;
 
-const INITIAL_STATES = Object.freeze({ authorization: "created", contribution: "submitted", snapshot: "collecting", presentation: "requested" });
 const policyClientMap = new WeakMap();
 const releasedHandles = new WeakSet();
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -142,27 +141,25 @@ export function check_freshness(handle, { now, verifier, presentation, challenge
 }
 export const checkFreshness = check_freshness;
 
+// A trace always starts at the machine's initial state, which only Rust knows.
+function replayLifecycle(handle, { machine, events, currentState }, fixture_id) {
+  const invalid = (reason) => buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason, sdk_error_alias: reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
+  if (currentState !== undefined && currentState !== null) return invalid("INVALID_INPUT");
+  try {
+    const res = sdk.lifecycleReplay(handle, machine, events);
+    return res.status === "CONTINUE"
+      ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
+      : invalid(res.reason);
+  } catch (err) {
+    if (isBlockedSdkErr(err)) return blockedLifecycleEnvelope(err, fixture_id);
+    if (isLiveSdkErr(err)) return invalid(err.code);
+    throw err;
+  }
+}
+
 export function lifecycle_apply_event(handle, input, { fixture_id = null } = {}) {
   if (!isObj(input) || typeof input.machine !== "string") return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: "INVALID_ENCODING" });
-  if (Array.isArray(input.events)) {
-    if ((input.machine === "authorization" || input.machine === "contribution") && !input.currentState) {
-      const res = sdk.conformanceRun(handle, "P05-lifecycle", JSON.stringify({ fixture_id: fixture_id || "lc", input: { machine: input.machine, events: input.events } }));
-      return res.status === "CONTINUE"
-        ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
-        : buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: res.reason, sdk_error_alias: res.reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
-    }
-    if (input.events.length === 0 && (input.machine === "snapshot" || input.machine === "presentation")) {
-      // No step would reach the SDK, so ask it once; it reports the B15 block.
-      return lifecycle_apply_event(handle, { machine: input.machine, currentState: input.currentState ?? "", event: "" }, { fixture_id });
-    }
-    let state = typeof input.currentState === "string" ? input.currentState : INITIAL_STATES[input.machine];
-    for (const ev of input.events) {
-      const step = lifecycle_apply_event(handle, { machine: input.machine, currentState: state, event: ev }, { fixture_id });
-      if (step.lifecycle_gate !== "CONTINUE") return step;
-      state = step.final_state;
-    }
-    return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: state, nextState: state, idempotentReplay: false, reason: null });
-  }
+  if (Array.isArray(input.events)) return replayLifecycle(handle, input, fixture_id);
   try {
     const res = sdk.lifecycleApplyEvent(handle, { machine: input.machine, currentState: input.currentState, event: input.event });
     return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.nextState, nextState: res.nextState, idempotentReplay: res.idempotentReplay, reason: null });

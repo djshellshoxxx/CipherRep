@@ -1163,3 +1163,32 @@ test("WS-01: snapshot and presentation lifecycle report the B15 block, never CON
     handle_release(handle);
   }
 });
+
+test("WS-05: lifecycle traces are replayed by the SDK from its own initial state", async () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 4 } });
+  const replay = (input) => lifecycleApplyEvent(handle, input);
+  try {
+    assert.equal(replay({ machine: "authorization", events: [] }).final_state, "created");
+    assert.equal(replay({ machine: "contribution", events: [] }).final_state, "submitted");
+    assert.equal(replay({ machine: "authorization", events: ["issued", "consumed"] }).final_state, "consumed");
+    const twice = replay({ machine: "authorization", events: ["issued", "consumed", "consumed"] });
+    assert.equal(twice.reason, "DUPLICATE_AUTHORIZATION");
+    assert.equal(twice.sdk_error_alias, "AUTHORIZATION_ALREADY_CONSUMED");
+    for (const [input, reason] of [
+      [{ machine: "authorization", events: ["nonsense"] }, "INVALID_ENCODING"],
+      [{ machine: "authorization", events: [7] }, "INVALID_ENCODING"],
+      [{ machine: "nonsense", events: [] }, "INVALID_INPUT"],
+      [{ machine: "authorization", events: Array(5).fill("issued") }, "INVALID_INPUT"],
+      [{ machine: "authorization", currentState: "issued", events: ["consumed"] }, "INVALID_INPUT"],
+    ]) {
+      const env = replay(input);
+      assert.equal(env.lifecycle_gate, "INVALID", JSON.stringify(input));
+      assert.equal(env.reason, reason, JSON.stringify(input));
+      assert.equal(env.final_state, null);
+    }
+    const bridge = await readFile(join(APP_DIR, "src", "sdk-bridge.mjs"), "utf8");
+    assert.ok(!bridge.includes("INITIAL_STATES") && !bridge.includes('"P05-lifecycle", JSON.stringify'));
+  } finally {
+    handle_release(handle);
+  }
+});

@@ -23,7 +23,7 @@ CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
 ## Architecture & Canonical SDK Integration
 
 - [`src/sdk-bridge.mjs`](src/sdk-bridge.mjs) adapts the public [Rust/WASM SDK](../../sdk/wasm-ts/src/index.mjs) for display. The app mounts interactive workbenches after the module loads. If it cannot load, the app displays `CAPABILITY_UNAVAILABLE` and keeps the static workbench descriptions accessible.
-- All operations delegate to the canonical SDK (`init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness`, `lifecycleApplyEvent`, `verifyPresentation`, `validateCredential`, `evaluatePipeline`, `evaluateRetention`, `conformanceRun`, `handleRelease`).
+- All operations delegate to the canonical SDK (`init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness`, `lifecycleApplyEvent`, `lifecycleReplay`, `verifyPresentation`, `validateCredential`, `evaluatePipeline`, `evaluateRetention`, `conformanceRun`, `handleRelease`).
 - `verify_presentation` and `validate_credential` fail closed (`blockedBy: ["D3", "D4"]`) and never return `VALID`.
 - Every evaluation envelope carries `"mode": "MOCK"`, `"crypto": "none"`, `"suite_id": null`, `"schema": "refapp-mock-v0"`, and the persistent MOCK banner (`MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.`).
 - Passing R0 arithmetic reports `arithmetic_gate: "PASS"` (never `status: "VALID"`). Lifecycle outcomes report under `lifecycle_gate` (never `status`). Full P10 pipeline passes emit `status: "CONTINUE"` with `gate_pending: ["D3", "D4"]`.

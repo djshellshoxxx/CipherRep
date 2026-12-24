@@ -846,6 +846,32 @@ describe("binding decode limits", () => {
     handle.free();
   });
 
+  it("refuses NaN and Infinity where text is expected", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(handle, SAMPLE_POLICY);
+    const refused = (call) => {
+      let answer;
+      try { answer = call(); } catch (error) { return error instanceof CipherRepError; }
+      return answer.status === "INVALID" || answer.accepted === false;
+    };
+    const presentation = { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-1" };
+    const row = { counterpartyId: "cp-a", rating: 90, provenance: "native" };
+    const limits = { minUniqueCounterparties: 1, repeatK: 2, minRepeatCounterparties: 0, perCounterpartyCap: 1, minSaturatedDepth: 1, minTotalRatings: 1 };
+    assert.equal(refused(() => checkFreshness(handle, policy, presentation, 1500, [])), false);
+    assert.equal(refused(() => evaluateDiversity(handle, { contributions: [row], policy: limits })), false);
+    for (const bad of [NaN, Infinity]) {
+      for (const [name, call] of Object.entries({
+        challengeId: () => checkFreshness(handle, policy, { ...presentation, challengeId: bad }, 1500, []),
+        seenChallenges: () => checkFreshness(handle, policy, presentation, 1500, [bad]),
+        counterpartyId: () => evaluateDiversity(handle, { contributions: [{ ...row, counterpartyId: bad }], policy: limits }),
+        capabilities: () => init({ ...DEFAULT_CONFIG, capabilities: [bad] }),
+        knownCriticalFields: () => init({ ...DEFAULT_CONFIG, knownCriticalFields: [bad] }),
+      })) assert.ok(refused(call), `${name}: ${bad}`);
+    }
+    policy.free();
+    handle.free();
+  });
+
   it("applies the list limit before decoding diversity rows", () => {
     const handle = limited(4096, 1);
     const good = { counterpartyId: "cp-a", rating: 90, provenance: "native" };

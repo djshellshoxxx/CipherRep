@@ -403,9 +403,14 @@ export function initVerifierPanel(container, announce) {
   }
 
   // The result box is below the whole form, so a click has to bring it into view.
-  function showResult() {
+  function showResult(target = outputBox) {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    outputBox.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+    target.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+  }
+
+  // A bad rating is named under its field, so after a pipeline run that is what must be on screen.
+  function showPipelineResult() {
+    showResult(ratingsNote.node.hidden ? outputBox : p10RatingsInp.parentElement);
   }
 
   // Call after markInvalidFields: the hint is only for a rejection that left nothing marked.
@@ -594,6 +599,7 @@ export function initVerifierPanel(container, announce) {
     });
     try {
       const env = validate_credential(handle, { credentialBytes: new Uint8Array([1, 2, 3]) });
+      hint.set("");
       renderEnvelopeResult(outputBox, env, {
         heading: "validate_credential (Fail-Closed D3/D4 Gate)",
       });
@@ -642,6 +648,7 @@ export function initVerifierPanel(container, announce) {
               text: `${sc.id} (${sc.gap}): ${sc.title}`,
               onClick: () => {
                 const env = evaluateScenario(sc);
+                hint.set("");
                 renderEnvelopeResult(outputBox, env, { heading: `${sc.id} — ${sc.gap}` });
                 showResult();
                 announce(`${sc.id} blocked by ${env.blockedBy.join(", ")}`);
@@ -732,7 +739,7 @@ export function initVerifierPanel(container, announce) {
           text: "Run Full P10 Pipeline",
           onClick: () => {
             runP10Pipeline();
-            showResult();
+            showPipelineResult();
           },
         }),
         el("button", {
@@ -742,7 +749,7 @@ export function initVerifierPanel(container, announce) {
           onClick: () => {
             resetP10Defaults();
             runP10Pipeline();
-            showResult();
+            showPipelineResult();
           },
         }),
         el("button", {
@@ -754,7 +761,7 @@ export function initVerifierPanel(container, announce) {
             p10MachineSel.value = "authorization";
             p10EventsInp.value = "issued, consumed, consumed";
             runP10Pipeline();
-            showResult();
+            showPipelineResult();
           },
         }),
         el("button", {
@@ -765,7 +772,7 @@ export function initVerifierPanel(container, announce) {
             resetP10Defaults();
             p10RatingsInp.value = [...Array(19).fill(90), 89].join(", ");
             runP10Pipeline();
-            showResult();
+            showPipelineResult();
           },
         }),
       ]),

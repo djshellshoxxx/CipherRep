@@ -66,6 +66,24 @@ class FuzzDifferentialTests(unittest.TestCase):
             self.assertTrue({"VALID", "CONTINUE", "INVALID", "UNSUPPORTED", "STALE"}.issubset(statuses))
             self.assertIn("INVALID_ELIGIBILITY", reasons)
 
+    def test_unknown_member_cases_fail_even_with_three_way_agreement(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            corpus = fd.generate_corpus(Path(d), 400, 20261221)
+            mutated = [f for f in corpus if f.endswith(fd.UNKNOWN_MEMBER_SUFFIX)]
+            self.assertEqual({corpus[f][0] for f in mutated}, set(fd.PROFILES))
+            outputs = {"python": {}, "node": {}, "rust": {}}
+            for fid, (_, _, doc) in corpus.items():
+                exp = doc["expected"]
+                v = (exp["status"], exp.get("reason"), exp.get("final_state"))
+                if fid == mutated[0]:
+                    v = ("CONTINUE", None, None)
+                for name in outputs:
+                    outputs[name][fid] = v
+
+            divs = fd.verify_agreement(corpus, outputs, [])
+            self.assertEqual([d["fixture_id"] for d in divs], [mutated[0]])
+            self.assertIn("unknown member accepted", str(divs[0]["reason"]))
+
     def test_planted_output_divergence_detected_with_reproducer(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             corpus = fd.generate_corpus(Path(d), 16, 77)

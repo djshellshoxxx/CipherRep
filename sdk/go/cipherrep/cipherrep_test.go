@@ -349,8 +349,8 @@ func TestConformanceMatchesAll166Fixtures(t *testing.T) {
 		t.Fatalf("walk fixtures: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) != 166 {
-		t.Fatalf("expected 166 fixtures, found %d", len(files))
+	if len(files) != 176 {
+		t.Fatalf("expected 176 fixtures, found %d", len(files))
 	}
 
 	client, err := cr.Init(defaultConfig())

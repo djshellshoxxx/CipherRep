@@ -125,7 +125,12 @@ function parseStrict(text) {
   return v;
 }
 
-function r0({ ratings, threshold: t, minimum_count: m }) {
+const isObj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+const onlyKeys = (o, allowed) => isObj(o) && Object.keys(o).every((k) => allowed.includes(k));
+
+function r0(inp) {
+  if (!onlyKeys(inp, ["ratings", "threshold", "minimum_count"])) return ["INVALID", "INVALID_ENCODING"];
+  const { ratings, threshold: t, minimum_count: m } = inp;
   if (!Array.isArray(ratings) || !isInt(t) || !isInt(m)) return ["INVALID", "INVALID_ENCODING"];
   if (!ratings.every((r) => isInt(r) && r >= 0 && r <= 100)) return ["INVALID", "INVALID_ENCODING"];
   if (t < 0 || t > 100 || m < 1 || ratings.length > 2 ** 32 - 1) return ["INVALID", "INVALID_ENCODING"];
@@ -133,9 +138,12 @@ function r0({ ratings, threshold: t, minimum_count: m }) {
   return n >= m && n > 0 && s >= t * n && s <= 100 * n ? ["VALID", null] : ["INVALID", "POLICY_MISMATCH"];
 }
 
-function gate({ local, message }) {
-  const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
-  if (!obj(local) || !obj(message)) return ["INVALID", "INVALID_ENCODING"];
+function gate(inp) {
+  if (!onlyKeys(inp, ["local", "message"])) return ["INVALID", "INVALID_ENCODING"];
+  const { local, message } = inp;
+  if (!onlyKeys(local, ["major", "known_critical"]) || !onlyKeys(message, ["major", "minor", "critical"])) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
   const localMajor = local.major;
   const known = Object.hasOwn(local, "known_critical") ? local.known_critical : [];
   const { major, minor, critical } = message;
@@ -166,7 +174,9 @@ const LIFECYCLE = {
   ],
 };
 
-function lifecycle({ machine, events }) {
+function lifecycle(inp) {
+  if (!onlyKeys(inp, ["machine", "events"])) return ["INVALID", "INVALID_ENCODING", null];
+  const { machine, events } = inp;
   if (typeof machine !== "string" || !Object.hasOwn(LIFECYCLE, machine) || !Array.isArray(events) || !events.every((e) => typeof e === "string"))
     return ["INVALID", "INVALID_ENCODING", null];
   const [start, validEvents, edges] = LIFECYCLE[machine];
@@ -182,9 +192,13 @@ function lifecycle({ machine, events }) {
   return ["CONTINUE", null, state];
 }
 
-function policy({ verifier: ver, presentation: pres }) {
-  const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
-  if (!obj(ver) || !obj(pres)) return ["INVALID", "INVALID_ENCODING"];
+function policy(inp) {
+  if (!onlyKeys(inp, ["verifier", "presentation"])) return ["INVALID", "INVALID_ENCODING"];
+  const { verifier: ver, presentation: pres } = inp;
+  if (!onlyKeys(ver, ["policy_id", "domain_id", "allowed_suites", "audience_id"])
+      || !onlyKeys(pres, ["policy_id", "domain_id", "suite_id", "audience_id"])) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
   const keys = ["policy_id", "domain_id", "audience_id"];
   const ids = [...keys.map((k) => ver[k]), ...[...keys, "suite_id"].map((k) => pres[k])];
   const str = (x) => typeof x === "string" && x !== "";
@@ -196,9 +210,13 @@ function policy({ verifier: ver, presentation: pres }) {
   return ["CONTINUE", null];
 }
 
-function freshness({ now, verifier: ver, presentation: pres }) {
-  const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
-  if (!obj(ver) || !obj(pres)) return ["INVALID", "INVALID_ENCODING"];
+function freshness(inp) {
+  if (!onlyKeys(inp, ["now", "verifier", "presentation"])) return ["INVALID", "INVALID_ENCODING"];
+  const { now, verifier: ver, presentation: pres } = inp;
+  if (!onlyKeys(ver, ["max_snapshot_age", "seen_challenges"])
+      || !onlyKeys(pres, ["issued_at", "expires_at", "snapshot_time", "challenge_id"])) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
   const { issued_at: iat, expires_at: exp, snapshot_time: snap, challenge_id: cid } = pres;
   const { max_snapshot_age: maxage, seen_challenges: seen } = ver;
   if (![now, iat, exp, snap, maxage].every((x) => isInt(x) && x >= 0) || exp <= iat) return ["INVALID", "INVALID_ENCODING"];
@@ -210,8 +228,6 @@ function freshness({ now, verifier: ver, presentation: pres }) {
   return ["CONTINUE", null];
 }
 
-const isObj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
-const onlyKeys = (o, allowed) => isObj(o) && Object.keys(o).every((k) => allowed.includes(k));
 const nonEmptyStr = (x) => typeof x === "string" && x !== "";
 const identList = (x) => Array.isArray(x) && x.every(nonEmptyStr);
 

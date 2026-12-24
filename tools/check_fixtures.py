@@ -100,8 +100,14 @@ def is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _only_keys(obj, allowed):
+    return isinstance(obj, dict) and set(obj).issubset(allowed)
+
+
 def evaluate_r0(inp):
     """Return (status, reason). Out-of-domain input is INVALID_ENCODING, never accepted."""
+    if not _only_keys(inp, {"ratings", "threshold", "minimum_count"}):
+        return "INVALID", "INVALID_ENCODING"
     ratings = inp.get("ratings")
     t, m = inp.get("threshold"), inp.get("minimum_count")
     if not isinstance(ratings, list) or not is_int(t) or not is_int(m):
@@ -118,8 +124,10 @@ def evaluate_r0(inp):
 
 def evaluate_gate(inp):
     """P06 version/critical-field gate (mock). CONTINUE means 'not rejected', never VALID."""
+    if not _only_keys(inp, {"local", "message"}):
+        return "INVALID", "INVALID_ENCODING"
     local, msg = inp.get("local"), inp.get("message")
-    if not isinstance(local, dict) or not isinstance(msg, dict):
+    if not (_only_keys(local, {"major", "known_critical"}) and _only_keys(msg, {"major", "minor", "critical"})):
         return "INVALID", "INVALID_ENCODING"
     local_major = local.get("major")
     known = local.get("known_critical") if "known_critical" in local else []
@@ -155,6 +163,8 @@ LIFECYCLE = {
 
 def evaluate_lifecycle(inp):
     """P05 lifecycle replay (mock). Provisional edges from spec/lifecycle-contracts.md."""
+    if not _only_keys(inp, {"machine", "events"}):
+        return "INVALID", "INVALID_ENCODING", None
     machine, events = inp.get("machine"), inp.get("events")
     if not isinstance(machine, str) or machine not in LIFECYCLE or not isinstance(events, list) or not all(isinstance(e, str) for e in events):
         return "INVALID", "INVALID_ENCODING", None
@@ -176,8 +186,11 @@ POLICY_KEYS = ("policy_id", "domain_id", "audience_id")
 
 def evaluate_policy(inp):
     """P02 policy binding (mock). Identifiers are opaque; compared exactly, never normalized."""
+    if not _only_keys(inp, {"verifier", "presentation"}):
+        return "INVALID", "INVALID_ENCODING"
     ver, pres = inp.get("verifier"), inp.get("presentation")
-    if not isinstance(ver, dict) or not isinstance(pres, dict):
+    if not (_only_keys(ver, {"policy_id", "domain_id", "allowed_suites", "audience_id"})
+            and _only_keys(pres, {"policy_id", "domain_id", "suite_id", "audience_id"})):
         return "INVALID", "INVALID_ENCODING"
     ids = [ver.get(k) for k in POLICY_KEYS] + [pres.get(k) for k in POLICY_KEYS + ("suite_id",)]
     allowed = ver.get("allowed_suites")
@@ -196,8 +209,11 @@ def evaluate_policy(inp):
 
 def evaluate_freshness(inp):
     """P02 freshness/replay (mock). Integer seconds; validity window is [issued_at, expires_at)."""
+    if not _only_keys(inp, {"now", "verifier", "presentation"}):
+        return "INVALID", "INVALID_ENCODING"
     now, ver, pres = inp.get("now"), inp.get("verifier"), inp.get("presentation")
-    if not isinstance(ver, dict) or not isinstance(pres, dict):
+    if not (_only_keys(ver, {"max_snapshot_age", "seen_challenges"})
+            and _only_keys(pres, {"issued_at", "expires_at", "snapshot_time", "challenge_id"})):
         return "INVALID", "INVALID_ENCODING"
     iat, exp, snap, cid = (pres.get(k) for k in ("issued_at", "expires_at", "snapshot_time", "challenge_id"))
     maxage, seen = ver.get("max_snapshot_age"), ver.get("seen_challenges")
@@ -214,10 +230,6 @@ def evaluate_freshness(inp):
     if cid in seen:
         return "INVALID", "REPLAYED_CHALLENGE"
     return "CONTINUE", None
-
-
-def _only_keys(obj, allowed):
-    return isinstance(obj, dict) and set(obj).issubset(allowed)
 
 
 def _ident(x):

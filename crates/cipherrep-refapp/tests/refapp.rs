@@ -215,7 +215,7 @@ fn all_166_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
     let mut files = Vec::new();
     collect_all_fixtures(&fixtures_dir(), &mut files);
     files.sort();
-    assert_eq!(files.len(), 166, "expected 166 conformance fixtures");
+    assert_eq!(files.len(), 176, "expected 176 conformance fixtures");
 
     let mut seen_p11_continue = false;
     for path in files {

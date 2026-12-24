@@ -112,6 +112,14 @@ class CheckIsolatedModulesTests(unittest.TestCase):
         proc = self._run_cli("--root", str(repo), "--targets", "cipherrep-types")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
 
+    def test_planted_failure_in_any_sdk_integration_test_fails_closed(self) -> None:
+        repo = self._make_temp_repo()
+        new_test = repo / "crates" / "cipherrep-sdk" / "tests" / "planted_later.rs"
+        new_test.write_text("#[test]\nfn boom() { assert_eq!(1, 2); }\n", encoding="utf-8")
+        proc = self._run_cli("--root", str(repo), "--targets", "cipherrep-sdk")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("integration", proc.stderr)
+
     def test_planted_unlocked_external_dep_fails_locked_build(self) -> None:
         repo = self._make_temp_repo()
         toml_p = repo / "crates" / "cipherrep-types" / "Cargo.toml"

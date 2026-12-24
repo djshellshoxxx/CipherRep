@@ -917,7 +917,14 @@ describe("binding decode limits", () => {
       assert.equal(run((o) => ({ ...o, [name]: undefined, helper: () => value })), run((o) => o), name);
     }
 
-    assert.equal(evaluateRetention(handle, Object.assign(() => 1, { ...message, policy: { mode: "no_expiry" } })).status, "INVALID");
+    assert.equal(evaluateRetention(handle, Object.assign(() => 1, { ...message, readAt: 5, policy: { mode: "no_expiry" } })).status, "INVALID");
+    // Both optional members of one request are read.
+    class Ttl { mode = "no_expiry"; get ttl() { return 5; } }
+    assert.equal(evaluateRetention(handle, { ...message, readAt: 5, policy: new Ttl() }).reason, "INVALID_ENCODING");
+    // toJSON gets the member name, so a value that is lost only under that name is refused too.
+    const twice = [{ machine: "authorization", events: ["issued", "consumed", "consumed"] }];
+    const lifecycleTraces = { toJSON: (key) => (key === "" ? twice : undefined) };
+    assert.equal(evaluatePipeline(handle, policy, { ...request, lifecycleTraces }).reason, "INVALID_ENCODING");
 
     // The names mean nothing in another place, so a method or getter there stays ignored.
     const elsewhere = { ...message, policy: { mode: "no_expiry" }, ttl: () => 1, lifecycleTraces: () => 1 };

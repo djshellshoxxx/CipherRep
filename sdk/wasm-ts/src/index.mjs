@@ -72,7 +72,8 @@ function withOptional(object, name) {
   if (object === null || typeof object !== 'object' || Array.isArray(object)) return object;
   const value = object[name];
   if (value === undefined) return object;
-  const lost = value !== null && (JSON.stringify(value) ?? 'null') === 'null';
+  const sent = JSON.stringify({ [name]: value });
+  const lost = value !== null && (sent === '{}' || sent === `{"${name}":null}`);
   return { ...object, [name]: lost ? false : value };
 }
 

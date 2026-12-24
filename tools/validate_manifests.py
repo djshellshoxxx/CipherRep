@@ -7,6 +7,9 @@ Validates:
     matching the schema, Cargo.toml (id, version, license, publish, workspace/external deps),
     crates/layers.json, existing publicInterfaces/artifacts/consumerExample files, and
     fail-closed capability/qualification rules
+  * each SDK package under sdk/ has a manifest that stays UNLICENSED, unpublished and
+    provisional, lists existing files, declares no external dependency, and matches the
+    workspace version, as do package.json, pyproject.toml and the pkg-config template
   * every fixture in tests/manifests/ (valid-*.json passes; invalid-*.json fails;
     unknown filenames fail closed)
 
@@ -39,6 +42,15 @@ _TYPE_CHECKS = {
     "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
     "boolean": lambda v: isinstance(v, bool),
     "null": lambda v: v is None,
+}
+
+PC_TEMPLATE = "packaging/cipherrep.pc.in"
+# Package directory -> module id.
+SDK_PACKAGES = {
+    "sdk/c": "cipherrep-c-sdk",
+    "sdk/go/cipherrep": "cipherrep-go",
+    "sdk/python": "cipherrep-python",
+    "sdk/wasm-ts": "cipherrep-wasm-ts",
 }
 
 AMBIENT_CAPABILITIES = frozenset({
@@ -217,6 +229,22 @@ def _extract_cargo_deps(cargo_doc):
     return ws_deps, ext_deps
 
 
+def check_paths_exist(manifest, mdir, rel, findings):
+    for field_label, paths in (
+        ("publicInterfaces", manifest["publicInterfaces"]),
+        ("package.artifacts", manifest["package"]["artifacts"]),
+    ):
+        for rp in paths:
+            target = (mdir / rp).resolve()
+            if not target.is_relative_to(mdir.resolve()) or not target.is_file():
+                findings.append(f"{rel}: {field_label} path {rp!r} does not exist inside {mdir.name}")
+    ce = manifest["consumerExample"]
+    if ce is not None:
+        target = (mdir / ce).resolve()
+        if not target.is_relative_to(mdir.resolve()) or not target.is_file():
+            findings.append(f"{rel}: consumerExample {ce!r} does not exist inside {mdir.name}")
+
+
 def check_workspace_crates(root, schema, findings):
     layers_path = root / LAYERS_REL
     layers_doc = load_json_strict(layers_path, LAYERS_REL, findings)
@@ -289,24 +317,102 @@ def check_workspace_crates(root, schema, findings):
         if doc["capabilities"]:
             findings.append(f"{mrel}: workspace crate must declare zero capabilities, got {doc['capabilities']}")
 
-        for field_label, paths in (
-            ("publicInterfaces", doc["publicInterfaces"]),
-            ("package.artifacts", doc["package"]["artifacts"]),
-        ):
-            for rp in paths:
-                target = (cdir / rp).resolve()
-                if not target.is_relative_to(cdir.resolve()) or not target.is_file():
-                    findings.append(f"{mrel}: {field_label} path {rp!r} does not exist inside {cdir.name}")
-        ce = doc["consumerExample"]
-        if ce is not None:
-            target = (cdir / ce).resolve()
-            if not target.is_relative_to(cdir.resolve()) or not target.is_file():
-                findings.append(f"{mrel}: consumerExample {ce!r} does not exist inside {cdir.name}")
+        check_paths_exist(doc, cdir, mrel, findings)
 
         checked += 1
 
     for cid in sorted(set(layer_map) - seen_ids):
         findings.append(f"{LAYERS_REL}: listed crate {cid!r} has no workspace Cargo.toml")
+    return checked
+
+
+def _check_package_files(root, pdir, version, findings):
+    """Version and dependency declarations in the package's own metadata files."""
+    def read(name):
+        try:
+            return (root / pdir / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            findings.append(f"{pdir}/{name}: unreadable: {exc}")
+            return None
+
+    versions, deps = {}, {}
+    if pdir == "sdk/wasm-ts":
+        doc = load_json_strict(root / pdir / "package.json", f"{pdir}/package.json", findings)
+        if doc is not None:
+            versions["package.json"] = doc.get("version")
+            deps["package.json"] = [k for k in ("dependencies", "peerDependencies", "optionalDependencies",
+                                                "devDependencies") if doc.get(k)]
+    elif pdir == "sdk/python":
+        text = read("pyproject.toml")
+        if text is not None:
+            try:
+                doc = tomllib.loads(text)
+            except tomllib.TOMLDecodeError as exc:
+                findings.append(f"{pdir}/pyproject.toml: unreadable TOML: {exc}")
+                return
+            project = doc.get("project", {})
+            versions["pyproject.toml"] = project.get("version")
+            deps["pyproject.toml"] = (project.get("dependencies", []) + doc.get("build-system", {}).get("requires", []))
+    elif pdir == "sdk/go/cipherrep":
+        text = read("go.mod")
+        if text is not None:
+            deps["go.mod"] = re.findall(r"^\s*require\b", text, re.M)
+    elif pdir == "sdk/c":
+        # tools/install_native.py fills @VERSION@ from the workspace version.
+        text = read(PC_TEMPLATE)
+        if text is not None and not re.search(r"^Version: @VERSION@$", text, re.M):
+            findings.append(f"{pdir}/{PC_TEMPLATE}: Version must be the @VERSION@ placeholder")
+    for name, got in versions.items():
+        if got != version:
+            findings.append(f"{pdir}/{name}: version {got!r} != workspace version {version!r}")
+    for name, declared in deps.items():
+        if declared:
+            findings.append(f"{pdir}/{name}: declares dependencies {declared}, manifest allows none")
+
+
+def check_sdk_packages(root, schema, findings):
+    try:
+        ws_cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        version = ws_cargo["workspace"]["package"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as exc:
+        findings.append(f"Cargo.toml: no workspace version: {exc}")
+        return 0
+    crates = {p.parent.name for p in (root / "crates").glob("*/Cargo.toml")}
+
+    for path in sorted((root / "sdk").rglob(MANIFEST_NAME)):
+        if path.parent.relative_to(root).as_posix() not in SDK_PACKAGES:
+            findings.append(f"{path.relative_to(root).as_posix()}: not a known SDK package directory")
+
+    checked = 0
+    for pdir, module_id in sorted(SDK_PACKAGES.items()):
+        rel = f"{pdir}/{MANIFEST_NAME}"
+        if not (root / rel).exists():
+            findings.append(f"{rel}: missing CR-ENG-002 module manifest")
+            continue
+        doc = load_json_strict(root / rel, rel, findings)
+        if doc is None:
+            continue
+        before = len(findings)
+        check_schema(doc, schema, schema, rel, findings)
+        if len(findings) != before:
+            continue
+        check_manifest_semantics(doc, rel, findings)
+        for label, got, want in (
+            ("id", doc["id"], module_id),
+            ("version", doc["version"], version),
+            ("license", doc["license"], "UNLICENSED"),
+            ("package.publish", doc["package"]["publish"], False),
+            ("qualification", doc["qualification"], "provisional"),
+            ("dependencies.external", doc["dependencies"]["external"], []),
+        ):
+            if got != want:
+                findings.append(f"{rel}: {label} must be {want!r}, got {got!r}")
+        unknown = sorted(set(doc["dependencies"]["workspace"]) - crates)
+        if unknown:
+            findings.append(f"{rel}: dependencies.workspace {unknown} are not workspace crates")
+        check_paths_exist(doc, root / pdir, rel, findings)
+        _check_package_files(root, pdir, version, findings)
+        checked += 1
     return checked
 
 
@@ -352,7 +458,7 @@ def validate_root(root):
     schema_path = root / SCHEMA_REL
     schema = load_json_strict(schema_path, SCHEMA_REL, findings)
     if schema is None:
-        return findings, 0, 0, 0
+        return findings, 0, 0, 0, 0
     if schema.get("$schema") != SCHEMA_DRAFT:
         findings.append(f"{SCHEMA_REL}: $schema {schema.get('$schema')!r} != {SCHEMA_DRAFT!r}")
     if schema.get("$id") != SCHEMA_ID:
@@ -361,8 +467,9 @@ def validate_root(root):
         findings.append(f"{SCHEMA_REL}: top-level additionalProperties must be false")
 
     crates_checked = check_workspace_crates(root, schema, findings)
+    sdk_checked = check_sdk_packages(root, schema, findings)
     pos_count, neg_count = check_manifest_fixtures(root, schema, findings)
-    return findings, crates_checked, pos_count, neg_count
+    return findings, crates_checked, sdk_checked, pos_count, neg_count
 
 
 def _mutate_json(base, rel, fn):
@@ -392,8 +499,20 @@ SELFTEST_CASES = [
     ("domain-ambient-capability", lambda b: _mutate_json(b, "crates/cipherrep-verifier/cipherrep.module.json", lambda d: d.update(capabilities=["network"])), True),
     ("workspace-dep-drift", lambda b: _mutate_json(b, "crates/cipherrep-verifier/cipherrep.module.json", lambda d: d["dependencies"]["workspace"].append("cipherrep-reputation")), True),
     ("premature-qualified-unlicensed", lambda b: _mutate_json(b, "crates/cipherrep-types/cipherrep.module.json", lambda d: d.update(qualification="qualified")), True),
+    ("missing-sdk-manifest", lambda b: (b / "sdk/c/cipherrep.module.json").unlink(), True),
+    ("sdk-license-change", lambda b: _mutate_json(b, "sdk/python/cipherrep.module.json", lambda d: d.update(license="MIT")), True),
+    ("sdk-publish-true", lambda b: _mutate_json(b, "sdk/go/cipherrep/cipherrep.module.json", lambda d: d["package"].update(publish=True)), True),
+    ("sdk-version-drift", lambda b: _mutate_json(b, "sdk/c/cipherrep.module.json", lambda d: d.update(version="0.2.0")), True),
+    ("package-json-version-drift", lambda b: _mutate_json(b, "sdk/wasm-ts/package.json", lambda d: d.update(version="0.2.0")), True),
+    ("pyproject-version-drift", lambda b: _mutate_text(b, "sdk/python/pyproject.toml", 'version = "0.1.0"', 'version = "0.2.0"'), True),
+    ("pc-template-hardcoded-version", lambda b: _mutate_text(b, "sdk/c/packaging/cipherrep.pc.in", "Version: @VERSION@", "Version: 0.1.0"), True),
     ("negative-fixture-became-valid", lambda b: shutil.copy2(b / "tests/manifests/valid-manifest.json", b / "tests/manifests/invalid-bad-layer.json"), True),
 ]
+
+
+def copy_sdk(base):
+    shutil.copytree(ROOT / "sdk", base / "sdk",
+                    ignore=shutil.ignore_patterns("__pycache__", "node_modules", "pkg"))
 
 
 def run_selftest():
@@ -405,6 +524,7 @@ def run_selftest():
             shutil.copy2(ROOT / SCHEMA_REL, base / SCHEMA_REL)
             shutil.copy2(ROOT / "Cargo.toml", base / "Cargo.toml")
             shutil.copytree(ROOT / "crates", base / "crates")
+            copy_sdk(base)
             shutil.copytree(ROOT / "tests/manifests", base / "tests/manifests")
             if mutate is not None:
                 mutate(base)
@@ -432,11 +552,11 @@ def main(argv=None):
     if args.selftest:
         return run_selftest()
     root = Path(args.root).resolve()
-    findings, crates_checked, pos_count, neg_count = validate_root(root)
+    findings, crates_checked, sdk_checked, pos_count, neg_count = validate_root(root)
     for f in findings:
         print(f"FINDING: {f}")
     print(
-        f"validate_manifests: crates={crates_checked}, fixtures(pos={pos_count}, neg={neg_count}); "
+        f"validate_manifests: crates={crates_checked}, sdk={sdk_checked}, fixtures(pos={pos_count}, neg={neg_count}); "
         f"{len(findings)} finding(s)"
     )
     return 1 if findings else 0

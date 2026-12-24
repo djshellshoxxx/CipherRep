@@ -334,6 +334,9 @@ export function lifecycleReplay(
  * Always emits CONTINUE (never VALID) when all noncryptographic gates pass.
  * The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
  * superseded or expired passes it (owner item OD-S1 is open). lifecycleReplay reports the end state.
+ * The call does not check where the ratings come from. evaluateDiversity answers
+ * INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels are
+ * declared by the caller, not proven.
  */
 export function evaluatePipeline(
   handle: ClientHandle,

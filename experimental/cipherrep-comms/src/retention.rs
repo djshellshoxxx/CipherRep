@@ -951,7 +951,11 @@ impl VaultCompartment {
                 return Err(CommsError::InvalidSnapshot);
             }
             let read_at = self.earliest_read_at(input);
-            let removed = !self.messages.contains_key(&input.id)
+            let still_stored = self
+                .messages
+                .get(&input.id)
+                .is_some_and(|entry| entry.sent_at == input.sent_at);
+            let removed = !still_stored
                 && self
                     .read_latches
                     .get(input.id, input.sent_at)

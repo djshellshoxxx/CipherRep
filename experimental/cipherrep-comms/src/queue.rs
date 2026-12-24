@@ -416,8 +416,8 @@ struct RatchetTracker {
     settled: ChainPosition,
     /// Popped envelopes in delivery order, oldest first. They count as arrived unless handed back.
     popped: VecDeque<ChainPoint>,
-    /// Set once an envelope dropped out of `popped` because there were too many.
-    forgot_popped: bool,
+    /// The furthest envelope that dropped out of `popped` because there were too many.
+    forgotten: Option<ChainPosition>,
     /// Where the peer is once everything in `popped` has arrived.
     peer: ChainPosition,
     /// The message the sender produces next if it stays in its current epoch.
@@ -432,7 +432,7 @@ impl RatchetTracker {
         Self {
             settled: message.all_before(),
             popped: VecDeque::new(),
-            forgot_popped: false,
+            forgotten: None,
             peer: message.all_before(),
             next: message,
             reset_required: false,
@@ -461,7 +461,7 @@ impl RatchetTracker {
             && let Some(oldest) = self.popped.pop_front()
         {
             self.settled = self.settled.after(oldest);
-            self.forgot_popped = true;
+            self.forgotten = self.forgotten.max(Some(oldest.at));
         }
     }
 
@@ -476,9 +476,10 @@ impl RatchetTracker {
     }
 
     /// Records that a message did not arrive that is not in `popped`. If it may have dropped out of
-    /// there, how far the peer got is unknown, so this assumes the worst.
-    fn take_back_unknown(&mut self) {
-        if !self.forgot_popped {
+    /// there, how far the peer got is unknown, so this assumes the worst. A message after all the
+    /// forgotten ones was refused before or is already taken back, which changes nothing.
+    fn take_back_unknown(&mut self, at: ChainPosition) {
+        if self.forgotten.is_none_or(|furthest| at > furthest) {
             return;
         }
         self.settled = ChainPosition {
@@ -611,7 +612,7 @@ impl OfflineQueue {
                 if self.active_ids.contains(&envelope.id) {
                     return Err(CommsError::DuplicateMessageId);
                 }
-                tracker.take_back_unknown();
+                tracker.take_back_unknown(at);
             }
         }
         let index = self
@@ -1050,6 +1051,31 @@ mod tests {
             queue.requeue_front(numbered(0))?;
             assert_eq!(queue.session_reset_required(), popped > limit + skippable);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn retrying_a_refused_hand_back_does_not_cost_the_session() -> Result<(), CommsError> {
+        let popped = DEFAULT_MAX_QUEUE_LEN as u64 + MAX_SKIPPED_KEYS as u64 + 1;
+        let mut queue = OfflineQueue::new(1);
+        for n in 0..popped {
+            queue.enqueue(numbered(n))?;
+            assert!(queue.pop_next_deliverable(1_000).is_some());
+        }
+        // The slot of the envelope that failed is taken again, so the first attempt is refused.
+        queue.enqueue(numbered(popped))?;
+        let failed = popped - 1;
+        assert_eq!(
+            queue.requeue_front(numbered(failed)),
+            Err(CommsError::QueueFull)
+        );
+        assert!(queue.pop_next_deliverable(1_000).is_some());
+        queue.requeue_front(numbered(failed))?;
+        assert!(!queue.session_reset_required());
+        // The queue still remembers this one, and the oldest ones are still unknown to it.
+        assert!(queue.pop_next_deliverable(1_000).is_some());
+        queue.requeue_front(numbered(0))?;
+        assert!(queue.session_reset_required());
         Ok(())
     }
 }

@@ -1536,6 +1536,13 @@ fn restoring_does_not_revive_a_read_message_that_was_removed() -> Result<(), Com
         assert_eq!(vault.read_message(&unread, now)?.as_slice(), b"burn");
     }
 
+    // Another message that uses the same ID in the meantime does not bring it back either.
+    vault.remove_message(&unread)?;
+    vault.store_message(read, b"unrelated", RetentionPolicy::NoExpiry, 1_004, None)?;
+    let report = vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 1_005)?;
+    assert_eq!((report.restored_count, report.purged_on_restore), (1, 1));
+    assert!(!vault.contains_message(&read));
+
     // If the caller stores the same message again, a restore keeps it, with its old deadline. A
     // different message with the same ID is not affected at all.
     vault.store_message(read, b"burn", burn, 1_000, None)?;

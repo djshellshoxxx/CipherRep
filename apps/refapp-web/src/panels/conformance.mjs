@@ -13,7 +13,7 @@ import {
   parseStrictIJson,
 } from "../sdk-bridge.mjs";
 import { evaluateAllScenarios } from "../scenarios.mjs";
-import { el, clearNode, badge, renderEnvelopeResult } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, badge, renderEnvelopeResult } from "../ui-components.mjs";
 
 const PROFILE_FILTERS = Object.freeze([
   "ALL",
@@ -386,6 +386,149 @@ export function evaluateFixtureWithWasm(handle, profile, rawJson) {
   return { rawJson, parsed, envelope, expected, actual, match, latencyMs };
 }
 
+/** Section B. Pure JavaScript, so it is mounted even when the SDK cannot load. */
+export function initBundleValidator(container, announce, { canLoadValidSample = true } = {}) {
+  const bundleTextarea = el("textarea", {
+    id: "conf-bundle-input",
+    class: "field-input conf-textarea",
+    rows: "8",
+    placeholder: "Paste any exported refapp-mock-v0 JSON bundle (Web Studio export or cipherrep-refapp --json --out)...",
+  });
+  const bundleResultBox = el("div", { class: "result-panel" });
+
+  function renderBundleValidation(rawText) {
+    clearNode(bundleResultBox);
+    const report = validateMockBundle(rawText);
+
+    bundleResultBox.appendChild(
+      el("div", { class: "result-header" }, [
+        el("strong", { text: "Offline Anti-Overclaim Validation Report" }),
+        el("div", { class: "badge-row" }, [
+          badge(
+            report.valid
+              ? "VALID refapp-mock-v0 BUNDLE"
+              : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
+            report.valid ? "success" : "danger"
+          ),
+          badge(`Envelopes checked: ${report.envelopeCount}`, "info"),
+        ]),
+      ])
+    );
+
+    if (report.valid) {
+      bundleResultBox.appendChild(
+        el("div", {
+          class: "callout",
+          text: `Passed all anti-overclaim invariants: schema="${MOCK_SCHEMA}", mode="MOCK", crypto="none", suite_id=null, exact MOCK_BANNER, and zero bare status="VALID" or status="CONTINUE" claims.`,
+        })
+      );
+      announce("Bundle validation passed all refapp-mock-v0 anti-overclaim invariants");
+    } else {
+      bundleResultBox.appendChild(
+        el("div", {
+          class: "callout callout-warning",
+          text: "Fail-closed rejection: one or more refapp-mock-v0 anti-overclaim invariants failed.",
+        })
+      );
+      bundleResultBox.appendChild(
+        el(
+          "ul",
+          { class: "detail-list" },
+          report.violations.map((msg) => el("li", { class: "mono", text: msg }))
+        )
+      );
+      announce(`Bundle validation failed with ${report.violations.length} violation(s)`);
+    }
+  }
+
+  const validatorCard = el("div", { class: "card" }, [
+    el("h3", { text: "Section B — Offline refapp-mock-v0 Bundle Validator" }),
+    el("p", {
+      class: "muted",
+      text: "Paste any exported refapp-mock-v0 JSON bundle (from Panel 6 or `cipherrep-refapp --json --out`). Rejects forged mode/crypto/suite_id, missing MOCK banner, or illegal status=\"VALID\" / status=\"CONTINUE\" claims.",
+    }),
+    el("div", { class: "field-group" }, [
+      el("label", { for: "conf-bundle-input", text: "refapp-mock-v0 JSON Bundle" }),
+      bundleTextarea,
+    ]),
+    el("div", { class: "button-row" }, [
+      el("button", {
+        id: "conf-validate-bundle",
+        type: "button",
+        class: "btn btn-primary",
+        text: "Validate Bundle Offline",
+        onClick: () => renderBundleValidation(bundleTextarea.value),
+      }),
+      el("button", {
+        id: "conf-load-valid-sample",
+        type: "button",
+        class: "btn btn-secondary",
+        disabled: !canLoadValidSample,
+        text: "Load Valid Sample Bundle",
+        onClick: () => {
+          const evaluated = evaluateAllScenarios();
+          const sample = {
+            banner: MOCK_BANNER,
+            mode: "MOCK",
+            crypto: "none",
+            suite_id: null,
+            schema: MOCK_SCHEMA,
+            scenario_count: evaluated.length,
+            scenarios: evaluated.map(({ scenario, envelope }) => ({
+              id: scenario.id,
+              title: scenario.title,
+              category: scenario.category,
+              fixture_id: scenario.fixture_id,
+              gap: scenario.gap,
+              blockedBy: scenario.blockedBy,
+              envelope,
+            })),
+          };
+          bundleTextarea.value = JSON.stringify(sample, null, 2);
+          renderBundleValidation(bundleTextarea.value);
+        },
+      }),
+      el("button", {
+        id: "conf-load-forged-sample",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Load Forged Invalid Sample",
+        onClick: () => {
+          const forged = {
+            schema: MOCK_SCHEMA,
+            mode: "REAL",
+            crypto: "none",
+            suite_id: "suite-a",
+            status: "VALID",
+            note: "Tampered bundle missing banner and claiming status=VALID",
+          };
+          bundleTextarea.value = JSON.stringify(forged, null, 2);
+          renderBundleValidation(bundleTextarea.value);
+        },
+      }),
+      el("button", {
+        id: "conf-clear-bundle",
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Clear",
+        onClick: () => {
+          bundleTextarea.value = "";
+          clearNode(bundleResultBox);
+          bundleResultBox.appendChild(
+            el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
+          );
+        },
+      }),
+    ]),
+    bundleResultBox,
+  ]);
+
+  bundleResultBox.appendChild(
+    el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
+  );
+  container.appendChild(validatorCard);
+}
+
 export function initConformancePanel(container, announce) {
   let activeProfile = "ALL";
   let searchQuery = "";
@@ -414,14 +557,6 @@ export function initConformancePanel(container, announce) {
   const tableWrap = el("div", { class: "table-wrap" });
   const rawFixtureBox = el("div", { class: "result-panel" });
   const wasmResultBox = el("div", { class: "result-panel" });
-
-  const bundleTextarea = el("textarea", {
-    id: "conf-bundle-input",
-    class: "field-input conf-textarea",
-    rows: "8",
-    placeholder: "Paste any exported refapp-mock-v0 JSON bundle (Web Studio export or cipherrep-refapp --json --out)...",
-  });
-  const bundleResultBox = el("div", { class: "result-panel" });
 
   function getFilteredFixtures() {
     const q = searchQuery.trim().toLowerCase();
@@ -581,6 +716,10 @@ export function initConformancePanel(container, announce) {
   }
 
   function renderExplorer() {
+    preserveFocus(container, renderCatalog);
+  }
+
+  function renderCatalog() {
     clearNode(summaryHeader);
     clearNode(filterRow);
     clearNode(serverNotice);
@@ -612,6 +751,7 @@ export function initConformancePanel(container, announce) {
           class: isSelected ? "btn btn-primary" : "btn btn-secondary",
           "aria-pressed": isSelected ? "true" : "false",
           "data-profile-filter": prof,
+          "data-focus-key": `profile:${prof}`,
           text: prof === "ALL" ? "All Profiles" : prof,
           onClick: () => {
             activeProfile = prof;
@@ -664,6 +804,7 @@ export function initConformancePanel(container, announce) {
             el("button", {
               type: "button",
               class: "btn btn-secondary",
+              "data-focus-key": `run:${item.path}`,
               text: "Run in Rust/WASM",
               onClick: () => {
                 runSingleFixture(item);
@@ -727,51 +868,6 @@ export function initConformancePanel(container, announce) {
     renderExplorer();
   }
 
-  function renderBundleValidation(rawText) {
-    clearNode(bundleResultBox);
-    const report = validateMockBundle(rawText);
-
-    bundleResultBox.appendChild(
-      el("div", { class: "result-header" }, [
-        el("strong", { text: "Offline Anti-Overclaim Validation Report" }),
-        el("div", { class: "badge-row" }, [
-          badge(
-            report.valid
-              ? "VALID refapp-mock-v0 BUNDLE"
-              : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
-            report.valid ? "success" : "danger"
-          ),
-          badge(`Envelopes checked: ${report.envelopeCount}`, "info"),
-        ]),
-      ])
-    );
-
-    if (report.valid) {
-      bundleResultBox.appendChild(
-        el("div", {
-          class: "callout",
-          text: `Passed all anti-overclaim invariants: schema="${MOCK_SCHEMA}", mode="MOCK", crypto="none", suite_id=null, exact MOCK_BANNER, and zero bare status="VALID" or status="CONTINUE" claims.`,
-        })
-      );
-      announce("Bundle validation passed all refapp-mock-v0 anti-overclaim invariants");
-    } else {
-      bundleResultBox.appendChild(
-        el("div", {
-          class: "callout callout-warning",
-          text: "Fail-closed rejection: one or more refapp-mock-v0 anti-overclaim invariants failed.",
-        })
-      );
-      bundleResultBox.appendChild(
-        el(
-          "ul",
-          { class: "detail-list" },
-          report.violations.map((msg) => el("li", { class: "mono", text: msg }))
-        )
-      );
-      announce(`Bundle validation failed with ${report.violations.length} violation(s)`);
-    }
-  }
-
   clearNode(container);
   container.appendChild(
     el("div", { class: "panel-intro" }, [
@@ -829,94 +925,9 @@ export function initConformancePanel(container, announce) {
 
   const inspectorGrid = el("div", { class: "two-col" }, [rawFixtureBox, wasmResultBox]);
 
-  const validatorCard = el("div", { class: "card" }, [
-    el("h3", { text: "Section B — Offline refapp-mock-v0 Bundle Validator" }),
-    el("p", {
-      class: "muted",
-      text: "Paste any exported refapp-mock-v0 JSON bundle (from Panel 6 or `cipherrep-refapp --json --out`). Rejects forged mode/crypto/suite_id, missing MOCK banner, or illegal status=\"VALID\" / status=\"CONTINUE\" claims.",
-    }),
-    el("div", { class: "field-group" }, [
-      el("label", { for: "conf-bundle-input", text: "refapp-mock-v0 JSON Bundle" }),
-      bundleTextarea,
-    ]),
-    el("div", { class: "button-row" }, [
-      el("button", {
-        id: "conf-validate-bundle",
-        type: "button",
-        class: "btn btn-primary",
-        text: "Validate Bundle Offline",
-        onClick: () => renderBundleValidation(bundleTextarea.value),
-      }),
-      el("button", {
-        id: "conf-load-valid-sample",
-        type: "button",
-        class: "btn btn-secondary",
-        text: "Load Valid Sample Bundle",
-        onClick: () => {
-          const evaluated = evaluateAllScenarios();
-          const sample = {
-            banner: MOCK_BANNER,
-            mode: "MOCK",
-            crypto: "none",
-            suite_id: null,
-            schema: MOCK_SCHEMA,
-            scenario_count: evaluated.length,
-            scenarios: evaluated.map(({ scenario, envelope }) => ({
-              id: scenario.id,
-              title: scenario.title,
-              category: scenario.category,
-              fixture_id: scenario.fixture_id,
-              gap: scenario.gap,
-              blockedBy: scenario.blockedBy,
-              envelope,
-            })),
-          };
-          bundleTextarea.value = JSON.stringify(sample, null, 2);
-          renderBundleValidation(bundleTextarea.value);
-        },
-      }),
-      el("button", {
-        id: "conf-load-forged-sample",
-        type: "button",
-        class: "btn btn-secondary",
-        text: "Load Forged Invalid Sample",
-        onClick: () => {
-          const forged = {
-            schema: MOCK_SCHEMA,
-            mode: "REAL",
-            crypto: "none",
-            suite_id: "suite-a",
-            status: "VALID",
-            note: "Tampered bundle missing banner and claiming status=VALID",
-          };
-          bundleTextarea.value = JSON.stringify(forged, null, 2);
-          renderBundleValidation(bundleTextarea.value);
-        },
-      }),
-      el("button", {
-        id: "conf-clear-bundle",
-        type: "button",
-        class: "btn btn-secondary",
-        text: "Clear",
-        onClick: () => {
-          bundleTextarea.value = "";
-          clearNode(bundleResultBox);
-          bundleResultBox.appendChild(
-            el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
-          );
-        },
-      }),
-    ]),
-    bundleResultBox,
-  ]);
-
-  bundleResultBox.appendChild(
-    el("p", { class: "muted", text: "Paste a bundle above and click Validate Bundle Offline." })
-  );
-
   container.appendChild(explorerCard);
   container.appendChild(inspectorGrid);
-  container.appendChild(validatorCard);
+  initBundleValidator(container, announce);
 
   renderExplorer();
   loadFixtureIndex();

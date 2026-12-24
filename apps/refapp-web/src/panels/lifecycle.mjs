@@ -10,7 +10,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, badge } from "../ui-components.mjs";
 
 const LC_PRESETS = ["DS-015", "DS-016", "DS-017", "DS-018", "DS-019"];
 
@@ -140,6 +140,10 @@ export function initLifecyclePanel(container, announce) {
   }
 
   function renderStateControls() {
+    preserveFocus(stateDisplay, renderStateCard);
+  }
+
+  function renderStateCard() {
     clearNode(stateDisplay);
     const events = LIFECYCLE_UI_CATALOG[selectedMachine];
     const { allowed: allowedFromHere, blockedBy } = withClient((handle) =>
@@ -175,6 +179,7 @@ export function initLifecyclePanel(container, announce) {
           el("button", {
             type: "button",
             class: allowedFromHere.includes(ev) ? "btn btn-primary" : "btn btn-secondary",
+            "data-focus-key": `event:${ev}`,
             text: `Apply: ${ev}`,
             disabled: blocked,
             onClick: () => applySingleEvent(ev),
@@ -183,6 +188,7 @@ export function initLifecyclePanel(container, announce) {
         el("button", {
           type: "button",
           class: "btn btn-secondary",
+          "data-focus-key": "event:reset",
           text: "Reset Machine",
           onClick: () => {
             const env = resetMachine();

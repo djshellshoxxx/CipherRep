@@ -11,23 +11,24 @@ import { createStudioServer } from "../server.mjs";
 // A cold runner can take well over 5 s to start Chromium, load the page or evaluate all fixtures.
 const CDP_TIMEOUT_MS = 30_000;
 
-async function openStudio(t, { artifactFailure } = {}) {
+async function openStudio(t, { artifactFailure, overrides = {} } = {}) {
   const server = createStudioServer();
   if (artifactFailure) {
-    const [serve] = server.listeners("request");
-    server.off("request", serve);
-    server.on("request", (req, res) => {
-      if (req.url === "/sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm") {
-        if (artifactFailure === "missing") res.writeHead(404).end();
-        else res.writeHead(200, { "Content-Type": "application/wasm" }).end("corrupt");
-        return;
-      }
-      serve(req, res);
-    });
+    overrides["/sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm"] = (res) => {
+      if (artifactFailure === "missing") res.writeHead(404).end();
+      else res.writeHead(200, { "Content-Type": "application/wasm" }).end("corrupt");
+    };
   }
+  const [serve] = server.listeners("request");
+  server.off("request", serve);
+  server.on("request", (req, res) => (overrides[req.url] ? overrides[req.url](res) : serve(req, res)));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const closeServer = () => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+  t.after(closeServer);
 
   const profile = await mkdtemp(join(tmpdir(), "cipherrep-studio-"));
   const chrome = spawn(process.env.CHROME_BIN || "google-chrome", [
@@ -54,6 +55,7 @@ async function openStudio(t, { artifactFailure } = {}) {
   const pending = new Map();
   const pageEvents = new EventEmitter();
   const consoleErrors = [];
+  const requests = [];
   const rejectPending = (error) => pending.forEach(({ reject }) => reject(error));
   chrome.stdio[2].setEncoding("utf8");
   chrome.stdio[2].on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
@@ -67,6 +69,7 @@ async function openStudio(t, { artifactFailure } = {}) {
     for (const message of messages) {
       const { id, error, result, method, params, sessionId } = JSON.parse(message);
       if (method === "Page.loadEventFired") pageEvents.emit(sessionId);
+      if (method === "Network.requestWillBeSent") requests.push(params.request.url);
       if (method === "Runtime.consoleAPICalled" && params?.type === "error") {
         consoleErrors.push(params.args?.map((a) => a.value ?? a.description).join(" ") || "console.error");
       }
@@ -98,6 +101,7 @@ async function openStudio(t, { artifactFailure } = {}) {
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Page.enable", {}, sessionId);
   await send("Runtime.enable", {}, sessionId);
+  await send("Network.enable", {}, sessionId);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `
     globalThis.studioWasmInstances = 0;
     for (const method of ["instantiate", "instantiateStreaming"]) {
@@ -120,6 +124,9 @@ async function openStudio(t, { artifactFailure } = {}) {
     return reply.result.value;
   }
   evaluate.consoleErrors = consoleErrors;
+  evaluate.requests = requests;
+  evaluate.origin = `http://127.0.0.1:${server.address().port}`;
+  evaluate.closeServer = closeServer;
   evaluate.setViewport = (width, height) =>
     send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
   const expected = artifactFailure ? "CAPABILITY_UNAVAILABLE" : "Rust/WASM SDK loaded";
@@ -469,6 +476,22 @@ for (const artifactFailure of ["missing", "corrupt"]) {
     assert.equal(await evaluate("studioWasmInstances"), 0);
     assert.equal(await evaluate("document.querySelectorAll('#panel-scenarios tbody tr').length"), 0);
     assert.equal(await evaluate(`Boolean(document.querySelector('[data-panel-target="panel-scenarios"]'))`), true);
+    const degraded = await evaluate(`(() => {
+      document.querySelector('#conf-load-forged-sample').click();
+      return {
+        report: document.querySelector('#panel-conformance').textContent,
+        validSampleDisabled: document.querySelector('#conf-load-valid-sample').disabled,
+        retry: document.querySelector('#studio-sdk-retry')?.textContent,
+        shortcutDisplay: getComputedStyle(document.querySelector('.shortcut-bar')).display,
+        tabs: document.querySelectorAll('[role="tab"]').length,
+      };
+    })()`);
+    assert.ok(degraded.report.includes("REJECTED"));
+    assert.ok(degraded.report.includes('status must NEVER be "VALID"'));
+    assert.equal(degraded.validSampleDisabled, true);
+    assert.equal(degraded.retry, "Retry loading SDK");
+    assert.equal(degraded.shortcutDisplay, "none");
+    assert.equal(degraded.tabs, 0);
     const state = await evaluate(`(async () => {
       const sdk = await import('/sdk/wasm-ts/src/index.mjs');
       let errorCode;
@@ -479,3 +502,160 @@ for (const artifactFailure of ["missing", "corrupt"]) {
     assert.deepEqual(state, { backend: "unavailable", errorCode: "CAPABILITY_UNAVAILABLE" });
   });
 }
+
+test("Chromium keeps the other workbenches and tabs when one panel fails to start", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t, {
+    overrides: {
+      "/src/panels/messaging.mjs": (res) =>
+        res.writeHead(200, { "Content-Type": "application/javascript" })
+          .end('export function initMessagingPanel() { throw new Error("injected panel failure"); }'),
+    },
+  });
+  const state = await evaluate(`(() => {
+    const panel = document.querySelector('#panel-messaging');
+    return {
+      alert: panel.querySelector('[role="alert"]')?.textContent,
+      labelled: panel.contains(document.getElementById(panel.getAttribute('aria-labelledby'))),
+      tabs: document.querySelectorAll('[role="tab"]').length,
+      rows: document.querySelectorAll('#panel-scenarios tbody tr').length,
+    };
+  })()`);
+  assert.match(state.alert, /failed to start/);
+  assert.equal(state.labelled, true);
+  assert.equal(state.tabs, 7);
+  assert.equal(state.rows, 25);
+  assert.equal(evaluate.consoleErrors.length, 1, evaluate.consoleErrors.join("; "));
+});
+
+test("Chromium keeps keyboard focus across re-renders, wires tab ARIA and handles Alt+digit by code", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  // The fixture index loads and announces on its own; wait so it cannot interleave below.
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 166`)) break;
+    await delay(50);
+  }
+
+  const aria = await evaluate(`Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => ({
+    li: tab.parentElement.getAttribute('role'),
+    controls: tab.getAttribute('aria-controls') === tab.dataset.panelTarget,
+    id: tab.id === 'tab-' + tab.dataset.panelTarget,
+  }))`);
+  assert.equal(aria.length, 7);
+  for (const tab of aria) assert.deepEqual(tab, { li: "presentation", controls: true, id: true });
+
+  assert.equal(await evaluate(`(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { altKey: true, code: 'Digit3', key: '£', bubbles: true }));
+    return !document.querySelector('#panel-lifecycle').hidden;
+  })()`), true);
+
+  // [panel, data-focus-key to activate, where focus must end up]
+  const cases = [
+    ["panel-onboarding", "step:disclosure", "step:disclosure"],
+    ["panel-lifecycle", "event:issued", "event:issued"],
+    ["panel-verifier", "store:reset", "store:reset"],
+    ["panel-scenarios", "inspect:DS-007", "inspect:DS-007"],
+    ["panel-scenarios", "filter:STALE", "filter:STALE"],
+    ["panel-conformance", "profile:P05-lifecycle", "profile:P05-lifecycle"],
+    ["panel-messaging", "read:msg-002", null],
+    ["panel-onboarding", "step:previous", null],
+  ];
+  for (const [panel, key, expected] of cases) {
+    const after = await evaluate(`(async () => {
+      document.querySelector('[data-panel-target="${panel}"]').click();
+      const button = document.querySelector('#${panel} [data-focus-key="${key}"]');
+      if (!button) return 'no control';
+      button.focus();
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const active = document.activeElement;
+      return { key: active.getAttribute('data-focus-key'), inPanel: document.querySelector('#${panel}').contains(active) };
+    })()`);
+    assert.deepEqual(after, { key: expected, inPanel: true }, `${panel} ${key}`);
+  }
+
+  // The same message twice is emptied and written again.
+  const spoken = await evaluate(`(async () => {
+    const region = document.querySelector('#studio-live-region');
+    const seen = [];
+    new MutationObserver(() => seen.push(region.textContent)).observe(region, { childList: true });
+    const tab = document.querySelector('[data-panel-target="panel-messaging"]');
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    tab.click(); await frame();
+    tab.click(); await frame();
+    const range = document.querySelector('#crcom-clock-range');
+    for (const value of ['1500', '1600']) {
+      range.value = value;
+      range.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return seen.filter(Boolean);
+  })()`);
+  assert.equal(spoken.length, 3, spoken.join(" | "));
+  assert.equal(spoken[0], spoken[1]);
+  assert.match(spoken[2], /^Clock set to 1600s; \d+ message\(s\) purged$/);
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+test("Chromium requests only the local server and keeps typed input out of storage and the URL", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  const marker = "zzmarker7319";
+  const observed = await evaluate(`(async () => {
+    const marker = '${marker}';
+    const open = (id) => document.querySelector('[data-panel-target="' + id + '"]').click();
+    const type = (id, value) => {
+      const field = document.querySelector(id);
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const click = (panel, text) => Array.from(document.querySelectorAll('#' + panel + ' button'))
+      .find((b) => b.textContent.startsWith(text)).click();
+    document.querySelector('[data-theme-choice="light"]').click();
+    open('panel-reputation');
+    type('#rep-ratings-input', marker);
+    click('panel-reputation', 'Evaluate R0 Policy Gate');
+    open('panel-lifecycle');
+    type('#lc-holder-seed', marker);
+    open('panel-verifier');
+    type('#vf-ver-policy', marker);
+    type('#vf-cid', marker);
+    click('panel-verifier', 'Run & Record Challenge');
+    type('#vf-pres-policy', marker);
+    click('panel-verifier', 'Run & Record Challenge');
+    click('panel-verifier', 'Run Full P10 Pipeline');
+    open('panel-conformance');
+    type('#conf-bundle-input', JSON.stringify({ note: marker }));
+    document.querySelector('#conf-validate-bundle').click();
+    open('panel-scenarios');
+    click('panel-scenarios', 'Export refapp-mock-v0');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return {
+      local: Object.keys(localStorage),
+      session: Object.keys(sessionStorage),
+      cookie: document.cookie,
+      databases: (await indexedDB.databases()).length,
+      href: location.href,
+    };
+  })()`);
+  assert.deepEqual(observed.local, []);
+  assert.deepEqual(observed.session, ["cdl-refapp-theme"]);
+  assert.equal(observed.cookie, "");
+  assert.equal(observed.databases, 0);
+  assert.ok(!observed.href.includes(marker));
+  assert.ok(evaluate.requests.some((url) => url.endsWith("cipherrep_wasm_bg.wasm")), "network events were collected");
+  const external = evaluate.requests.filter((url) => !url.startsWith(`${evaluate.origin}/`) && !url.startsWith(`blob:${evaluate.origin}/`));
+  assert.deepEqual(external, []);
+  assert.deepEqual(evaluate.requests.filter((url) => url.includes(marker)), []);
+
+  // With the server gone, the loaded page still validates a bundle and applies a lifecycle event.
+  await evaluate.closeServer();
+  const offline = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-conformance"]').click();
+    document.querySelector('#conf-load-forged-sample').click();
+    const report = document.querySelector('#panel-conformance').textContent;
+    document.querySelector('[data-panel-target="panel-lifecycle"]').click();
+    document.querySelector('#panel-lifecycle [data-focus-key="event:issued"]').click();
+    return { report, lifecycle: JSON.parse(document.querySelector('#panel-lifecycle .json-preview').textContent) };
+  })()`);
+  assert.ok(offline.report.includes("REJECTED"));
+  assert.equal(offline.lifecycle.lifecycle_gate, "CONTINUE");
+});

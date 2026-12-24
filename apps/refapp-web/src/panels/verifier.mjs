@@ -18,7 +18,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
 
 const GATE_PRESETS = [
   "DS-005",
@@ -357,6 +357,10 @@ export function initVerifierPanel(container, announce) {
   const outputBox = el("div", { class: "result-panel" });
 
   function renderStoreView() {
+    preserveFocus(storeView, renderStore);
+  }
+
+  function renderStore() {
     clearNode(storeView);
     const ids = challengeStore.list();
     storeView.appendChild(
@@ -365,6 +369,7 @@ export function initVerifierPanel(container, announce) {
         el("button", {
           type: "button",
           class: "btn btn-secondary",
+          "data-focus-key": "store:reset",
           text: "Reset ChallengeStore to [c-old]",
           onClick: () => {
             challengeStore.clear();

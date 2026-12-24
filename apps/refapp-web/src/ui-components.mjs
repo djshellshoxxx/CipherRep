@@ -37,6 +37,24 @@ export function clearNode(node) {
   }
 }
 
+/**
+ * Re-render without losing keyboard focus. If `render` removed or disabled the focused control, focus
+ * moves to the control with the same data-focus-key, or else to `container`.
+ */
+export function preserveFocus(container, render) {
+  const active = document.activeElement;
+  const key = active && container.contains(active) ? active.getAttribute("data-focus-key") : null;
+  render();
+  if (!key || (active.isConnected && !active.disabled)) return;
+  const next = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (next && !next.disabled) {
+    next.focus();
+  } else {
+    container.setAttribute("tabindex", "-1");
+    container.focus();
+  }
+}
+
 export function badge(label, tone = "neutral") {
   return el("span", { class: `badge badge-${tone}`, text: label });
 }

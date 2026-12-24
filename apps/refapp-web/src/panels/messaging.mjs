@@ -4,7 +4,7 @@
  */
 
 import { init, evaluateRetention, evaluate_retention, handle_release } from "../sdk-bridge.mjs";
-import { el, clearNode, renderEnvelopeResult, intField, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, intField, badge } from "../ui-components.mjs";
 
 function createInitialMessages() {
   return [
@@ -131,7 +131,25 @@ export function initMessagingPanel(container, announce) {
     }
   }
 
+  // Typing in or dragging the clock fires many input events; announce once they stop.
+  let clockTimer = 0;
+  function announceClock(envelope) {
+    clearTimeout(clockTimer);
+    clockTimer = setTimeout(
+      () => announce(`Clock set to ${now}s; ${envelope.invariant.purgedMessageCount} message(s) purged`),
+      400
+    );
+  }
+
   function render() {
+    let envelope;
+    preserveFocus(splitGrid, () => {
+      envelope = renderSandbox();
+    });
+    return envelope;
+  }
+
+  function renderSandbox() {
     clockInput.value = String(now);
     clockRange.value = String(now);
 
@@ -195,6 +213,7 @@ export function initMessagingPanel(container, announce) {
           ? el("button", {
               type: "button",
               class: "btn btn-primary",
+              "data-focus-key": `read:${m.id}`,
               text: `Mark ${m.id} Read at now=${now}s`,
               onClick: () => {
                 messages[idx] = { ...messages[idx], readAt: now };
@@ -235,18 +254,19 @@ export function initMessagingPanel(container, announce) {
     renderEnvelopeResult(outputBox, envelope, {
       heading: "CR-COM-001 Retention Sandbox Envelope",
     });
+    return envelope;
   }
 
   clockInput.addEventListener("input", () => {
     const val = intField(clockInput);
     if (Number.isInteger(val) && val >= 0) {
       now = val;
-      render();
+      announceClock(render());
     }
   });
   clockRange.addEventListener("input", () => {
     now = intField(clockRange);
-    render();
+    announceClock(render());
   });
   policySelect.addEventListener("change", () => {
     transportPolicy = policySelect.value;
@@ -288,8 +308,8 @@ export function initMessagingPanel(container, announce) {
           text: "+60s",
           onClick: () => {
             now += 60;
-            render();
-            announce(`Clock advanced to ${now}s`);
+            const { invariant } = render();
+            announce(`Clock advanced to ${now}s; ${invariant.purgedMessageCount} message(s) purged`);
           },
         }),
         el("button", {
@@ -298,8 +318,8 @@ export function initMessagingPanel(container, announce) {
           text: "+300s (Trigger AfterSend Expiry)",
           onClick: () => {
             now += 300;
-            render();
-            announce(`Clock advanced to ${now}s`);
+            const { invariant } = render();
+            announce(`Clock advanced to ${now}s; ${invariant.purgedMessageCount} message(s) purged`);
           },
         }),
         el("button", {

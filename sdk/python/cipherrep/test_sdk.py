@@ -836,6 +836,23 @@ class PythonSdkTests(unittest.TestCase):
                 cr.evaluate_diversity(handle, rows, policy)
 
 
+class ReadmePolicyTests(unittest.TestCase):
+    def test_first_program_policy_loads(self) -> None:
+        readme = (REPO_ROOT / "sdk" / "README.md").read_text(encoding="utf-8")
+        _, heading, section = readme.partition("\n## First program\n")
+        self.assertTrue(heading, "sdk/README.md has no First program section")
+        document = section.partition("```json\n")[2].partition("```")[0]
+        client = cr.init(default_config())
+        try:
+            policy = cr.load_policy(client, document)
+            try:
+                self.assertEqual(policy.policy_id, json.loads(document)["policy_id"])
+            finally:
+                policy.close()
+        finally:
+            client.close()
+
+
 class NativeFaultTests(unittest.TestCase):
     """A library fault must not be reported as bad caller input."""
 

@@ -114,7 +114,7 @@ Status and blockers are those of the reference contract; the EVM stub blocks eve
 
 ## Facade input rules (PROVISIONAL)
 
-A policy document may carry only `policy_id`, `domain_id`, `audience_id`, `allowed_suites`, `threshold`, `minimum_count`, `max_snapshot_age` and `protocol_major`. Any other member is rejected with `INVALID_INPUT`. These names are local to the SDK and are not canonical wire names.
+A policy document requires `policy_id`, `domain_id`, `audience_id`, `allowed_suites`, `threshold`, `minimum_count` and `max_snapshot_age`. `protocol_major` is optional. Any other member is rejected with `INVALID_INPUT`. These names are local to the SDK and are not canonical wire names. The [policy document table](README.md#policy-document) gives each type and range, with a sample.
 
 `max_input_bytes` is one budget per operation over the caller strings. A string costs its UTF-8 length and an empty string costs one byte. The policy document, the fixture document and the conformance profile name are each bounded on their own. Seen challenges are counted when the replay store reports their size. `max_list_length` bounds each list, and also the total number of lifecycle events across all pipeline traces.
 

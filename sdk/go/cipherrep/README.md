@@ -9,6 +9,8 @@ Implements the unblocked noncryptographic operations from
 and module fetches get the header. Edit the `sdk/c` file and copy it here; `TestHeaderMatchesC`
 fails when the two differ. The shared library is not part of the module.
 
+A sample policy document and the member table are in [First program](../../README.md#first-program).
+
 ## Scope & Declared Limitations
 
 - Requires `CGO_ENABLED=1` and a C toolchain; does not build with `CGO_ENABLED=0`.
@@ -61,6 +63,16 @@ LD_LIBRARY_PATH="$PREFIX/lib" ./your-program
 Run `install_native.py` from the repository root and `go build` from your module. The tag
 does not set an rpath; using one or `LD_LIBRARY_PATH` is the consumer's choice. The header compiled
 against is still the module's copy, so install the library from the same revision.
+
+## Local Use
+
+The module is not published. In your `go.mod`, require it and point it at your checkout of this repository:
+
+```
+require github.com/djshellshoxxx/CipherRep/sdk/go/cipherrep v0.0.0
+
+replace github.com/djshellshoxxx/CipherRep/sdk/go/cipherrep => /path/to/CipherRep/sdk/go/cipherrep
+```
 
 ## Running Tests
 

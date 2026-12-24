@@ -137,21 +137,26 @@ export function initLifecyclePanel(container, announce) {
   function renderStateControls() {
     clearNode(stateDisplay);
     const machineMeta = LIFECYCLE_UI_CATALOG[selectedMachine];
-    const allowedFromHere = withClient((handle) =>
+    const { allowed: allowedFromHere, blockedBy } = withClient((handle) =>
       getAllowedLifecycleEvents(handle, selectedMachine, currentState, machineMeta.events)
     );
+    const blocked = blockedBy.length > 0;
+    const blockers = blockedBy.join(", ");
 
     stateDisplay.appendChild(
       el("div", { class: "card-header" }, [
         el("h3", { text: `State Machine: ${selectedMachine}` }),
-        badge(`Current state: ${currentState}`, allowedFromHere.length === 0 ? "warning" : "info"),
+        blocked
+          ? badge(`blocked: ${blockers}`, "gap")
+          : badge(`Current state: ${currentState}`, allowedFromHere.length === 0 ? "warning" : "info"),
       ])
     );
     stateDisplay.appendChild(
       el("p", {
         class: "muted",
-        text:
-          allowedFromHere.length === 0
+        text: blocked
+          ? `The ${selectedMachine} transition table is undecided (owner decision ${blockers}). No state or transition is reported.`
+          : allowedFromHere.length === 0
             ? "Terminal state reached: any further event will be rejected (terminal-state absorption or duplicate-consume)."
             : `Valid next transitions from "${currentState}": ${allowedFromHere.join(", ")}. Trigger any event below to test acceptance or fail-closed rejection.`,
       })
@@ -166,6 +171,7 @@ export function initLifecyclePanel(container, announce) {
             type: "button",
             class: allowedFromHere.includes(ev) ? "btn btn-primary" : "btn btn-secondary",
             text: `Apply: ${ev}`,
+            disabled: blocked,
             onClick: () => applySingleEvent(ev),
           })
         ),
@@ -183,16 +189,22 @@ export function initLifecyclePanel(container, announce) {
               null
             );
             renderEnvelopeResult(outputBox, env, { heading: "Lifecycle Initial State" });
-            announce(`Reset ${selectedMachine} machine to ${currentState}`);
+            announce(
+              env.blocked
+                ? `${selectedMachine} machine blocked pending ${env.blockedBy.join(", ")}`
+                : `Reset ${selectedMachine} machine to ${currentState}`
+            );
           },
         }),
       ]
     );
 
     stateDisplay.appendChild(eventButtons);
-    stateDisplay.appendChild(
-      el("p", { class: "mono-trace", text: `Trace: ${history.join(" ")}` })
-    );
+    if (!blocked) {
+      stateDisplay.appendChild(
+        el("p", { class: "mono-trace", text: `Trace: ${history.join(" ")}` })
+      );
+    }
   }
 
   function renderDomainPreview() {
@@ -245,7 +257,7 @@ export function initLifecyclePanel(container, announce) {
     el("div", { class: "panel-intro" }, [
       el("h2", { text: "3. Pseudonymous Identity & Lifecycle Workbench" }),
       el("p", {
-        text: "Step through authorization, contribution, snapshot, and presentation state machines. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
+        text: "Step through the authorization and contribution state machines. Snapshot and presentation are blocked pending owner decision B15. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
       }),
     ])
   );

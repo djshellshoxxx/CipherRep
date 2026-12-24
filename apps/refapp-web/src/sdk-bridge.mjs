@@ -16,6 +16,8 @@ const policyClientMap = new WeakMap();
 const releasedHandles = new WeakSet();
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isLiveSdkErr = (e) => e instanceof SdkError && !e.message.includes("already freed");
+const isBlockedSdkErr = (e) => e instanceof SdkError && e.code === "CAPABILITY_UNAVAILABLE" && e.blockedBy.length > 0;
+const blockedLifecycleEnvelope = (err, fixture_id) => buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", status: "INDETERMINATE", reason: err.code, blocked: true, blockedBy: [...err.blockedBy], final_state: null, note: err.message });
 
 export const buildMockEnvelope = ({ fixture_id = null, ...rest } = {}) => ({
   banner: MOCK_BANNER, mode: "MOCK", crypto: "none", suite_id: null, schema: MOCK_SCHEMA, fixture_id, ...rest,
@@ -149,6 +151,10 @@ export function lifecycle_apply_event(handle, input, { fixture_id = null } = {})
         ? buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.finalState, nextState: res.finalState, idempotentReplay: false, reason: null })
         : buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: res.reason, sdk_error_alias: res.reason === "DUPLICATE_AUTHORIZATION" ? "AUTHORIZATION_ALREADY_CONSUMED" : null });
     }
+    if (input.events.length === 0 && (input.machine === "snapshot" || input.machine === "presentation")) {
+      // No step would reach the SDK, so ask it once; it reports the B15 block.
+      return lifecycle_apply_event(handle, { machine: input.machine, currentState: input.currentState ?? "", event: "" }, { fixture_id });
+    }
     let state = typeof input.currentState === "string" ? input.currentState : INITIAL_STATES[input.machine];
     for (const ev of input.events) {
       const step = lifecycle_apply_event(handle, { machine: input.machine, currentState: state, event: ev }, { fixture_id });
@@ -161,6 +167,7 @@ export function lifecycle_apply_event(handle, input, { fixture_id = null } = {})
     const res = sdk.lifecycleApplyEvent(handle, { machine: input.machine, currentState: input.currentState, event: input.event });
     return buildMockEnvelope({ fixture_id, lifecycle_gate: "CONTINUE", final_state: res.nextState, nextState: res.nextState, idempotentReplay: res.idempotentReplay, reason: null });
   } catch (err) {
+    if (isBlockedSdkErr(err)) return blockedLifecycleEnvelope(err, fixture_id);
     if (isLiveSdkErr(err)) {
       const reason = err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? "DUPLICATE_AUTHORIZATION" : err.code === "INVALID_TRANSITION" ? "INVALID_TRANSITION" : "INVALID_ENCODING";
       return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, rejected_at_state: input.currentState, rejected_event: input.event, reason, sdk_error_alias: err.code === "AUTHORIZATION_ALREADY_CONSUMED" ? err.code : null });
@@ -170,8 +177,19 @@ export function lifecycle_apply_event(handle, input, { fixture_id = null } = {})
 }
 export const lifecycleApplyEvent = lifecycle_apply_event;
 
-export const getAllowedLifecycleEvents = (handle, machine, currentState, candidateEvents) =>
-  candidateEvents.filter((ev) => { try { sdk.lifecycleApplyEvent(handle, { machine, currentState, event: ev }); return true; } catch { return false; } });
+export function getAllowedLifecycleEvents(handle, machine, currentState, candidateEvents) {
+  const allowed = [];
+  for (const event of candidateEvents) {
+    try {
+      sdk.lifecycleApplyEvent(handle, { machine, currentState, event });
+      allowed.push(event);
+    } catch (err) {
+      if (isBlockedSdkErr(err)) return { allowed: [], blockedBy: [...err.blockedBy] };
+      if (!isLiveSdkErr(err) || (err.code !== "INVALID_TRANSITION" && err.code !== "AUTHORIZATION_ALREADY_CONSUMED")) throw err;
+    }
+  }
+  return { allowed, blockedBy: [] };
+}
 
 export function verify_presentation(handle, policyHandle, input, { fixture_id = null } = {}) {
   const checksPassed = [];

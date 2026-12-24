@@ -22,6 +22,7 @@ import {
   evaluateRetention,
   evaluate_retention,
   getAllowedLifecycleEvents,
+  lifecycleApplyEvent,
   conformanceRun,
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios } from "../src/scenarios.mjs";
@@ -377,7 +378,7 @@ test("SDK handles, dynamic lifecycle transitions, ChallengeStore replay, and D3/
   // Dynamic lifecycle transition query via SDK
   assert.deepEqual(
     getAllowedLifecycleEvents(handle, "authorization", "issued", ["issued", "consumed", "expired", "revoked"]),
-    ["consumed", "expired", "revoked"]
+    { allowed: ["consumed", "expired", "revoked"], blockedBy: [] }
   );
 
   // ChallengeStore replay detection
@@ -1140,3 +1141,25 @@ test("W4-AUD-012: symlinked schema dir is rejected with 403 and malformed JSON d
 });
 
 
+
+test("WS-01: snapshot and presentation lifecycle report the B15 block, never CONTINUE or a terminal state", () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 4096, maxListLength: 64 } });
+  try {
+    for (const [machine, currentState, event] of [["snapshot", "collecting", "committed"], ["presentation", "requested", "generated"]]) {
+      for (const input of [{ machine, events: [] }, { machine, events: [event] }, { machine, currentState, event }]) {
+        const env = lifecycleApplyEvent(handle, input);
+        assert.equal(env.lifecycle_gate, "INVALID", JSON.stringify(input));
+        assert.equal(env.status, "INDETERMINATE");
+        assert.equal(env.reason, "CAPABILITY_UNAVAILABLE");
+        assert.equal(env.blocked, true);
+        assert.deepEqual(env.blockedBy, ["B15"]);
+        assert.equal(env.final_state, null);
+        assert.equal(validateMockBundle(env).valid, true);
+      }
+      assert.deepEqual(getAllowedLifecycleEvents(handle, machine, currentState, [event]), { allowed: [], blockedBy: ["B15"] });
+    }
+    assert.throws(() => getAllowedLifecycleEvents(handle, "authorization", "nonsense", ["issued"]), SdkError);
+  } finally {
+    handle_release(handle);
+  }
+});

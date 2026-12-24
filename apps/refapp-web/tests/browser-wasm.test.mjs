@@ -244,6 +244,30 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
     assert.equal(invalid.authorizesClaim, false);
   }
 
+  // Undecided lifecycle machines show the B15 block, with no state claim and no events to apply.
+  const lifecycleViews = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-lifecycle"]').click();
+    const panel = document.querySelector('#panel-lifecycle');
+    const select = document.querySelector('#lc-machine-select');
+    return ['snapshot', 'presentation'].map((machine) => {
+      select.value = machine;
+      select.dispatchEvent(new Event('change'));
+      return {
+        text: panel.textContent,
+        envelope: JSON.parse(panel.querySelector('.json-preview').textContent),
+        enabledEvents: Array.from(panel.querySelectorAll('button')).filter((b) => b.textContent.startsWith('Apply:') && !b.disabled).length,
+      };
+    });
+  })()`);
+  for (const view of lifecycleViews) {
+    assert.ok(view.text.includes("blocked: B15"));
+    assert.ok(!view.text.includes("Terminal state"));
+    assert.ok(!view.text.includes("Current state"));
+    assert.equal(view.enabledEvents, 0);
+    assert.equal(view.envelope.lifecycle_gate, "INVALID");
+    assert.deepEqual(view.envelope.blockedBy, ["B15"]);
+  }
+
   // Exercise Panel 7 (Conformance Fixture Explorer & Offline Bundle Validator) in Chrome
   await evaluate(`document.querySelector('[data-panel-target="panel-conformance"]').click()`);
   let fixtureRowCount = 0;

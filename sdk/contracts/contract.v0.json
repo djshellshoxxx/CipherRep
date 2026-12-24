@@ -1587,7 +1587,7 @@
       "handles": "Opaque handles only; no struct layout is exposed. Handle use after free is undefined behavior at the ABI level and must be rejected by the Rust core where detectable.",
       "errorStrings": "No secret material in error text. The only error text is the static code, category and status labels owned by the library."
     },
-    "threadSafety": "Each handle is not thread-safe unless a target document says otherwise. Shared immutable policy handles may be read concurrently. No implicit locking is promised.",
+    "threadSafety": "PROVISIONAL. Operations only read handles, so calls may run concurrently on one client or one policy, each with its own outputs, where the target document says so. Release must not overlap a use of the same handle: a C ABI caller must ensure this, and a binding that enforces it says so in its target document. No implicit locking is promised at the C ABI.",
     "globalState": "None. No process-wide initialization, registries or caches; every operation depends only on its arguments and explicit handles.",
     "zeroization": {
       "status": "blocked",

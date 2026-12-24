@@ -45,7 +45,7 @@ cipherrep-refapp --help | --version
 ### State Integrity & Diagnostics (`verify-bundle`, `doctor`, Atomic `--out`)
 
 - **`verify-bundle --input <FILE> [--json] [--out FILE]`**: Parses a previously exported `refapp-mock-v0` JSON bundle (single `MockEnvelope` or `MockBatchEnvelope`) using strict I-JSON parsing (rejecting non-UTF-8 bytes, UTF-8 BOM, duplicate keys, and trailing data) and fails closed on any anti-overclaim or envelope violation (`schema != "refapp-mock-v0"`, `mode != "MOCK"`, `crypto != "none"`, `suite_id != null`, missing/mismatched `banner`, or forged `status` of `"VALID"` or `"CONTINUE"`, verified recursively across batch `scenarios`). Note: bundle verification checks Stage R-B JSON envelope invariants only and is not cryptographic signature or proof verification.
-- **`doctor [--json] [--out FILE]`**: Emits structured noncryptographic diagnostics (`mode: "MOCK"`, `crypto: "none"`, `sdk_contract_version: "0.0.0-provisional"`), explicit capability inventory (`network: false`, `ambient_clock: false`, `ambient_env: false`, `default_persistence: false`, `atomic_explicit_out: true`), open decision gates (`D1`–`D5`, `UNLICENSED`), and non-goals without reading environment variables or touching network/filesystem (except explicit `--out`).
+- **`doctor [--json] [--out FILE]`**: Emits structured noncryptographic diagnostics (`mode: "MOCK"`, `crypto: "none"`, `sdk_contract_version: "0.2.0"`), explicit capability inventory (`network: false`, `ambient_clock: false`, `ambient_env: false`, `default_persistence: false`, `atomic_explicit_out: true`), open decision gates (`D1`–`D5`, `UNLICENSED`), and non-goals without reading environment variables or touching network/filesystem (except explicit `--out`).
 
 ### Examples
 

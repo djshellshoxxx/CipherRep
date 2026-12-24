@@ -970,8 +970,8 @@ pub fn run_pseudonym_preview(
     Ok(env)
 }
 
-/// Provisional SDK contract version label reported by [`run_doctor`].
-pub const SDK_CONTRACT_VERSION: &str = "0.0.0-provisional";
+/// SDK contract version (`sdk/contracts/contract.v0.json`) reported by [`run_doctor`].
+pub const SDK_CONTRACT_VERSION: &str = "0.2.0";
 
 /// Verify a previously exported `refapp-mock-v0` JSON bundle and wrap the structured result in a
 /// Stage R-B [`MockEnvelope`].

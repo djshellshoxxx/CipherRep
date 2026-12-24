@@ -24,6 +24,12 @@ mod lifecycle;
 mod limits;
 pub mod types;
 
+/// Parser shared with `cipherrep-refapp`. Not part of the SDK contract.
+#[doc(hidden)]
+pub mod strict_json {
+    pub use crate::json::{JsonValue as StrictJson, parse_strict_json};
+}
+
 use cipherrep_lifecycle::{
     ExpiryPolicy as CoreExpiryPolicy, RecordClass as CoreRecordClass,
     RetentionAction as CoreRetentionAction, RetentionState as CoreRetentionState,

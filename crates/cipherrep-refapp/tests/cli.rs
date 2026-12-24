@@ -556,7 +556,7 @@ fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
     assert!(human.status.success());
     let h_str = String::from_utf8(human.stdout).unwrap();
     assert_eq!(h_str.lines().next(), Some(MOCK_BANNER));
-    assert!(h_str.contains("sdk_contract_version: 0.0.0-provisional"));
+    assert!(h_str.contains("sdk_contract_version: 0.2.0"));
     assert!(h_str.contains("network: false"));
     assert!(h_str.contains("ambient_clock: false"));
     assert!(h_str.contains("ambient_env: false"));
@@ -576,7 +576,7 @@ fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
     assert!(v["status"].is_null());
     assert_eq!(v["summary"]["mode"], "MOCK");
     assert_eq!(v["summary"]["crypto"], "none");
-    assert_eq!(v["summary"]["sdk_contract_version"], "0.0.0-provisional");
+    assert_eq!(v["summary"]["sdk_contract_version"], "0.2.0");
     assert_eq!(v["summary"]["capabilities"]["network"], false);
     assert_eq!(v["summary"]["capabilities"]["ambient_clock"], false);
     assert_eq!(v["summary"]["capabilities"]["ambient_env"], false);

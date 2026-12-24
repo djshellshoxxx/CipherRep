@@ -1011,6 +1011,7 @@ static void assert_detail(const cr_verification_detail_t *d, int32_t status, int
     assert(d->reason == reason);
     assert(d->checks_passed == checks);
     assert(d->mock == true);
+    assert(d->reserved[0] == 0 && d->reserved[1] == 0);
 }
 
 /* Limit and argument errors are return codes; only bad UTF-8 is a verdict. */
@@ -1081,6 +1082,10 @@ static void test_binding_and_freshness_argument_errors(void) {
     cr_handle_free(tiny);
     cr_handle_free(client);
 }
+
+/* struct_size is how the library tells the two result structs apart. */
+_Static_assert(sizeof(cr_verification_detail_t) != sizeof(cr_verification_result_t),
+               "detail and result structs must differ in size");
 
 static void test_verification_detail(void) {
     cr_client_t *client = make_limited_client(4096, 16);
@@ -1160,6 +1165,17 @@ static void test_verification_detail(void) {
     d = poisoned_detail();
     assert(cr_evaluate_policy_ex(client, NULL, pass, 1, &d) == CR_ERR_INVALID_INPUT);
     assert(d.status == 0 && d.reason == 0 && d.checks_passed == 0 && !d.mock);
+    assert(d.reserved[0] == 0 && d.reserved[1] == 0);
+
+    /* Passing one result struct where the other is expected is refused, both ways. */
+    cr_verification_result_t wrong = {.struct_size = sizeof(wrong)};
+    assert(cr_negotiate_version_ex(client, 2, 0, NULL, 0, (cr_verification_detail_t *)&wrong) ==
+           CR_ERR_INVALID_INPUT);
+    assert(wrong.status == 0 && wrong.reason == 0 && !wrong.mock);
+    d = poisoned_detail();
+    assert(cr_negotiate_version(client, 2, 0, NULL, 0, (cr_verification_result_t *)&d) ==
+           CR_ERR_INVALID_INPUT);
+    assert(d.checks_passed == 0xAAAAAAAAu);
     d.struct_size = sizeof(cr_verification_result_t) - 1;
     assert(cr_evaluate_policy_ex(client, policy, pass, 1, &d) == CR_ERR_INVALID_INPUT);
     assert(cr_evaluate_policy_ex(client, policy, pass, 1, NULL) == CR_ERR_INVALID_INPUT);

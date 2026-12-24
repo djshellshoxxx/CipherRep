@@ -77,6 +77,7 @@ class CrVerificationDetail(ctypes.Structure):
         ("reason", ctypes.c_int32),
         ("checks_passed", ctypes.c_uint32),
         ("mock", ctypes.c_bool),
+        ("reserved", ctypes.c_uint32 * 2),
     ]
 
 

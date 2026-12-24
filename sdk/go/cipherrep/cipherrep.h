@@ -147,6 +147,7 @@ typedef struct cr_verification_detail {
     int32_t reason;         /**< 0 if absent, else CR_ERR_* */
     uint32_t checks_passed; /**< CR_CHECK_* bits; 0 unless the call passed. */
     bool mock;              /**< true for noncryptographic mock evaluation */
+    uint32_t reserved[2];   /**< Zeroed on output; keeps the size distinct from the result struct. */
 } cr_verification_detail_t;
 
 typedef struct cr_presented_binding {

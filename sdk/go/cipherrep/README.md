@@ -5,6 +5,10 @@ Implements the unblocked noncryptographic operations from
 [contract.v0.json](../../contracts/contract.v0.json) per
 [targets/go.md](../../contracts/targets/go.md).
 
+`cipherrep.h` in this directory is a copy of `sdk/c/cipherrep.h`, so that `go mod vendor`
+and module fetches get the header. Edit the `sdk/c` file and copy it here; `TestHeaderMatchesC`
+fails when the two differ. The shared library is not part of the module.
+
 ## Scope & Declared Limitations
 
 - Requires `CGO_ENABLED=1` and a C toolchain; does not build with `CGO_ENABLED=0`.

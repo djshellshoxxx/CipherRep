@@ -212,6 +212,21 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("evidence_preserved", proc.stderr)
 
+    def test_go_module_without_its_header_fails_vendor_build(self) -> None:
+        repo = self._make_temp_repo()
+        (repo / "sdk/go/cipherrep/cipherrep.h").unlink()
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "go",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("cipherrep.h", proc.stderr)
+
     def test_planted_rust_deep_import_fails_static_guard(self) -> None:
         repo = self._make_temp_repo(with_crates=True)
         self._mutate(

@@ -454,9 +454,8 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "go-consumer"
     check_go_static(example_dir)
     go_sdk_src = root / "sdk" / "go" / "cipherrep"
-    c_header = root / "sdk" / "c" / "cipherrep.h"
-    if not go_sdk_src.is_dir() or not c_header.is_file():
-        raise SetupError("missing Go SDK or sdk/c/cipherrep.h")
+    if not go_sdk_src.is_dir():
+        raise SetupError(f"missing Go SDK module at {go_sdk_src}")
 
     with _make_external_tempdir(root, "go") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -469,10 +468,6 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
             staged_go_sdk,
             ignore=shutil.ignore_patterns("*_test.go"),
         )
-        staged_c_dir = tmp_path / "staged-sdk" / "c"
-        staged_c_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(c_header, staged_c_dir / "cipherrep.h")
-
         lib_dir = tmp_path / "lib"
         lib_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ffi_lib, lib_dir / ffi_lib.name)
@@ -485,11 +480,14 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
         go_mod.write_text(rewritten, encoding="utf-8")
 
         env = os.environ.copy()
-        env["CGO_ENABLED"] = "1"
+        env.update({"CGO_ENABLED": "1", "GOFLAGS": "", "GOPROXY": "off", "GOWORK": "off"})
         env["CGO_LDFLAGS"] = f"-L{lib_dir} -lcipherrep_ffi -Wl,-rpath,{lib_dir}"
         bin_name = "cipherrep-go-consumer.exe" if sys.platform == "win32" else "cipherrep-go-consumer"
         bin_path = tmp_path / bin_name
-        _run_cmd(["go", "build", "-o", str(bin_path), "."], consumer_dir, env, "go build")
+        # Vendoring keeps only package directories, so this fails if the module
+        # needs a file from outside itself.
+        _run_cmd(["go", "mod", "vendor"], consumer_dir, env, "go vendor")
+        _run_cmd(["go", "build", "-mod=vendor", "-o", str(bin_path), "."], consumer_dir, env, "go build")
         proc = _run_cmd([str(bin_path)], consumer_dir, {"PATH": env.get("PATH", "")}, "go run")
         return verify_consumer_summary("go", proc.stdout)
 

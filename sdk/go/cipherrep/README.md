@@ -46,6 +46,22 @@ category sentinel.
 `Client` and `Policy` may be used from several goroutines. `Close` waits for calls in
 progress on that handle; calls made after it return the closed-handle error.
 
+## Linking
+
+By default the module links `-lcipherrep_ffi` and the search path comes from `CGO_LDFLAGS`.
+With the `cipherrep_pkgconfig` build tag the flags come from the `cipherrep.pc` file of a
+local install (Linux only) and `CGO_LDFLAGS` is not needed:
+
+```bash
+python3 -I tools/install_native.py --prefix "$PREFIX"
+PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" go build -tags cipherrep_pkgconfig ./...
+LD_LIBRARY_PATH="$PREFIX/lib" ./your-program
+```
+
+Run `install_native.py` from the repository root and `go build` from your module. The tag
+does not set an rpath; using one or `LD_LIBRARY_PATH` is the consumer's choice. The header compiled
+against is still the module's copy, so install the library from the same revision.
+
 ## Running Tests
 
 Build the C ABI shared library first, then run `go test`:

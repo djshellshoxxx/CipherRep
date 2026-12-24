@@ -19,7 +19,6 @@ package cipherrep
 
 /*
 #cgo CFLAGS: -I${SRCDIR}
-#cgo LDFLAGS: -lcipherrep_ffi
 #include "cipherrep.h"
 #include <stdlib.h>
 */

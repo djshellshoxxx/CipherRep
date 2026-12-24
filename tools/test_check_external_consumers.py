@@ -227,6 +227,22 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("cipherrep.h", proc.stderr)
 
+    def test_go_pkgconfig_build_uses_the_installed_pc_file(self) -> None:
+        repo = self._make_temp_repo()
+        link = repo / "sdk/go/cipherrep/link_pkgconfig.go"
+        self._mutate(repo, str(link.relative_to(repo)), "pkg-config: cipherrep", "pkg-config: cipherrep-absent")
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "go",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("go pkg-config build", proc.stderr)
+
     def test_planted_rust_deep_import_fails_static_guard(self) -> None:
         repo = self._make_temp_repo(with_crates=True)
         self._mutate(

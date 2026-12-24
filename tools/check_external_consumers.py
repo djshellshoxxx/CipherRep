@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_isolated_modules  # noqa: E402
+import install_native  # noqa: E402
 import package_rust_sdk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -450,6 +451,28 @@ def run_python_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
         return verify_consumer_summary("python", proc.stdout)
 
 
+def build_go_pkgconfig(consumer_dir: Path, tmp_path: Path, ffi_lib: Path, env: dict[str, str]) -> None:
+    """Build and run the Go consumer against an installed prefix, with no CGO_LDFLAGS."""
+    if sys.platform != "linux" or shutil.which("pkg-config") is None:
+        raise SetupError("go consumer: the cipherrep_pkgconfig build needs Linux and pkg-config")
+    prefix = tmp_path / "prefix"
+    try:
+        # The static-link flags are left empty: this build links the shared library.
+        install_native.install(prefix, ffi_lib.parent, "", "prebuilt")
+    except (install_native.SetupError, OSError) as exc:
+        raise SetupError(f"go consumer: native install: {exc}") from exc
+    env = {k: v for k, v in env.items() if k != "CGO_LDFLAGS"}
+    env["PKG_CONFIG_PATH"] = str(prefix / "lib" / "pkgconfig")
+    bin_path = tmp_path / "cipherrep-go-consumer-pkgconfig"
+    _run_cmd(
+        ["go", "build", "-mod=vendor", "-tags", "cipherrep_pkgconfig", "-o", str(bin_path), "."],
+        consumer_dir, env, "go pkg-config build",
+    )
+    run_env = {"PATH": env.get("PATH", ""), "LD_LIBRARY_PATH": str(prefix / "lib")}
+    proc = _run_cmd([str(bin_path)], consumer_dir, run_env, "go pkg-config run")
+    verify_consumer_summary("go", proc.stdout)
+
+
 def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "go-consumer"
     check_go_static(example_dir)
@@ -489,6 +512,7 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
         _run_cmd(["go", "mod", "vendor"], consumer_dir, env, "go vendor")
         _run_cmd(["go", "build", "-mod=vendor", "-o", str(bin_path), "."], consumer_dir, env, "go build")
         proc = _run_cmd([str(bin_path)], consumer_dir, {"PATH": env.get("PATH", "")}, "go run")
+        build_go_pkgconfig(consumer_dir, tmp_path, ffi_lib, env)
         return verify_consumer_summary("go", proc.stdout)
 
 

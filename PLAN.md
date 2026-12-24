@@ -61,6 +61,15 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. Entries describe the state at their recorded checkpoints. GitHub is the authoritative record for pull requests and CI.
 
+### 2026-12-24: Round 5, first use of the SDKs and applications
+
+- **Input:** separate AI agents used the SDKs, the CLI and the Studio with only the documentation, and compared the plan with the repository. The changes below answer what they reported.
+- **SDKs:** the [SDK guide](sdk/README.md) starts with a first program, a sample policy that a test loads, and the rules for each policy member. Policy errors name the member in Rust and WASM. The C, Python and Go bindings still show only a code; whether they may show more is [OD-S5](docs/owner-decisions.md).
+- **CLI:** both binaries report output errors and arguments that are not UTF-8 instead of panicking. `check` has example inputs.
+- **Web Studio:** a result is visible after a click, also on a phone. The export reports the same blocking decisions and pending gates as the CLI, and a test compares them.
+- **Security records:** the [privacy leakage matrix](security/privacy-leakage-matrix.md) has a first draft, with open decisions marked unknown. Old findings carry a dated status with evidence.
+- **Open:** every owner item, as before. OD-S5 is new.
+
 ### 2026-12-24: SDK parity, review fixes and the isolated CBOR experiment
 
 - **Baseline and branch:** built on `main` (`b1cc63b`). [Pull request 29](https://github.com/djshellshoxxx/CipherRep/pull/29) holds the changes, the checks and the review record. File claims are in the [ownership manifest](docs/engineering/ownership-manifest.md).

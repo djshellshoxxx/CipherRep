@@ -62,3 +62,14 @@ Fixes for confirmed findings from the review of round 2.
 | sdk | TypeScript version claim check, distinct shared vectors, contract error list | `sdk/wasm-ts`, `sdk/contracts`, `tests/sdk-parity` | round 3 | integrated |
 | tools | Wheel library selection, shared-only install, parity tool coverage | `tools`, `sdk/python/build_backend` | round 3 | integrated |
 | studio | Studio report export in the CLI bundle shape | `apps/refapp-web`, `crates/cipherrep-refapp` | round 3 | integrated |
+
+## Engineering round 5
+
+Usability findings of an outside-user test of the SDKs, the CLI and the Studio. One session holds every row until the pull request that adds this section merges or closes. The merge releases every row.
+
+| Lane | Scope | Exclusively owned files | Depends on | State |
+|---|---|---|---|---|
+| sdk | First program guide, policy error text, TypeScript load errors and types | `sdk`, `crates/cipherrep-sdk`, `examples/README.md` | round 4 | integrated |
+| cli | Checked output and arguments, example inputs, help text | `crates/cipherrep-refapp`, `crates/cipherrep-conformance` | round 4 | integrated |
+| studio | Results in view, pending gates as in the CLI, named rating errors | `apps/refapp-web` | round 4 | integrated |
+| security | Privacy leakage matrix, status of old findings | `security` | round 4 | integrated |

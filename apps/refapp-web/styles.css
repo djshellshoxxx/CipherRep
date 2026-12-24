@@ -774,7 +774,7 @@ kbd {
 .table-scroll {
   max-height: min(55vh, 30rem);
   overflow: auto;
-  scroll-padding: 3rem 9rem 0.5rem;
+  scroll-padding-block: 6rem 0.5rem;
 }
 
 .table-scroll .data-table {
@@ -875,16 +875,14 @@ kbd {
     justify-content: center;
   }
 
-  .table-scroll {
-    scroll-padding-inline: 7rem;
-  }
-
   .table-scroll th,
   .table-scroll td {
     padding: 8px 6px;
   }
 
-  .table-scroll td:first-child {
+  /* Fixture ids are long; scenario ids are short and stay on one line. */
+  #conf-fixture-table td:first-child {
+    min-width: 8rem;
     max-width: 9rem;
     white-space: normal;
     overflow-wrap: anywhere;

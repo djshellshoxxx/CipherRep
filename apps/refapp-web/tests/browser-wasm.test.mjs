@@ -706,8 +706,11 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
         buttons().at(-1).focus();
         const scrolled = wrap().scrollTop;
         document.activeElement.click();
+        const unmoved = wrap().scrollLeft === 0;
         for (let i = 0; i < 100 && !root.querySelector('${result}').textContent.includes(ids.at(-1)); i++) await new Promise((r) => setTimeout(r, 50));
         return {
+          unmoved: unmoved && wrap().scrollLeft === 0,
+          idReadable: wrap().querySelector('tbody td').getBoundingClientRect().width >= 48,
           names: names.every((name, i) => name?.includes(ids[i])) && new Set(names).size === names.length,
           sideBySide,
           region: [wrap().getAttribute('role'), wrap().tabIndex, Boolean(wrap().getAttribute('aria-label'))],
@@ -718,7 +721,7 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
         };
       })()`);
       assert.deepEqual(state, {
-        names: true, sideBySide: true, region: ["region", 0, true], capped: true, kept: true, focused: true, resultInView: true,
+        unmoved: true, idReadable: true, names: true, sideBySide: true, region: ["region", 0, true], capped: true, kept: true, focused: true, resultInView: true,
       }, `${panel} at ${width}x${height}`);
     }
 

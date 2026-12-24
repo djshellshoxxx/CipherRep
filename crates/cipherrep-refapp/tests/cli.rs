@@ -439,6 +439,24 @@ fn cli_verify_bundle_accepts_the_web_studio_export() {
 }
 
 #[test]
+fn cli_verify_bundle_rejects_a_studio_export_that_claims_authorization() {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/studio-export.sample.json");
+    let genuine = fs::read_to_string(sample).unwrap();
+    let marker = "\"authorizesClaim\": false";
+    assert!(genuine.contains(marker));
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("cipherrep-refapp-cli-claim-{pid}-{seq}.json"));
+    for forged in ["true", "\"false\"", "null", "0"] {
+        let text = genuine.replacen(marker, &format!("\"authorizesClaim\": {forged}"), 1);
+        fs::write(&path, text).unwrap();
+        let out = run_cli(&["verify-bundle", "--input", path.to_str().unwrap(), "--json"]);
+        assert_eq!(out.status.code(), Some(3), "authorizesClaim: {forged}");
+    }
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn cli_export_all_scenarios_and_verify_bundle_roundtrip_and_tamper_rejection() {
     let fdir = fixtures_dir();
     let fdir_str = fdir.to_str().unwrap();

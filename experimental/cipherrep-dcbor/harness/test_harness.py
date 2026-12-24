@@ -105,11 +105,12 @@ class Stubs(unittest.TestCase):
         self.assertEqual(doc["negative"]["go"]["rejected"], "2/2")
         self.assertEqual(doc["positive"]["rust"]["sha256_match"], "1/1")
         self.assertEqual((doc["crashes"], doc["oom"], doc["divergences"]), (0, 0, []))
-        self.assertEqual(set(doc["timing_indicative_not_a_benchmark"]), set(compare.NAMES))
+        self.assertEqual(set(doc["timing_indicative_not_a_benchmark"]), {"go", "rust"})
 
     def test_timing_leaves_out_start_up_and_noise(self):
         case = {"op": "encode", "value": "i0", "hex": "00"}
-        vectors = [("a.json", "-", (1, 1, 1, 1), [case])]
+        # A file without cases is legal and has nothing to time.
+        vectors = [("a.json", "-", (1, 1, 1, 1), [case]), ("b.json", "-", (2, 2, 2, 2), [])]
 
         def timing(empty):
             walls = {False: iter(empty), True: iter((2.0, 9.0, 2.0))}

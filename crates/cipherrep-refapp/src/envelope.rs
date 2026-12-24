@@ -671,6 +671,14 @@ fn scan_serde_nested_anti_overclaim(
                             ));
                         }
                     }
+                    // The Web Studio marks every report entry with this member.
+                    "authorizesClaim" => {
+                        if v.as_bool() != Some(false) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object claims authorization",
+                            ));
+                        }
+                    }
                     other if other.ends_with("_gate") => {
                         if v.as_str() == Some("VALID") {
                             return Err(RefAppError::SafetyGuardViolation(
@@ -942,6 +950,14 @@ fn scan_strict_nested_anti_overclaim(node: &StrictJson, depth: usize) -> Result<
                         if !matches!(v, StrictJson::Null) {
                             return Err(RefAppError::SafetyGuardViolation(
                                 "nested JSON object contains non-null suite_id",
+                            ));
+                        }
+                    }
+                    // The Web Studio marks every report entry with this member.
+                    "authorizesClaim" => {
+                        if !matches!(v, StrictJson::Bool(false)) {
+                            return Err(RefAppError::SafetyGuardViolation(
+                                "nested JSON object claims authorization",
                             ));
                         }
                     }

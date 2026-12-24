@@ -156,9 +156,9 @@ Raised by engineering work on the SDKs. The behavior described as current stays 
 
 ### OD-S4: Result shapes of three original contract operations
 
-- **OWNER DECISION REQUIRED. Question:** Does the SDK contract adopt the shapes that every binding implements for `evaluate_policy`, `negotiate_version` and `conformance_run`? The contract describes other types today. In the same decision, `evaluate_policy` returns `VALID` with `mock: true`, while every other passed gate returns `CONTINUE`.
+- **OWNER DECISION REQUIRED. Question:** Does the SDK contract adopt the shapes that every binding implements for `evaluate_policy`, `negotiate_version` and `conformance_run`? The contract describes other types today. The same decision covers passing R0 arithmetic: `evaluate_policy` returns `VALID` with `mock: true`, and `conformance_run` returns `VALID` for a passing R0 fixture with no `mock` member. Every other passed gate returns `CONTINUE`.
 - **Options:** (a) a major contract version that adopts the implemented shapes; (b) change the bindings to the contract shapes; (c) keep both and leave the divergence documented.
-- **Recommendation (proposed):** (a), including whether a passed mock evaluation reports `CONTINUE`.
+- **Recommendation (proposed):** (a), including whether both report `CONTINUE` for a passed mock evaluation.
 - **Blocked artifacts:** contract 1.0, generated type definitions.
 
 ## Gate and policy items (existing)

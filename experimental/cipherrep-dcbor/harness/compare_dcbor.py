@@ -285,6 +285,8 @@ def measure(runner, vectors):
         total, spread, count = [0.0, 0.0], [0.0, 0.0], 0
         for limits, cases in group_by_limits(vectors).items():
             requests = [check[0] for file_name, case in cases for check in checks_for(name, file_name, case)]
+            if not requests:
+                continue
             batch = requests * -(-TIMED_REQUESTS // len(requests))
             count += len(batch)
             empty = [runner.run(name, limits, [])[1:] for _ in range(TIMED_RUNS)]

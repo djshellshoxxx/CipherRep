@@ -872,6 +872,109 @@ describe("binding decode limits", () => {
     handle.free();
   });
 
+  it("judges an optional member that JSON would leave out", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(handle, SAMPLE_POLICY);
+    const pipeline = (input) => evaluatePipeline(handle, policy, input).status;
+    const retention = (input) => evaluateRetention(handle, input).state;
+    const config = (input) => { init(input).free(); return "made"; };
+    const request = {
+      version: { major: 1, minor: 0, criticalFields: [] },
+      presentedBinding: { policyId: "market-trade-v1", domainId: "marketplace.trade", suiteId: "suite-a", audienceId: "verifier-1" },
+      presentation: { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-1" },
+      now: 1500,
+      ratings: Array(20).fill(95),
+    };
+    const message = { recordClass: "conversational_message", sentAt: 0, now: 100, requestedAction: "evaluate" };
+    const attempt = (call, input) => { try { return call(input); } catch (error) { return error.code; } };
+
+    // name: [call, input without the member, path of its object, a value that must be judged]
+    const optional = {
+      knownCriticalFields: [config, { supportedMajor: 1, capabilities: [], limits: DEFAULT_CONFIG.limits }, [], [7]],
+      lifecycleTraces: [pipeline, request, [], [{ machine: "authorization", events: ["issued", "consumed", "consumed"] }]],
+      readAt: [retention, { ...message, policy: { mode: "after_read", ttl: 1 } }, [], 5],
+      ttl: [retention, { ...message, policy: { mode: "no_expiry" } }, ["policy"], 5],
+    };
+    const place = (input, path, make) => (path.length ? { ...input, [path[0]]: make(input[path[0]]) } : make(input));
+    for (const [name, [call, input, path, value]] of Object.entries(optional)) {
+      const run = (make) => attempt(call, place(input, path, make));
+      const judged = run((o) => ({ ...o, [name]: value }));
+      assert.notEqual(judged, run((o) => o), name);
+      class Getter { constructor(o) { Object.assign(this, o); } get [name]() { return value; } }
+      assert.equal(run((o) => new Getter(o)), judged, `${name} from a getter`);
+      assert.equal(run((o) => Object.assign(Object.create({ [name]: value }), o)), judged, `${name} inherited`);
+      assert.equal(run((o) => Object.defineProperty({ ...o }, name, { value })), judged, `${name} not enumerable`);
+      // A toJSON method decides what is sent, and it is asked once.
+      const renamed = (o) => ({ ...o, other: value, toJSON() { const { other, ...rest } = this; return { ...rest, [name]: other }; } });
+      assert.equal(run(renamed), judged, `${name} from toJSON`);
+      class Hidden { #o; constructor(o) { this.#o = o; } toJSON() { return { ...this.#o, [name]: value }; } }
+      assert.equal(run((o) => new Hidden(o)), judged, `${name} from a class with toJSON`);
+      const refused = run((o) => ({ ...o, [name]: false }));
+      for (const wrong of [() => value, Symbol(name), new Date("x"), new Number(NaN)]) {
+        assert.equal(run((o) => ({ ...o, [name]: wrong })), refused, `${name}: ${String(wrong)}`);
+      }
+      // Members that are not data stay ignored, and an absent member stays absent.
+      assert.equal(run((o) => ({ ...o, [name]: undefined, helper: () => value })), run((o) => o), name);
+    }
+
+    assert.equal(evaluateRetention(handle, Object.assign(() => 1, { ...message, readAt: 5, policy: { mode: "no_expiry" } })).status, "INVALID");
+    // Both optional members of one request are read.
+    class Ttl { mode = "no_expiry"; get ttl() { return 5; } }
+    assert.equal(evaluateRetention(handle, { ...message, readAt: 5, policy: new Ttl() }).reason, "INVALID_ENCODING");
+    // toJSON gets the member name, so a value that is lost only under that name is refused too.
+    const twice = [{ machine: "authorization", events: ["issued", "consumed", "consumed"] }];
+    const lifecycleTraces = { toJSON: (key) => (key === "" ? twice : undefined) };
+    assert.equal(evaluatePipeline(handle, policy, { ...request, lifecycleTraces }).reason, "INVALID_ENCODING");
+
+    // The names mean nothing in another place, so a method or getter there stays ignored.
+    const elsewhere = { ...message, policy: { mode: "no_expiry" }, ttl: () => 1, lifecycleTraces: () => 1 };
+    assert.equal(retention(elsewhere), "retained");
+    class Policy { mode = "no_expiry"; readAt() { return 1; } get lifecycleTraces() { return 1; } }
+    assert.equal(retention({ ...message, policy: new Policy() }), "retained");
+
+    // Every other member is required: a request without it is malformed, whatever the verdict would
+    // be. A new optional member in these requests fails here until index.mjs lists it.
+    const reason = (call, input) => { try { return call(input).reason; } catch (error) { return error.code; } };
+    const full = [
+      [(input) => { init(input).free(); return { reason: null }; }, { ...DEFAULT_CONFIG, knownCriticalFields: [] }, "INVALID_INPUT"],
+      [(input) => evaluatePipeline(handle, policy, input), { ...request, lifecycleTraces: [{ machine: "authorization", events: ["issued"] }] }],
+      [(input) => evaluateRetention(handle, input), { ...message, readAt: 5, policy: { mode: "no_expiry", ttl: 0 } }],
+      [(input) => checkPolicyBinding(handle, policy, input), request.presentedBinding],
+      [(input) => checkFreshness(handle, policy, input, 1500, []), request.presentation],
+      [(input) => { lifecycleApplyEvent(handle, input); return { reason: null }; }, { machine: "authorization", currentState: "issued", event: "consumed" }],
+      [(input) => evaluateDiversity(handle, input), {
+        contributions: [{ counterpartyId: "cp-a", rating: 90, provenance: "native" }],
+        policy: { minUniqueCounterparties: 1, repeatK: 2, minRepeatCounterparties: 0, perCounterpartyCap: 1, minSaturatedDepth: 1, minTotalRatings: 1 },
+      }],
+    ];
+    const free = new Set();
+    for (const [call, input, malformed = "INVALID_ENCODING"] of full) {
+      const copy = structuredClone(input);
+      assert.equal(reason(call, copy), null, JSON.stringify(input));
+      const visit = (node) => {
+        for (const key of Object.keys(node)) {
+          const value = node[key];
+          if (!Array.isArray(node)) {
+            delete node[key];
+            if (reason(call, copy) !== malformed) free.add(key);
+            node[key] = value;
+          }
+          if (value && typeof value === "object") visit(value);
+        }
+      };
+      visit(copy);
+    }
+    assert.deepEqual([...free].sort(), Object.keys(optional));
+    // The list arguments are required by Rust too, so a dropped one is refused.
+    const list = () => [];
+    assert.equal(checkFreshness(handle, policy, request.presentation, 1500, list).reason, "INVALID_ENCODING");
+    assert.equal(evaluatePipeline(handle, policy, request, list).reason, "INVALID_ENCODING");
+    assert.equal(reason(() => negotiateVersion(handle, 1, 0, list)), "INVALID_ENCODING");
+    assert.equal(reason(() => lifecycleReplay(handle, "authorization", list)), "INVALID_ENCODING");
+    policy.free();
+    handle.free();
+  });
+
   it("applies the list limit before decoding diversity rows", () => {
     const handle = limited(4096, 1);
     const good = { counterpartyId: "cp-a", rating: 90, provenance: "native" };

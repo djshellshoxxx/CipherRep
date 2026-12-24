@@ -944,6 +944,7 @@ def evaluate_policy(
     _require_open(handle, ClientHandle, "handle")
     _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
+    _refuse_iterator(ratings, "ratings")
     checked = [_coerce_i64_or_unsafe(r, "rating") for r in ratings]
     arr = (ctypes.c_int64 * len(checked))(*checked) if checked else None
     out = CrVerificationDetail(struct_size=ctypes.sizeof(CrVerificationDetail))
@@ -1122,6 +1123,7 @@ def evaluate_pipeline(
     traces_arr = (CrLifecycleTrace * len(c_traces_list))(*c_traces_list) if c_traces_list else None
     keepalive.append(traces_arr)
 
+    _refuse_iterator(pipeline_input.ratings, "ratings")
     checked_ratings = [_coerce_i64_or_unsafe(r, "rating") for r in pipeline_input.ratings]
     ratings_arr = (ctypes.c_int64 * len(checked_ratings))(*checked_ratings) if checked_ratings else None
     keepalive.append(ratings_arr)

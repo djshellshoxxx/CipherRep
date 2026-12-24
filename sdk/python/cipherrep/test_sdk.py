@@ -1037,7 +1037,7 @@ class LifecycleReplayTests(unittest.TestCase):
         pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c-old")
         with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
 
-            def pipeline(traces) -> cr.VerificationResult:
+            def pipeline(traces, ratings=(95,) * 20) -> cr.VerificationResult:
                 return cr.evaluate_pipeline(
                     handle,
                     policy,
@@ -1048,7 +1048,7 @@ class LifecycleReplayTests(unittest.TestCase):
                         ),
                         presentation=pres,
                         now=1500,
-                        ratings=[95] * 20,
+                        ratings=ratings,
                         lifecycle_traces=traces,
                     ),
                 )
@@ -1061,6 +1061,8 @@ class LifecycleReplayTests(unittest.TestCase):
                 lambda: cr.check_freshness(handle, policy, pres, 1500, (c for c in ["c-old"])),
                 lambda: cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, map(str, ["unknown"]))),
                 lambda: cr.lifecycle_replay(handle, "authorization", iter(["issued"])),
+                lambda: cr.evaluate_policy(handle, policy, iter([95] * 20)),
+                lambda: pipeline((), iter([95] * 20)),
             ):
                 with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
                     call()

@@ -13,12 +13,13 @@ use cipherrep_sdk::{
     ExpiryPolicy, FreshnessPresentation, KNOWN_PROFILES, LifecycleEventInput, LifecycleMachine,
     MAX_SAFE_INT, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
     PolicyEncoding, PresentationInput, PresentedBindingInput, Provenance, RecordClass,
-    ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
-    SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim, check_freshness,
-    check_policy_binding, conformance_run, conformance_run_bytes, evaluate_diversity,
-    evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
-    lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document, negotiate_version,
-    negotiate_version_claim, policy_release, validate_credential, verify_presentation,
+    ReplayLookup, ReplayStore, ResourceLimits, RetentionAction, RetentionInput, RetentionState,
+    SdkErrorCode, SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim,
+    check_freshness, check_policy_binding, conformance_run, conformance_run_bytes,
+    evaluate_diversity, evaluate_pipeline, evaluate_pipeline_with_provenance, evaluate_policy,
+    evaluate_retention, handle_release, init, lifecycle_apply_event, lifecycle_replay, load_policy,
+    load_policy_document, negotiate_version, negotiate_version_claim, policy_release,
+    validate_credential, verify_presentation,
 };
 
 fn default_config() -> ClientConfig {
@@ -901,6 +902,9 @@ fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
 
     // 5. ResourceLimits: max_list_length and max_input_bytes enforced fail-closed
     let mut small_cfg = default_config();
+    // init charges its own labels against the same limit, so keep them out of 16 bytes.
+    small_cfg.known_critical_fields = Vec::new();
+    small_cfg.capabilities = Vec::new();
     small_cfg.limits = ResourceLimits::new(16, 2);
     let small_handle = init(small_cfg).unwrap();
 
@@ -919,6 +923,18 @@ fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
     assert_eq!(
         small_handle
             .evaluate_diversity(&long_single, &policy)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+
+    // Provenance labels count too: 2 + 2 id bytes plus 2 * "native" is exactly 16.
+    let at_limit = vec![native("ab", 90), native("cd", 90)];
+    assert!(small_handle.evaluate_diversity(&at_limit, &policy).is_ok());
+    let over_by_one = vec![native("abc", 90), native("cd", 90)];
+    assert_eq!(
+        small_handle
+            .evaluate_diversity(&over_by_one, &policy)
             .unwrap_err()
             .code(),
         SdkErrorCode::InvalidInput
@@ -1037,4 +1053,353 @@ fn evaluate_pipeline_rejects_empty_seen_challenges_and_validates_ratings_before_
     let err_b15 = evaluate_pipeline(&handle, &policy, &valid_rating_with_b15, &store).unwrap_err();
     assert_eq!(err_b15.code(), SdkErrorCode::CapabilityUnavailable);
     assert_eq!(err_b15.blockers(), &["B15"]);
+}
+
+#[test]
+fn load_policy_rejects_unrecognized_members() {
+    let handle = init(default_config()).unwrap();
+    let with = |extra: &str| {
+        let base = sample_policy_json().trim_end().trim_end_matches('}');
+        format!("{base}, {extra}}}")
+    };
+    for extra in [
+        r#""accepted_issuers": ["issuer-1"]"#,
+        r#""revocation_policy": "required""#,
+        r#""critical": ["future-ext"]"#,
+        r#""treshold": 100"#,
+    ] {
+        let err = load_policy(&handle, &with(extra)).unwrap_err();
+        assert_eq!(err.code(), SdkErrorCode::InvalidInput, "{extra}");
+    }
+
+    // All eight members, and the seven required ones without protocol_major.
+    assert!(load_policy(&handle, sample_policy_json()).is_ok());
+    let seven = sample_policy_json().replace(",\n        \"protocol_major\": 1", "");
+    assert!(!seven.contains("protocol_major"));
+    assert!(load_policy(&handle, &seven).is_ok());
+
+    // Duplicate keys still fail strict parsing; the member check precedes protocol_major.
+    let dup = with(r#""treshold": 1, "treshold": 2"#);
+    assert_eq!(
+        load_policy(&handle, &dup).unwrap_err().code(),
+        SdkErrorCode::InvalidEncoding
+    );
+    let wrong_major =
+        with(r#""critical": []"#).replace(r#""protocol_major": 1"#, r#""protocol_major": 2"#);
+    assert_eq!(
+        load_policy(&handle, &wrong_major).unwrap_err().code(),
+        SdkErrorCode::InvalidInput
+    );
+}
+
+fn handle_with_limits(max_input_bytes: i64, max_list_length: i64) -> cipherrep_sdk::ClientHandle {
+    let mut cfg = default_config();
+    cfg.known_critical_fields = Vec::new();
+    cfg.capabilities = Vec::new();
+    cfg.limits = ResourceLimits::new(max_input_bytes, max_list_length);
+    init(cfg).unwrap()
+}
+
+/// `run(limit)` must succeed at `cost` bytes and fail with `INVALID_INPUT` one byte below.
+fn assert_byte_boundary(
+    name: &str,
+    cost: i64,
+    run: impl Fn(&cipherrep_sdk::ClientHandle) -> Result<(), cipherrep_sdk::SdkError>,
+) {
+    let at = run(&handle_with_limits(cost, 100));
+    assert!(at.is_ok(), "{name} at the limit: {at:?}");
+    let over = run(&handle_with_limits(cost - 1, 100)).unwrap_err();
+    assert_eq!(
+        over.code(),
+        SdkErrorCode::InvalidInput,
+        "{name} over the limit"
+    );
+}
+
+#[test]
+fn max_input_bytes_bounds_every_operation_with_caller_strings() {
+    let loader = init(default_config()).unwrap();
+    let policy = load_policy(&loader, sample_policy_json()).unwrap();
+    let binding = PresentedBindingInput {
+        policy_id: "market-trade-v1".to_owned(),   // 15
+        domain_id: "marketplace.trade".to_owned(), // 17
+        suite_id: "suite-a".to_owned(),            // 7
+        audience_id: "verifier-1".to_owned(),      // 10
+    };
+    let presentation = FreshnessPresentation {
+        issued_at: 1000,
+        expires_at: 2000,
+        snapshot_time: 1450,
+        challenge_id: "c-new".to_owned(), // 5
+    };
+    // An empty seen entry costs one byte.
+    let seen = SliceReplayStore(&["c-old", "c-1"]); // 8
+
+    // Empty labels cost one byte each, so many short labels add up.
+    assert_byte_boundary("negotiate_version", 6, |h| {
+        negotiate_version(h, 1, 0, &["a", "b", "cd", "ef"]).map(drop)
+    });
+    assert_byte_boundary("check_policy_binding", 49, |h| {
+        check_policy_binding(h, &policy, &binding).map(drop)
+    });
+    assert_byte_boundary("check_freshness", 13, |h| {
+        check_freshness(h, &policy, &presentation, 1500, &seen).map(drop)
+    });
+    assert_byte_boundary("lifecycle_apply_event", 26, |h| {
+        lifecycle_apply_event(
+            h,
+            &LifecycleEventInput {
+                machine: LifecycleMachine::Authorization, // 13
+                current_state: "created".to_owned(),      // 7
+                event: "issued".to_owned(),               // 6
+            },
+        )
+        .map(drop)
+    });
+    assert_byte_boundary("lifecycle_replay", 27, |h| {
+        lifecycle_replay(h, LifecycleMachine::Authorization, &["issued", "consumed"]).map(drop)
+    });
+    assert_byte_boundary("evaluate_retention", 27, |h| {
+        evaluate_retention(
+            h,
+            &RetentionInput {
+                record_class: RecordClass::ConversationalMessage, // 22
+                policy: ExpiryPolicy::NoExpiry,
+                sent_at: 0,
+                read_at: None,
+                now: 1,
+                requested_action: RetentionAction::Purge, // 5
+            },
+        )
+        .map(drop)
+    });
+
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: vec!["x".to_owned()], // 1
+        },
+        presented_binding: binding.clone(), // 49
+        presentation: presentation.clone(), // 5
+        now: 1500,
+        lifecycle_traces: vec![PipelineLifecycleTrace {
+            machine: LifecycleMachine::Authorization, // 13
+            events: vec!["issued".to_owned()],        // 6
+        }],
+        ratings: vec![90; 20],
+    };
+    assert_byte_boundary("evaluate_pipeline", 82, |h| {
+        evaluate_pipeline(h, &policy, &input, &seen).map(drop)
+    });
+}
+
+#[test]
+fn init_charges_critical_fields_and_capabilities_against_max_input_bytes() {
+    let mut cfg = default_config(); // "policy-id" 9, "audience" 8, "clock" 5, "storage" 7
+    cfg.limits = ResourceLimits::new(29, 10);
+    assert!(init(cfg.clone()).is_ok());
+    cfg.limits = ResourceLimits::new(28, 10);
+    assert_eq!(init(cfg).unwrap_err().code(), SdkErrorCode::InvalidInput);
+}
+
+#[test]
+fn pipeline_caps_lifecycle_events_across_all_traces() {
+    let handle = handle_with_limits(1024, 7);
+    let policy = load_policy(&init(default_config()).unwrap(), sample_policy_json()).unwrap();
+    let trace = PipelineLifecycleTrace {
+        machine: LifecycleMachine::Authorization,
+        events: vec!["issued".to_owned(), "consumed".to_owned()],
+    };
+    let mut input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "p".to_owned(),
+            domain_id: "d".to_owned(),
+            suite_id: "s".to_owned(),
+            audience_id: "a".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1,
+            expires_at: 2,
+            snapshot_time: 1,
+            challenge_id: "c".to_owned(),
+        },
+        now: 1,
+        lifecycle_traces: vec![trace.clone(); 3],
+        ratings: Vec::new(),
+    };
+    let store = SliceReplayStore(&[]);
+    assert!(evaluate_pipeline(&handle, &policy, &input, &store).is_ok());
+    // Seven traces of two events pass every per-trace check but total 14 events.
+    input.lifecycle_traces = vec![trace; 7];
+    assert_eq!(
+        evaluate_pipeline(&handle, &policy, &input, &store)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+}
+
+/// Store that fails every lookup, or answers "seen" to everything.
+struct FixedStore(ReplayLookup);
+
+impl ReplayStore for FixedStore {
+    fn has_seen(&self, _challenge_id: &str) -> bool {
+        self.0 == ReplayLookup::Seen
+    }
+
+    fn lookup(&self, _challenge_id: &str) -> ReplayLookup {
+        self.0
+    }
+}
+
+#[test]
+fn replay_store_answers_agree_between_freshness_and_pipeline() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: Vec::new(),
+        ratings: vec![90; 20],
+    };
+    let both = |now: i64, store: &dyn ReplayStore| {
+        let fresh = check_freshness(&handle, &policy, &input.presentation, now, store);
+        let timed = PipelineInput {
+            now,
+            ..input.clone()
+        };
+        [fresh, evaluate_pipeline(&handle, &policy, &timed, store)]
+    };
+
+    for res in both(1500, &FixedStore(ReplayLookup::Unavailable)) {
+        let err = res.unwrap_err();
+        assert_eq!(err.code(), SdkErrorCode::CapabilityUnavailable);
+        assert!(err.blockers().is_empty());
+    }
+    // An earlier rejection still wins: the failing store is not consulted.
+    for res in both(2000, &FixedStore(ReplayLookup::Unavailable)) {
+        let res = res.unwrap();
+        assert_eq!(res.status, VerifierStatus::Stale);
+        assert_eq!(res.reason, Some(SdkErrorCode::ExpiredPresentation));
+    }
+    for res in both(1500, &FixedStore(ReplayLookup::Seen)) {
+        let res = res.unwrap();
+        assert_eq!(res.reason, Some(SdkErrorCode::ReplayedChallenge));
+    }
+    for res in both(1500, &SliceReplayStore(&["c-old", ""])) {
+        let res = res.unwrap();
+        assert_eq!(res.status, VerifierStatus::Invalid);
+        assert_eq!(res.reason, Some(SdkErrorCode::InvalidEncoding));
+    }
+    for res in both(1500, &VecReplayStore(vec![String::new()])) {
+        assert_eq!(res.unwrap().reason, Some(SdkErrorCode::InvalidEncoding));
+    }
+}
+
+#[test]
+fn pipeline_with_provenance_counts_only_native_ratings() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let store = SliceReplayStore(&[]);
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: Vec::new(),
+        ratings: vec![95; 20],
+    };
+    let run = |input: &PipelineInput, provenance: &[Provenance]| {
+        evaluate_pipeline_with_provenance(&handle, &policy, input, provenance, &store).unwrap()
+    };
+    let native = vec![Provenance::Native; 20];
+
+    let pass = run(&input, &native);
+    assert_eq!(pass.status, VerifierStatus::Continue);
+    assert!(pass.mock);
+    assert_eq!(
+        pass.checks_passed,
+        [
+            "version_gate",
+            "policy_binding",
+            "freshness",
+            "native_provenance",
+            "mock_r0_arithmetic"
+        ]
+    );
+    let plain = evaluate_pipeline(&handle, &policy, &input, &store).unwrap();
+    assert!(!plain.checks_passed.iter().any(|c| c == "native_provenance"));
+
+    for &other in Provenance::ALL.iter().filter(|p| !p.is_native()) {
+        let mut mixed = native.clone();
+        mixed[19] = other;
+        for labels in [vec![other; 20], mixed] {
+            let res = run(&input, &labels);
+            assert_eq!(res.status, VerifierStatus::Invalid, "{other:?}");
+            assert_eq!(res.reason, Some(SdkErrorCode::InvalidEligibility));
+            assert!(res.checks_passed.is_empty());
+        }
+    }
+
+    for wrong_length in [&native[..19], &[]] {
+        let res = run(&input, wrong_length);
+        assert_eq!(res.reason, Some(SdkErrorCode::InvalidEncoding));
+    }
+
+    // Provenance is judged before the threshold, and lifecycle before provenance.
+    let imported = vec![Provenance::Imported; 20];
+    let mut low = input.clone();
+    low.ratings = vec![10; 20];
+    assert_eq!(
+        run(&low, &native).reason,
+        Some(SdkErrorCode::PolicyMismatch)
+    );
+    assert_eq!(
+        run(&low, &imported).reason,
+        Some(SdkErrorCode::InvalidEligibility)
+    );
+    low.lifecycle_traces = vec![PipelineLifecycleTrace {
+        machine: LifecycleMachine::Authorization,
+        events: vec!["consumed".to_owned()],
+    }];
+    assert_eq!(
+        run(&low, &imported).reason,
+        Some(SdkErrorCode::InvalidTransition)
+    );
 }

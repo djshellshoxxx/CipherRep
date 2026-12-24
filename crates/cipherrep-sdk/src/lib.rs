@@ -18,8 +18,10 @@
 
 pub mod conformance;
 pub mod error;
+mod gates;
 mod json;
 mod lifecycle;
+mod limits;
 pub mod types;
 
 use cipherrep_lifecycle::{
@@ -29,16 +31,17 @@ use cipherrep_lifecycle::{
 };
 use cipherrep_reputation::{
     DiversityContribution as CoreDiversityContribution, DiversityPolicy as CoreDiversityPolicy,
-    MOCK_MAX_N, Provenance as CoreProvenance, SCALE_MAX, SCALE_MIN, evaluate,
-    evaluate_diversity as core_evaluate_diversity,
+    MOCK_MAX_N, Provenance as CoreProvenance, SCALE_MAX, SCALE_MIN, check_native_provenance,
+    evaluate, evaluate_diversity as core_evaluate_diversity,
 };
 use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
-    ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
-    PresentedBinding, VerifierGateInput, VerifierPolicy, check_freshness as core_check_freshness,
-    check_noncrypto_pipeline, check_policy_binding as core_check_policy_binding,
-    check_version_gate,
+    ChallengeStore, Identifier, LocalVersion, MessageVersion, VerifierGateInput,
+    check_freshness as core_check_freshness, check_noncrypto_pipeline,
+    check_policy_binding as core_check_policy_binding, check_version_gate,
 };
+
+use std::cell::Cell;
 
 pub use crate::conformance::KNOWN_PROFILES;
 pub use crate::error::{ErrorCategory, SdkError, SdkErrorCode, VerifierStatus};
@@ -48,12 +51,17 @@ pub use crate::types::{
     DiversityPolicy, DiversityResult, ExpiryPolicy, FreshnessPresentation, LifecycleEventInput,
     LifecycleMachine, LifecycleReplayResult, LifecycleResult, OpaqueBytes, PipelineInput,
     PipelineLifecycleTrace, PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput,
-    PresentedBindingInput, Provenance, RecordClass, ReplayStore, ResourceLimits, RetentionAction,
-    RetentionInput, RetentionResult, RetentionState, SliceReplayStore, SnapshotRef, VecReplayStore,
-    VerificationResult, VersionClaim, VersionDecision,
+    PresentedBindingInput, Provenance, RecordClass, ReplayLookup, ReplayStore, ResourceLimits,
+    RetentionAction, RetentionInput, RetentionResult, RetentionState, SliceReplayStore,
+    SnapshotRef, VecReplayStore, VerificationResult, VersionClaim, VersionDecision,
 };
 
+use crate::gates::{
+    Malformed, PolicyIds, decode_binding, decode_freshness, decode_message_version, decode_policy,
+    identifiers,
+};
 use crate::json::{JsonValue, parse_strict};
+use crate::limits::ByteBudget;
 
 /// Capabilities blocked until open owner decisions D3 and D4 are resolved.
 const BLOCKED_CAPABILITIES: &[&str] = &[
@@ -68,13 +76,26 @@ const BLOCKED_CAPABILITIES: &[&str] = &[
 /// Blockers for cryptographic operations (`verify_presentation`, `validate_credential`).
 pub const CRYPTO_BLOCKERS: &[&str] = &["D3", "D4"];
 
+/// Every member name a policy document may carry. Unknown names are rejected so a
+/// misspelled or unsupported constraint is never silently left unenforced.
+const POLICY_MEMBERS: [&str; 8] = [
+    "policy_id",
+    "domain_id",
+    "audience_id",
+    "allowed_suites",
+    "threshold",
+    "minimum_count",
+    "max_snapshot_age",
+    "protocol_major",
+];
+
 /// Create a verifier client handle from explicit configuration.
 ///
 /// No global state, environment variables, clock, or storage are read implicitly.
 ///
 /// # Errors
 /// - [`SdkErrorCode::InvalidInput`] if configuration values violate I-JSON safe integer bounds,
-///   list limits, or contain empty identifiers.
+///   list or byte limits, or contain empty identifiers.
 /// - [`SdkErrorCode::CapabilityUnavailable`] if a D3/D4-blocked cryptographic capability is requested.
 pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
     if !is_safe_int(config.supported_major) || config.supported_major < 0 {
@@ -113,19 +134,40 @@ pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
             "known_critical_fields length exceeds limits.max_list_length",
         ));
     }
-    if config.known_critical_fields.iter().any(String::is_empty) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "known_critical_fields entries must be non-empty strings",
-        ));
-    }
     if config.capabilities.len() > max_list_length {
         return Err(SdkError::new(
             SdkErrorCode::InvalidInput,
             "capabilities length exceeds limits.max_list_length",
         ));
     }
-    for cap in &config.capabilities {
+    let supported_major = u64::try_from(config.supported_major).map_err(|_| {
+        SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "supported_major must be non-negative",
+        )
+    })?;
+    let handle = ClientHandle {
+        supported_major,
+        known_critical_fields: config.known_critical_fields,
+        capabilities: config.capabilities,
+        max_input_bytes,
+        max_list_length,
+    };
+    let mut budget = ByteBudget::new(&handle);
+    for label in handle
+        .known_critical_fields
+        .iter()
+        .chain(&handle.capabilities)
+    {
+        budget.charge(label)?;
+    }
+    if handle.known_critical_fields.iter().any(String::is_empty) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "known_critical_fields entries must be non-empty strings",
+        ));
+    }
+    for cap in &handle.capabilities {
         if cap.is_empty() {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidInput,
@@ -140,19 +182,7 @@ pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
             ));
         }
     }
-    let supported_major = u64::try_from(config.supported_major).map_err(|_| {
-        SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "supported_major must be non-negative",
-        )
-    })?;
-    Ok(ClientHandle {
-        supported_major,
-        known_critical_fields: config.known_critical_fields,
-        capabilities: config.capabilities,
-        max_input_bytes,
-        max_list_length,
-    })
+    Ok(handle)
 }
 
 /// Explicitly release a [`ClientHandle`]. In Rust, dropping the handle has the same effect.
@@ -174,7 +204,8 @@ pub fn policy_release(policy: PolicyHandle) {
 /// # Errors
 /// - [`SdkErrorCode::InvalidEncoding`] if `major`/`minor` are negative or outside I-JSON safe range,
 ///   or if any critical field label is empty.
-/// - [`SdkErrorCode::InvalidInput`] if `critical.len()` exceeds `max_list_length`.
+/// - [`SdkErrorCode::InvalidInput`] if `critical.len()` exceeds `max_list_length` or the
+///   labels exceed `max_input_bytes`.
 pub fn negotiate_version(
     handle: &ClientHandle,
     major: i64,
@@ -187,48 +218,22 @@ pub fn negotiate_version(
             "critical field list exceeds configured max_list_length",
         ));
     }
-    if !is_safe_int(major) || major < 0 || !is_safe_int(minor) || minor < 0 {
+    let mut budget = ByteBudget::new(handle);
+    for label in critical {
+        budget.charge(label)?;
+    }
+    let Ok((msg_major, msg_minor, crit_ids)) = decode_message_version(major, minor, critical)
+    else {
         return Err(SdkError::new(
             SdkErrorCode::InvalidEncoding,
-            "version major and minor must be non-negative I-JSON safe integers",
+            "version numbers must be non-negative I-JSON safe integers and critical field labels non-empty",
         ));
-    }
-    let msg_major = u64::try_from(major)
-        .map_err(|_| SdkError::new(SdkErrorCode::InvalidEncoding, "major must be non-negative"))?;
-    let msg_minor = u64::try_from(minor)
-        .map_err(|_| SdkError::new(SdkErrorCode::InvalidEncoding, "minor must be non-negative"))?;
-    let known: Vec<Identifier<'_>> = handle
-        .known_critical_fields
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let mut crit_ids = Vec::with_capacity(critical.len());
-    for &c in critical {
-        let Some(id) = Identifier::new(c) else {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidEncoding,
-                "critical field labels must be non-empty strings",
-            ));
-        };
-        crit_ids.push(id);
-    }
+    };
+    let known = identifiers(&handle.known_critical_fields);
     let local = LocalVersion::new(handle.supported_major, &known);
     let message = MessageVersion::new(msg_major, msg_minor, &crit_ids);
     let outcome = check_version_gate(&local, &message);
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["version_gate".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: None,
-        checks_passed,
-        mock: true,
-    })
+    Ok(gates::result(outcome, None, &["version_gate"]))
 }
 
 /// Struct-based convenience wrapper returning [`VersionDecision`] per `contract.v0.json`.
@@ -282,11 +287,13 @@ pub fn load_policy_document(
 /// - `protocol_major`: exact non-negative integer; if present and not equal to
 ///   `handle.supported_major()`, returns [`SdkErrorCode::UnsupportedVersion`].
 ///
+/// Any other member is rejected.
+///
 /// # Errors
 /// - [`SdkErrorCode::InvalidEncoding`] on invalid JSON, UTF-8 BOM, duplicate object keys,
 ///   non-object top-level, float/unsafe-integer literals, or wrong field types.
-/// - [`SdkErrorCode::InvalidInput`] on empty IDs, size/list limit overflow, or out-of-range
-///   `threshold` / `minimum_count` / `max_snapshot_age`.
+/// - [`SdkErrorCode::InvalidInput`] on unrecognized members, empty IDs, size/list limit
+///   overflow, or out-of-range `threshold` / `minimum_count` / `max_snapshot_age`.
 /// - [`SdkErrorCode::UnsupportedVersion`] if optional `protocol_major` disagrees with `handle`.
 pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHandle, SdkError> {
     if policy_json.len() > handle.max_input_bytes {
@@ -305,6 +312,12 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         return Err(SdkError::new(
             SdkErrorCode::InvalidEncoding,
             "policy document top-level value must be a JSON object",
+        ));
+    }
+    if !doc.has_only_keys(&POLICY_MEMBERS) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "policy document contains an unrecognized member",
         ));
     }
 
@@ -487,66 +500,86 @@ pub fn evaluate_policy(
 /// [`VerifierStatus::Continue`] on gate pass (never an authorization).
 ///
 /// # Errors
-/// Returns `Ok(VerificationResult)` for all well-typed inputs; malformed empty
+/// - [`SdkErrorCode::InvalidInput`] if the presented identifiers together exceed
+///   `max_input_bytes`.
+///
+/// Every input within that limit returns `Ok(VerificationResult)`; malformed empty
 /// presented identifiers map to `INVALID / INVALID_ENCODING` matching P02 fixtures.
 pub fn check_policy_binding(
-    _handle: &ClientHandle,
+    handle: &ClientHandle,
     policy: &PolicyHandle,
     presented: &PresentedBindingInput,
 ) -> Result<VerificationResult, SdkError> {
-    let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
-        Identifier::new(&policy.policy_id),
-        Identifier::new(&policy.domain_id),
-        Identifier::new(&policy.audience_id),
-    ) else {
-        return Err(SdkError::new(
+    let mut budget = ByteBudget::new(handle);
+    charge_binding(&mut budget, presented)?;
+    let ids = loaded_policy_ids(policy)?;
+    let outcome = match decode_binding(presented) {
+        Ok(binding) => core_check_policy_binding(&ids.verifier_policy(), &binding),
+        Err(Malformed) => Outcome::invalid(Reason::InvalidEncoding),
+    };
+    Ok(gates::result(
+        outcome,
+        Some(&policy.policy_id),
+        &["policy_binding"],
+    ))
+}
+
+fn loaded_policy_ids(policy: &PolicyHandle) -> Result<PolicyIds<'_>, SdkError> {
+    decode_policy(policy).map_err(|Malformed| {
+        SdkError::new(
             SdkErrorCode::InvalidInput,
             "loaded policy contains empty identifier",
-        ));
-    };
-    let suites: Vec<Identifier<'_>> = policy
-        .allowed_suites
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let (Some(p_pol), Some(p_dom), Some(p_suite), Some(p_aud)) = (
-        Identifier::new(&presented.policy_id),
-        Identifier::new(&presented.domain_id),
-        Identifier::new(&presented.suite_id),
-        Identifier::new(&presented.audience_id),
-    ) else {
-        return Ok(VerificationResult {
-            status: VerifierStatus::Invalid,
-            reason: Some(SdkErrorCode::InvalidEncoding),
-            policy_id: Some(policy.policy_id.clone()),
-            checks_passed: Vec::new(),
-            mock: true,
-        });
-    };
-    let verifier = VerifierPolicy::new(v_pol, v_dom, v_aud, &suites);
-    let binding = PresentedBinding::new(p_pol, p_dom, p_suite, p_aud);
-    let outcome = core_check_policy_binding(&verifier, &binding);
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["policy_binding".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
+        )
     })
 }
 
-struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized>(&'a S);
+fn charge_binding(
+    budget: &mut ByteBudget,
+    presented: &PresentedBindingInput,
+) -> Result<(), SdkError> {
+    budget.charge(&presented.policy_id)?;
+    budget.charge(&presented.domain_id)?;
+    budget.charge(&presented.suite_id)?;
+    budget.charge(&presented.audience_id)
+}
+
+/// Adapts a [`ReplayStore`] to the core's yes/no store and remembers a failed lookup.
+struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized> {
+    store: &'a S,
+    failed: Cell<bool>,
+}
+
+impl<'a, S: ReplayStore + ?Sized> ReplayStoreBridge<'a, S> {
+    fn new(store: &'a S) -> Self {
+        Self {
+            store,
+            failed: Cell::new(false),
+        }
+    }
+
+    /// Discard the core outcome if the store could not answer.
+    fn check_available(&self) -> Result<(), SdkError> {
+        if self.failed.get() {
+            return Err(SdkError::new(
+                SdkErrorCode::CapabilityUnavailable,
+                "replay store is unavailable",
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
     fn has_seen(&self, challenge: Identifier<'_>) -> bool {
-        self.0.has_seen(challenge.as_str())
+        match self.store.lookup(challenge.as_str()) {
+            ReplayLookup::Unseen => false,
+            ReplayLookup::Seen => true,
+            // Answer "seen" so the core cannot pass; the caller then gets an error.
+            ReplayLookup::Unavailable => {
+                self.failed.set(true);
+                true
+            }
+        }
     }
 }
 
@@ -557,7 +590,13 @@ impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
 ///
 /// # Errors
 /// Returns `Ok(VerificationResult)` with `INVALID / INVALID_ENCODING` if timestamps are
-/// outside I-JSON safe range / negative, `expires_at <= issued_at`, or `challenge_id` is empty.
+/// outside I-JSON safe range / negative, `expires_at <= issued_at`, `challenge_id` is empty,
+/// or the store reports [`ReplayStore::has_malformed_entry`].
+/// - [`SdkErrorCode::CapabilityUnavailable`] if the store answers
+///   [`ReplayLookup::Unavailable`]. The store is only consulted when every earlier
+///   freshness check passed.
+/// - [`SdkErrorCode::InvalidInput`] if the store reports more entries than `max_list_length`,
+///   or `challenge_id` plus [`ReplayStore::seen_bytes`] exceed `max_input_bytes`.
 pub fn check_freshness<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
@@ -573,50 +612,34 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
             "seen_challenges length exceeds configured max_list_length",
         ));
     }
+    let mut budget = ByteBudget::new(handle);
+    if let Some(seen_bytes) = store.seen_bytes() {
+        budget.charge_cost(seen_bytes)?;
+    }
+    budget.charge(&presentation.challenge_id)?;
 
-    let invalid_enc = || VerificationResult {
-        status: VerifierStatus::Invalid,
-        reason: Some(SdkErrorCode::InvalidEncoding),
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed: Vec::new(),
-        mock: true,
+    let invalid_enc = || {
+        gates::result(
+            Outcome::invalid(Reason::InvalidEncoding),
+            Some(&policy.policy_id),
+            &[],
+        )
     };
 
-    if !is_safe_int(now)
-        || !is_safe_int(presentation.issued_at)
-        || !is_safe_int(presentation.expires_at)
-        || !is_safe_int(presentation.snapshot_time)
-    {
+    if store.has_malformed_entry() {
         return Ok(invalid_enc());
     }
-    let (Some(now_inst), Some(iat), Some(exp), Some(snap), Some(cid)) = (
-        Instant::new(now),
-        Instant::new(presentation.issued_at),
-        Instant::new(presentation.expires_at),
-        Instant::new(presentation.snapshot_time),
-        Identifier::new(&presentation.challenge_id),
-    ) else {
+    let Ok((now, decoded)) = decode_freshness(presentation, now) else {
         return Ok(invalid_enc());
     };
-    let Some(pres) = Presentation::new(iat, exp, snap, cid) else {
-        return Ok(invalid_enc());
-    };
-    let bridge = ReplayStoreBridge(store);
-    let outcome = core_check_freshness(now_inst, &pres, policy.max_snapshot_age, &bridge);
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["freshness".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
-    })
+    let bridge = ReplayStoreBridge::new(store);
+    let outcome = core_check_freshness(now, &decoded, policy.max_snapshot_age, &bridge);
+    bridge.check_available()?;
+    Ok(gates::result(
+        outcome,
+        Some(&policy.policy_id),
+        &["freshness"],
+    ))
 }
 
 /// Apply one explicit lifecycle event to a state machine instance (`contract.v0.json#lifecycle_apply_event`).
@@ -632,14 +655,10 @@ pub fn lifecycle_apply_event(
     handle: &ClientHandle,
     event: &LifecycleEventInput,
 ) -> Result<LifecycleResult, SdkError> {
-    if event.current_state.len() > handle.max_input_bytes
-        || event.event.len() > handle.max_input_bytes
-    {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "lifecycle event field exceeds configured max_input_bytes",
-        ));
-    }
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(event.machine.as_str())?;
+    budget.charge(&event.current_state)?;
+    budget.charge(&event.event)?;
     lifecycle::apply_event(event)
 }
 
@@ -648,7 +667,8 @@ pub fn lifecycle_apply_event(
 /// Uses `DUPLICATE_AUTHORIZATION` for authorization double-consume to match `P05-lifecycle` verdicts.
 ///
 /// # Errors
-/// - [`SdkErrorCode::InvalidInput`] if `events.len()` exceeds `max_list_length`.
+/// - [`SdkErrorCode::InvalidInput`] if `events.len()` exceeds `max_list_length`, or the
+///   machine label plus events exceed `max_input_bytes`.
 pub fn lifecycle_replay(
     handle: &ClientHandle,
     machine: LifecycleMachine,
@@ -659,6 +679,11 @@ pub fn lifecycle_replay(
             SdkErrorCode::InvalidInput,
             "lifecycle event list exceeds configured max_list_length",
         ));
+    }
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(machine.as_str())?;
+    for event in events {
+        budget.charge(event)?;
     }
     lifecycle::replay_events(machine, events)
 }
@@ -711,6 +736,12 @@ pub fn conformance_run(
     profile: &str,
     fixture_json: &str,
 ) -> Result<ConformanceResult, SdkError> {
+    if profile.len() > handle.max_input_bytes {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "profile exceeds configured max_input_bytes",
+        ));
+    }
     conformance::run_fixture(handle, profile, fixture_json)
 }
 
@@ -755,13 +786,55 @@ pub fn conformance_run_bytes(
 /// [`VerifierStatus::Continue`] with `reason: None` and `mock: true` — NEVER
 /// [`VerifierStatus::Valid`]. Cryptographic checks remain blocked by D1/D3/D4.
 ///
+/// Rating provenance is not checked here; see [`evaluate_pipeline_with_provenance`].
+///
+/// The lifecycle gate checks that each trace is a legal path from the initial state. It
+/// does not judge whether the final state is eligible: a legal trace ending in a state
+/// such as `revoked` or `rejected` passes.
+///
 /// # Errors
-/// - [`SdkErrorCode::InvalidInput`] if list inputs exceed `handle.max_list_length()` or if
-///   the loaded policy contains an empty identifier.
+/// - [`SdkErrorCode::InvalidInput`] if list inputs or the lifecycle events of all traces
+///   together exceed `handle.max_list_length()`, if the caller strings together exceed
+///   `handle.max_input_bytes()`, or if the loaded policy contains an empty identifier.
+/// - [`SdkErrorCode::CapabilityUnavailable`] for a `snapshot` or `presentation` trace
+///   (blocker B15), or if the store answers [`ReplayLookup::Unavailable`].
 pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
     input: &PipelineInput,
+    store: &S,
+) -> Result<VerificationResult, SdkError> {
+    pipeline_inner(handle, policy, input, None, store)
+}
+
+/// [`evaluate_pipeline`] with the native-only provenance rule applied to the counted ratings
+/// (`spec/native-issuance-policy.md`, PROVISIONAL).
+///
+/// `provenance[i]` describes `input.ratings[i]`. The labels are caller-declared and are not
+/// proven; the result stays `mock: true` and is never [`VerifierStatus::Valid`].
+///
+/// The rule runs after the lifecycle gate and before the arithmetic gate: any non-native
+/// label yields `INVALID / INVALID_ELIGIBILITY`. A passing result lists `native_provenance`
+/// in `checks_passed`. A `provenance` length different from the ratings length yields
+/// `INVALID / INVALID_ENCODING`.
+///
+/// # Errors
+/// Returns the same errors as [`evaluate_pipeline`].
+pub fn evaluate_pipeline_with_provenance<S: ReplayStore + ?Sized>(
+    handle: &ClientHandle,
+    policy: &PolicyHandle,
+    input: &PipelineInput,
+    provenance: &[Provenance],
+    store: &S,
+) -> Result<VerificationResult, SdkError> {
+    pipeline_inner(handle, policy, input, Some(provenance), store)
+}
+
+fn pipeline_inner<S: ReplayStore + ?Sized>(
+    handle: &ClientHandle,
+    policy: &PolicyHandle,
+    input: &PipelineInput,
+    provenance: Option<&[Provenance]>,
     store: &S,
 ) -> Result<VerificationResult, SdkError> {
     if input.version.critical_fields.len() > handle.max_list_length {
@@ -776,13 +849,17 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             "lifecycle_traces length exceeds configured max_list_length",
         ));
     }
-    for trace in &input.lifecycle_traces {
-        if trace.events.len() > handle.max_list_length {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "lifecycle trace event list exceeds configured max_list_length",
-            ));
-        }
+    let total_events = input
+        .lifecycle_traces
+        .iter()
+        .try_fold(0_usize, |total, trace| {
+            total.checked_add(trace.events.len())
+        });
+    if total_events.is_none_or(|total| total > handle.max_list_length) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "lifecycle event count exceeds configured max_list_length",
+        ));
     }
     if input.ratings.len() > handle.max_list_length {
         return Err(SdkError::new(
@@ -798,89 +875,56 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             "seen_challenges length exceeds configured max_list_length",
         ));
     }
+    let mut budget = ByteBudget::new(handle);
+    for field in &input.version.critical_fields {
+        budget.charge(field)?;
+    }
+    charge_binding(&mut budget, &input.presented_binding)?;
+    budget.charge(&input.presentation.challenge_id)?;
+    if let Some(seen_bytes) = store.seen_bytes() {
+        budget.charge_cost(seen_bytes)?;
+    }
+    for trace in &input.lifecycle_traces {
+        budget.charge(trace.machine.as_str())?;
+        for event in &trace.events {
+            budget.charge(event)?;
+        }
+    }
 
-    let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
-        Identifier::new(&policy.policy_id),
-        Identifier::new(&policy.domain_id),
-        Identifier::new(&policy.audience_id),
-    ) else {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "loaded policy contains empty identifier",
-        ));
-    };
+    let ids = loaded_policy_ids(policy)?;
 
-    let invalid_enc = || VerificationResult {
-        status: VerifierStatus::Invalid,
-        reason: Some(SdkErrorCode::InvalidEncoding),
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed: Vec::new(),
-        mock: true,
+    let invalid_enc = || {
+        gates::result(
+            Outcome::invalid(Reason::InvalidEncoding),
+            Some(&policy.policy_id),
+            &[],
+        )
     };
 
     // 1. Validate version encoding (P06)
-    if !is_safe_int(input.version.major)
-        || input.version.major < 0
-        || !is_safe_int(input.version.minor)
-        || input.version.minor < 0
-    {
-        return Ok(invalid_enc());
-    }
-    let (Ok(msg_major), Ok(msg_minor)) = (
-        u64::try_from(input.version.major),
-        u64::try_from(input.version.minor),
-    ) else {
+    let labels: Vec<&str> = input
+        .version
+        .critical_fields
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let Ok((msg_major, msg_minor, critical)) =
+        decode_message_version(input.version.major, input.version.minor, &labels)
+    else {
         return Ok(invalid_enc());
     };
-    let known: Vec<Identifier<'_>> = handle
-        .known_critical_fields
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let mut critical = Vec::with_capacity(input.version.critical_fields.len());
-    for field in &input.version.critical_fields {
-        let Some(id) = Identifier::new(field.as_str()) else {
-            return Ok(invalid_enc());
-        };
-        critical.push(id);
-    }
+    let known = identifiers(&handle.known_critical_fields);
 
     // 2. Validate policy binding encoding (P02)
-    let suites: Vec<Identifier<'_>> = policy
-        .allowed_suites
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let (Some(p_pol), Some(p_dom), Some(p_suite), Some(p_aud)) = (
-        Identifier::new(&input.presented_binding.policy_id),
-        Identifier::new(&input.presented_binding.domain_id),
-        Identifier::new(&input.presented_binding.suite_id),
-        Identifier::new(&input.presented_binding.audience_id),
-    ) else {
+    let Ok(presented_binding) = decode_binding(&input.presented_binding) else {
         return Ok(invalid_enc());
     };
 
     // 3. Validate freshness & replay-store encoding (P02)
-    if store.has_seen("") {
+    if store.has_malformed_entry() {
         return Ok(invalid_enc());
     }
-    if !is_safe_int(input.now)
-        || !is_safe_int(input.presentation.issued_at)
-        || !is_safe_int(input.presentation.expires_at)
-        || !is_safe_int(input.presentation.snapshot_time)
-    {
-        return Ok(invalid_enc());
-    }
-    let (Some(now), Some(iat), Some(exp), Some(snap), Some(cid)) = (
-        Instant::new(input.now),
-        Instant::new(input.presentation.issued_at),
-        Instant::new(input.presentation.expires_at),
-        Instant::new(input.presentation.snapshot_time),
-        Identifier::new(&input.presentation.challenge_id),
-    ) else {
-        return Ok(invalid_enc());
-    };
-    let Some(presentation) = Presentation::new(iat, exp, snap, cid) else {
+    let Ok((now, presentation)) = decode_freshness(&input.presentation, input.now) else {
         return Ok(invalid_enc());
     };
 
@@ -899,6 +943,9 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         .iter()
         .any(|r| !is_safe_int(*r) || !(SCALE_MIN..=SCALE_MAX).contains(r))
     {
+        return Ok(invalid_enc());
+    }
+    if provenance.is_some_and(|p| p.len() != input.ratings.len()) {
         return Ok(invalid_enc());
     }
 
@@ -921,44 +968,39 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         }
     }
 
+    // The core runs these after its own gates and stops at the first rejection, so
+    // provenance follows lifecycle and precedes arithmetic.
+    if let Some(labels) = provenance {
+        lifecycle_outcomes.push(check_native_provenance(
+            labels.iter().map(|&p| core_provenance(p)),
+        ));
+    }
+
     let verifier_input = VerifierGateInput {
         local_version: LocalVersion::new(handle.supported_major, &known),
         message_version: MessageVersion::new(msg_major, msg_minor, &critical),
-        verifier_policy: VerifierPolicy::new(v_pol, v_dom, v_aud, &suites),
-        presented_binding: PresentedBinding::new(p_pol, p_dom, p_suite, p_aud),
+        verifier_policy: ids.verifier_policy(),
+        presented_binding,
         now,
         presentation,
         max_snapshot_age: policy.max_snapshot_age,
     };
-    let bridge = ReplayStoreBridge(store);
+    let bridge = ReplayStoreBridge::new(store);
     let outcome = check_noncrypto_pipeline(&verifier_input, &bridge, lifecycle_outcomes, || {
         evaluate(&input.ratings, policy.threshold, policy.minimum_count)
     });
+    bridge.check_available()?;
 
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        let mut passed = vec![
-            "version_gate".to_owned(),
-            "policy_binding".to_owned(),
-            "freshness".to_owned(),
-        ];
-        if !input.lifecycle_traces.is_empty() {
-            passed.push("lifecycle".to_owned());
-        }
-        passed.push("mock_r0_arithmetic".to_owned());
-        passed
-    } else {
-        Vec::new()
-    };
+    let mut passed = vec!["version_gate", "policy_binding", "freshness"];
+    if !input.lifecycle_traces.is_empty() {
+        passed.push("lifecycle");
+    }
+    if provenance.is_some() {
+        passed.push("native_provenance");
+    }
+    passed.push("mock_r0_arithmetic");
 
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
-    })
+    Ok(gates::result(outcome, Some(&policy.policy_id), &passed))
 }
 
 /// Evaluate CR-COM-001 message expiry and evidence retention rules (`CR-COM-retention`, PROVISIONAL).
@@ -969,10 +1011,13 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
 /// Never emits [`VerifierStatus::Valid`].
 ///
 /// # Errors
-/// Returns `Ok(RetentionResult)` for all typed inputs; out-of-range I-JSON safe integers
+/// - [`SdkErrorCode::InvalidInput`] if the record class and action labels together exceed
+///   `max_input_bytes`.
+///
+/// Every other typed input returns `Ok(RetentionResult)`; out-of-range I-JSON safe integers
 /// map to `INVALID / INVALID_ENCODING` matching `CR-COM-retention` fixtures.
 pub fn evaluate_retention(
-    _handle: &ClientHandle,
+    handle: &ClientHandle,
     input: &RetentionInput,
 ) -> Result<RetentionResult, SdkError> {
     let invalid_enc = || RetentionResult {
@@ -981,6 +1026,9 @@ pub fn evaluate_retention(
         state: None,
         mock: true,
     };
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(input.record_class.as_str())?;
+    budget.charge(input.requested_action.as_str())?;
     if !is_safe_int(input.sent_at)
         || !is_safe_int(input.now)
         || input.read_at.is_some_and(|r| !is_safe_int(r))
@@ -1032,13 +1080,23 @@ pub fn evaluate_retention(
     })
 }
 
+fn core_provenance(provenance: Provenance) -> CoreProvenance {
+    match provenance {
+        Provenance::Native => CoreProvenance::Native,
+        Provenance::Imported => CoreProvenance::Imported,
+        Provenance::Legacy => CoreProvenance::Legacy,
+        Provenance::External => CoreProvenance::External,
+        Provenance::Wrapped => CoreProvenance::Wrapped,
+    }
+}
+
 /// Evaluate `P11-diversity-confidence` candidate relationship-diversity metrics and
 /// native-issuance eligibility (`spec/relationship-diversity-confidence.md`,
 /// `spec/native-issuance-policy.md`, PROVISIONAL).
 ///
 /// Delegates to `cipherrep-reputation::evaluate_diversity`. Enforces configured
 /// [`ResourceLimits::max_list_length`] on `contributions.len()` and
-/// [`ResourceLimits::max_input_bytes`] on `counterparty_id` byte lengths (per entry and total).
+/// [`ResourceLimits::max_input_bytes`] on the total `counterparty_id` and provenance label bytes.
 ///
 /// **Non-overclaim invariant:** Candidate metrics (`U`, `R_k`, `D`, `T`) are NOT calibrated
 /// fraud probabilities and NEVER prove non-collusion. Passing evaluations return
@@ -1046,7 +1104,7 @@ pub fn evaluate_retention(
 ///
 /// # Errors
 /// - [`SdkErrorCode::InvalidInput`] if `contributions.len()` exceeds `handle.max_list_length()`
-///   or if `counterparty_id` bytes exceed `handle.max_input_bytes()`.
+///   or if identifier and provenance label bytes exceed `handle.max_input_bytes()`.
 pub fn evaluate_diversity(
     handle: &ClientHandle,
     contributions: &[DiversityContribution],
@@ -1058,28 +1116,10 @@ pub fn evaluate_diversity(
             "contributions length exceeds configured max_list_length",
         ));
     }
-    let mut total_id_bytes: usize = 0;
+    let mut budget = ByteBudget::new(handle);
     for contrib in contributions {
-        let len = contrib.counterparty_id.len();
-        if len > handle.max_input_bytes {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "counterparty_id exceeds configured max_input_bytes",
-            ));
-        }
-        let Some(next_total) = total_id_bytes.checked_add(len) else {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "total contribution input bytes exceed configured max_input_bytes",
-            ));
-        };
-        if next_total > handle.max_input_bytes {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "total contribution input bytes exceed configured max_input_bytes",
-            ));
-        }
-        total_id_bytes = next_total;
+        budget.charge(&contrib.counterparty_id)?;
+        budget.charge(contrib.provenance.as_str())?;
     }
 
     let invalid_enc = || DiversityResult {
@@ -1115,13 +1155,7 @@ pub fn evaluate_diversity(
         if !is_safe_int(contrib.rating) {
             return Ok(invalid_enc());
         }
-        let core_prov = match contrib.provenance {
-            Provenance::Native => CoreProvenance::Native,
-            Provenance::Imported => CoreProvenance::Imported,
-            Provenance::Legacy => CoreProvenance::Legacy,
-            Provenance::External => CoreProvenance::External,
-            Provenance::Wrapped => CoreProvenance::Wrapped,
-        };
+        let core_prov = core_provenance(contrib.provenance);
         core_contribs.push(CoreDiversityContribution {
             counterparty_id: contrib.counterparty_id.as_str(),
             rating: contrib.rating,

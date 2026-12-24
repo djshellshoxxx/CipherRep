@@ -1,7 +1,7 @@
 //! Policy binding (P02). Provisional check order: suite, domain, policy, audience.
 
 use crate::ident::Identifier;
-use cipherrep_types::{Outcome, Reason, Status};
+use cipherrep_types::{Outcome, Reason};
 
 /// Verifier-selected policy. Authoritative; presentation values must match it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,15 +64,15 @@ pub fn check_policy_binding(
     presented: &PresentedBinding<'_>,
 ) -> Outcome {
     if !verifier.allowed_suites.contains(&presented.suite_id) {
-        return Outcome::new(Status::Unsupported, Some(Reason::UnsupportedSuite));
+        return Outcome::rejected(Reason::UnsupportedSuite);
     }
     if presented.domain_id != verifier.domain_id || presented.policy_id != verifier.policy_id {
-        return Outcome::invalid(Reason::PolicyMismatch);
+        return Outcome::rejected(Reason::PolicyMismatch);
     }
     if presented.audience_id != verifier.audience_id {
-        return Outcome::invalid(Reason::AudienceMismatch);
+        return Outcome::rejected(Reason::AudienceMismatch);
     }
-    Outcome::new(Status::Continue, None)
+    Outcome::continue_()
 }
 
 #[cfg(test)]

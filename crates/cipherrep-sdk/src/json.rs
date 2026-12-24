@@ -56,6 +56,15 @@ impl JsonValue {
             _ => None,
         }
     }
+
+    /// True if `self` is an object whose member names are all in `allowed`.
+    #[must_use]
+    pub(crate) fn has_only_keys(&self, allowed: &[&str]) -> bool {
+        match self {
+            Self::Object(entries) => entries.iter().all(|(k, _)| allowed.contains(&k.as_str())),
+            _ => false,
+        }
+    }
 }
 
 /// Parse UTF-8 JSON under strict I-JSON rules (rejects BOM, duplicate keys, trailing data).

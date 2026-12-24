@@ -51,11 +51,11 @@ pub fn check_verifier_pipeline<S: ChallengeStore + ?Sized>(
     store: &S,
 ) -> Outcome {
     let version = check_version_gate(&input.local_version, &input.message_version);
-    if version.status != Status::Continue || version.reason.is_some() {
+    if version != Outcome::continue_() {
         return version;
     }
     let policy = check_policy_binding(&input.verifier_policy, &input.presented_binding);
-    if policy.status != Status::Continue || policy.reason.is_some() {
+    if policy != Outcome::continue_() {
         return policy;
     }
     check_freshness(
@@ -92,22 +92,23 @@ where
     A: FnOnce() -> Outcome,
 {
     let verifier_outcome = check_verifier_pipeline(verifier, store);
-    if verifier_outcome.status != Status::Continue || verifier_outcome.reason.is_some() {
+    if verifier_outcome != Outcome::continue_() {
         return verifier_outcome;
     }
     for gate in lifecycle_gates {
-        match (gate.status, gate.reason) {
-            (Status::Continue, None) => {}
-            (Status::Valid, _) | (Status::Continue, Some(_)) => {
-                return Outcome::invalid(Reason::InvalidEncoding);
+        match gate.status {
+            Status::Continue if gate.is_well_formed() => {}
+            // A lifecycle gate may not claim VALID or attach a reason to a pass.
+            Status::Valid | Status::Continue => {
+                return Outcome::rejected(Reason::InvalidEncoding);
             }
             _ => return gate,
         }
     }
     let arith = arithmetic_gate();
-    match (arith.status, arith.reason) {
-        (Status::Valid | Status::Continue, None) => Outcome::new(Status::Continue, None),
-        (Status::Valid | Status::Continue, Some(_)) => Outcome::invalid(Reason::InvalidEncoding),
+    match arith.status {
+        Status::Valid | Status::Continue if arith.is_well_formed() => Outcome::continue_(),
+        Status::Valid | Status::Continue => Outcome::rejected(Reason::InvalidEncoding),
         _ => arith,
     }
 }

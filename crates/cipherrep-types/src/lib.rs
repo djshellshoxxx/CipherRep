@@ -130,7 +130,35 @@ vocab_enum! {
     }
 }
 
-/// A status with an optional reason. Reason is absent for VALID.
+impl Reason {
+    /// Status this reason is reported with, following `sdk/contracts/contract.v0.json`
+    /// (PROVISIONAL; the authoritative table is an open decision). `None` where the
+    /// contract assigns no status.
+    #[must_use]
+    pub const fn provisional_status(self) -> Option<Status> {
+        match self {
+            Self::InvalidEncoding
+            | Self::InvalidSignature
+            | Self::InvalidProof
+            | Self::InvalidEligibility
+            | Self::AggregateMismatch
+            | Self::PolicyMismatch
+            | Self::DuplicateAuthorization
+            | Self::InvalidTransition
+            | Self::AudienceMismatch
+            | Self::NotYetValid
+            | Self::ReplayedChallenge => Some(Status::Invalid),
+            Self::UnsupportedVersion | Self::UnsupportedCriticalField | Self::UnsupportedSuite => {
+                Some(Status::Unsupported)
+            }
+            Self::ExpiredPresentation | Self::StaleSnapshot => Some(Status::Stale),
+            Self::TrustDataUnavailable => Some(Status::Indeterminate),
+            Self::IncompleteSnapshot | Self::RevokedCredential => None,
+        }
+    }
+}
+
+/// A status with an optional reason. Reason is absent for VALID and CONTINUE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Outcome {
     /// Primary status.
@@ -150,6 +178,29 @@ impl Outcome {
     #[must_use]
     pub const fn valid() -> Self {
         Self::new(Status::Valid, None)
+    }
+
+    /// CONTINUE with no reason: a gate did not reject.
+    #[must_use]
+    pub const fn continue_() -> Self {
+        Self::new(Status::Continue, None)
+    }
+
+    /// Rejection for `reason` with its [`Reason::provisional_status`], or INVALID
+    /// where none is assigned.
+    #[must_use]
+    pub const fn rejected(reason: Reason) -> Self {
+        let status = match reason.provisional_status() {
+            Some(status) => status,
+            None => Status::Invalid,
+        };
+        Self::new(status, Some(reason))
+    }
+
+    /// True if the reason is absent exactly when the status is VALID or CONTINUE.
+    #[must_use]
+    pub const fn is_well_formed(&self) -> bool {
+        matches!(self.status, Status::Valid | Status::Continue) == self.reason.is_none()
     }
 
     /// INVALID with the given reason.
@@ -175,6 +226,31 @@ mod tests {
         for &r in Reason::ALL {
             assert_eq!(r.as_str().parse::<Reason>(), Ok(r));
         }
+    }
+
+    #[test]
+    fn every_reason_builds_a_well_formed_rejection() {
+        for &r in Reason::ALL {
+            let outcome = Outcome::rejected(r);
+            assert!(outcome.is_well_formed(), "{r}");
+            assert_eq!(outcome.reason, Some(r));
+            assert_eq!(
+                outcome.status,
+                r.provisional_status().unwrap_or(Status::Invalid)
+            );
+            assert_ne!(outcome.status, Status::Valid);
+            assert_ne!(outcome.status, Status::Continue);
+        }
+    }
+
+    #[test]
+    fn passing_statuses_are_well_formed_only_without_a_reason() {
+        assert!(Outcome::valid().is_well_formed());
+        assert!(Outcome::continue_().is_well_formed());
+        for status in [Status::Valid, Status::Continue] {
+            assert!(!Outcome::new(status, Some(Reason::PolicyMismatch)).is_well_formed());
+        }
+        assert!(!Outcome::new(Status::Invalid, None).is_well_formed());
     }
 
     #[test]

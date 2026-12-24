@@ -1,0 +1,32 @@
+# Isolated deterministic CBOR encoding experiment (DR-0006 section 8).
+# Standalone `[workspace]` keeps it out of the root noncryptographic Cargo workspace.
+# Qualification status: experimental-unqualified. Owner gate D4 is open and this does not decide it.
+
+[workspace]
+
+[package]
+name = "cipherrep-dcbor"
+description = "Isolated deterministic CBOR encoding experiment for DR-0006 section 8 (experimental-unqualified, does not decide D4)."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+# owner has not selected a license
+license = "UNLICENSED"
+publish = false
+
+# No dependencies of any kind; tests/vectors.rs checks the lock file.
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

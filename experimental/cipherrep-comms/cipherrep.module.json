@@ -1,67 +1,111 @@
 {
-  "schemaVersion": "0.1.0-draft",
-  "moduleId": "cipherrep-comms",
-  "path": "experimental/cipherrep-comms",
-  "qualification": "experimental-unqualified",
-  "specificationRef": "CR-COM-001",
-  "ownerGates": [
-    "D3"
+  "manifestVersion": 1,
+  "id": "cipherrep-comms",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "src/lib.rs"
   ],
-  "workspaceIsolation": {
-    "standaloneCargoWorkspace": true,
-    "includedInRootWorkspace": false,
-    "rootWorkspaceMustRemainZeroCrypto": true
+  "dependencies": {
+    "workspace": [],
+    "external": [
+      {
+        "name": "aes",
+        "version": "0.8.4",
+        "kind": "runtime"
+      },
+      {
+        "name": "aes-gcm",
+        "version": "0.10.3",
+        "kind": "runtime"
+      },
+      {
+        "name": "chacha20poly1305",
+        "version": "0.10.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "ghash",
+        "version": "0.5.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "hkdf",
+        "version": "0.12.4",
+        "kind": "runtime"
+      },
+      {
+        "name": "hmac",
+        "version": "0.12.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "poly1305",
+        "version": "0.8.0",
+        "kind": "runtime"
+      },
+      {
+        "name": "polyval",
+        "version": "0.6.2",
+        "kind": "runtime"
+      },
+      {
+        "name": "rand_core",
+        "version": "0.6.4",
+        "kind": "runtime"
+      },
+      {
+        "name": "sha2",
+        "version": "0.10.9",
+        "kind": "runtime"
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "x25519-dalek",
+        "version": "2.0.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "zeroize",
+        "version": "1.9.2",
+        "kind": "runtime"
+      }
+    ]
   },
-  "securityPosture": {
-    "productionReady": false,
-    "independentCryptographicAudit": false,
-    "customCryptographicPrimitives": false,
-    "forbidsUnsafeCode": true,
-    "zeroizeOnDrop": true,
-    "constantTimeSecretComparisons": true,
-    "failClosedNegotiation": true,
-    "plaintextFallbackPermitted": false,
-    "evidenceSeparationEnforced": true
-  },
-  "suites": [
-    {
-      "id": "cipherrep.comms.xchacha20poly1305-x25519-hkdf-sha256.v0-exp",
-      "wireId": 1,
-      "forwardSecret": true,
-      "default": true
-    },
-    {
-      "id": "cipherrep.comms.aes256gcm-x25519-hkdf-sha256.v0-exp",
-      "wireId": 2,
-      "forwardSecret": true,
-      "default": false
-    },
-    {
-      "id": "cipherrep.comms.static-psk-xchacha20poly1305.v0-exp",
-      "wireId": 3,
-      "forwardSecret": false,
-      "default": false,
-      "requiresExplicitPolicyOptIn": true,
-      "downgradeFromForwardSecretForbidden": true
-    }
+  "capabilities": [
+    "crypto",
+    "entropy"
   ],
-  "features": {
-    "default": [],
-    "os-rng": "Optional OS randomness adapter via rand_core::OsRng (disabled by default to preserve deterministic RNG injection).",
-    "experimental-otp-research": "Strictly gated, UNQUALIFIED research-only authenticated one-time pad skeleton (disabled by default)."
-  },
-  "externalCryptographicLibraries": [
-    "chacha20poly1305",
-    "aes-gcm",
-    "x25519-dalek",
-    "hkdf",
-    "sha2",
-    "hmac",
-    "zeroize",
-    "subtle",
-    "rand_core"
+  "targets": [
+    "rust"
   ],
+  "build": {
+    "command": "cargo build --manifest-path experimental/cipherrep-comms/Cargo.toml --locked",
+    "deterministic": false
+  },
+  "test": {
+    "command": "cargo test --manifest-path experimental/cipherrep-comms/Cargo.toml --all-features --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ]
+  },
+  "consumerExample": null,
   "license": "UNLICENSED",
-  "noticesFile": "experimental/cipherrep-comms/THIRD-PARTY-NOTICES.md",
-  "securityStatusFile": "experimental/cipherrep-comms/SECURITY_STATUS.md"
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "key-material"
+  ],
+  "qualification": "experimental-unqualified"
 }

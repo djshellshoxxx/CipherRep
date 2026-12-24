@@ -57,14 +57,15 @@ function translate(action) {
   }
 }
 
-const OPTIONAL = ['criticalFields', 'knownCriticalFields', 'lifecycleTraces', 'readAt'];
+// The members Rust may find absent (crates/cipherrep-wasm). An absent one skips its check.
+const OPTIONAL = ['knownCriticalFields', 'lifecycleTraces', 'readAt', 'ttl'];
 
 // JSON leaves out functions and members that are not own, and writes NaN, Infinity and an invalid
-// date as null. Rust reads all of these as absent and skips the check. So an optional member is
-// copied in, and the rest is sent as false: no request member is a boolean, false is refused.
+// date as null, which reads as absent. An optional member is therefore copied in, and a value that
+// JSON cannot carry is sent as false: no request member is a boolean, so Rust refuses it.
 function keepMeaning(key, value) {
   const plain = value instanceof Number ? value.valueOf() : value;
-  if (typeof plain === 'function' || typeof plain === 'symbol') return false;
+  if (typeof plain === 'function' || typeof plain === 'symbol') return OPTIONAL.includes(key) ? false : undefined;
   if (typeof plain === 'number') return Number.isFinite(plain) ? plain : false;
   if (plain === null) return this[key] === null ? null : false;
   if (typeof plain !== 'object' || Array.isArray(plain)) return plain;

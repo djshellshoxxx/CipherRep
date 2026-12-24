@@ -872,9 +872,12 @@ describe("binding decode limits", () => {
     handle.free();
   });
 
-  it("does not drop an optional member that JSON would leave out", () => {
+  it("judges an optional member that JSON would leave out", () => {
     const handle = init(DEFAULT_CONFIG);
     const policy = loadPolicy(handle, SAMPLE_POLICY);
+    const pipeline = (input) => evaluatePipeline(handle, policy, input).status;
+    const retention = (input) => evaluateRetention(handle, input).state;
+    const config = (input) => { init(input).free(); return "made"; };
     const request = {
       version: { major: 1, minor: 0, criticalFields: [] },
       presentedBinding: { policyId: "market-trade-v1", domainId: "marketplace.trade", suiteId: "suite-a", audienceId: "verifier-1" },
@@ -882,33 +885,62 @@ describe("binding decode limits", () => {
       now: 1500,
       ratings: Array(20).fill(95),
     };
-    const run = (input) => evaluatePipeline(handle, policy, input);
-    const traces = (...events) => [{ machine: "authorization", events }];
-    const twice = traces("issued", "consumed", "consumed");
-    class Request {
-      #traces;
-      constructor(list) { Object.assign(this, request); this.#traces = list; }
-      get lifecycleTraces() { return this.#traces; }
-    }
-    assert.equal(run(request).status, "CONTINUE");
-    assert.deepEqual(run(new Request(traces("issued"))), run({ ...request, lifecycleTraces: traces("issued") }));
-    assert.equal(run(new Request(undefined)).status, "CONTINUE");
-    for (const [name, input] of Object.entries({
-      own: { ...request, lifecycleTraces: twice },
-      getter: new Request(twice),
-      inherited: Object.assign(Object.create({ lifecycleTraces: twice }), request),
-      hidden: Object.defineProperty({ ...request }, "lifecycleTraces", { value: twice }),
-    })) assert.equal(run(input).reason, "DUPLICATE_AUTHORIZATION", name);
-    for (const lifecycleTraces of [() => twice, Symbol("traces")]) {
-      assert.equal(run({ ...request, lifecycleTraces }).reason, "INVALID_ENCODING");
+    const message = { recordClass: "conversational_message", sentAt: 0, now: 100, requestedAction: "evaluate" };
+    const attempt = (call, input) => { try { return call(input); } catch (error) { return error.code; } };
+
+    // name: [call, input without the member, path of its object, a value that must be judged]
+    const optional = {
+      knownCriticalFields: [config, { supportedMajor: 1, capabilities: [], limits: DEFAULT_CONFIG.limits }, [], [7]],
+      lifecycleTraces: [pipeline, request, [], [{ machine: "authorization", events: ["issued", "consumed", "consumed"] }]],
+      readAt: [retention, { ...message, policy: { mode: "after_read", ttl: 1 } }, [], 5],
+      ttl: [retention, { ...message, policy: { mode: "no_expiry" } }, ["policy"], 5],
+    };
+    const place = (input, path, make) => (path.length ? { ...input, [path[0]]: make(input[path[0]]) } : make(input));
+    for (const [name, [call, input, path, value]] of Object.entries(optional)) {
+      const run = (make) => attempt(call, place(input, path, make));
+      const judged = run((o) => ({ ...o, [name]: value }));
+      assert.notEqual(judged, run((o) => o), name);
+      class Getter { constructor(o) { Object.assign(this, o); } get [name]() { return value; } }
+      assert.equal(run((o) => new Getter(o)), judged, `${name} from a getter`);
+      assert.equal(run((o) => Object.assign(Object.create({ [name]: value }), o)), judged, `${name} inherited`);
+      assert.equal(run((o) => Object.defineProperty({ ...o }, name, { value })), judged, `${name} not enumerable`);
+      const refused = run((o) => ({ ...o, [name]: false }));
+      for (const wrong of [() => value, Symbol(name), new Date("x"), new Number(NaN)]) {
+        assert.equal(run((o) => ({ ...o, [name]: wrong })), refused, `${name}: ${String(wrong)}`);
+      }
+      // Members that are not data stay ignored, and an absent member stays absent.
+      assert.equal(run((o) => ({ ...o, [name]: undefined, helper: () => value })), run((o) => o), name);
     }
 
-    const message = { recordClass: "conversational_message", policy: { mode: "after_read", ttl: 1 }, sentAt: 0, now: 100, requestedAction: "evaluate" };
-    const read = Object.assign(Object.create({ readAt: 5 }), message);
-    assert.equal(evaluateRetention(handle, read).state, "expired_purge_eligible");
-    for (const readAt of [new Date("x"), new Date(5), new Number(NaN), () => 5]) {
-      assert.equal(evaluateRetention(handle, { ...message, readAt }).reason, "INVALID_ENCODING", String(readAt));
+    // No other member may be left out. A new optional member has to join the list in index.mjs.
+    const full = [
+      [config, { ...DEFAULT_CONFIG, knownCriticalFields: [] }],
+      [pipeline, { ...request, lifecycleTraces: [{ machine: "authorization", events: ["issued"] }] }],
+      [retention, { ...message, readAt: 5, policy: { mode: "after_read", ttl: 200 } }],
+      [retention, { ...message, readAt: 5, policy: { mode: "no_expiry", ttl: 0 } }],
+      [(input) => checkPolicyBinding(handle, policy, input).status, request.presentedBinding],
+      [(input) => checkFreshness(handle, policy, input, 1500, []).status, request.presentation],
+      [(input) => evaluateDiversity(handle, input).status, {
+        contributions: [{ counterpartyId: "cp-a", rating: 90, provenance: "native" }],
+        policy: { minUniqueCounterparties: 1, repeatK: 2, minRepeatCounterparties: 0, perCounterpartyCap: 1, minSaturatedDepth: 1, minTotalRatings: 1 },
+      }],
+    ];
+    const free = new Set();
+    for (const [call, input] of full) {
+      const passed = call(input);
+      const visit = (node) => {
+        for (const key of Object.keys(node)) {
+          const value = node[key];
+          delete node[key];
+          if (attempt(call, copy) === passed) free.add(key);
+          node[key] = value;
+          if (value && typeof value === "object") visit(value);
+        }
+      };
+      const copy = structuredClone(input);
+      visit(copy);
     }
+    assert.deepEqual([...free].sort(), Object.keys(optional));
     policy.free();
     handle.free();
   });

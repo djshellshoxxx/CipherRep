@@ -472,6 +472,11 @@ impl FsSession {
     /// Generates fresh X25519 ephemeral entropy, mixes it into `root_key`, replaces the sending
     /// chain key, increments `send_epoch`, and immediately zeroizes the previous DH secret,
     /// root key, and sending chain key.
+    ///
+    /// The peer has to receive at least one message of every epoch. Calling this again before a
+    /// message of the current epoch arrived ends the session: neither side can decrypt new messages
+    /// of the other after that. [`crate::OfflineQueue::peer_reaches_current_epoch`] covers the case
+    /// where messages of the current epoch are queued and may expire.
     pub fn ratchet_dh_step<R: RngCore + CryptoRng>(
         &mut self,
         rng: &mut R,

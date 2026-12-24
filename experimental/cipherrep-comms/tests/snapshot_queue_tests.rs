@@ -6,8 +6,12 @@ mod common;
 
 use cipherrep_comms::CommsError;
 use cipherrep_comms::aead::{DEFAULT_PADDING_BLOCK_SIZE, SecretKey};
-use cipherrep_comms::queue::{OfflineQueue, QueuedEnvelope, QueuedPayload};
-use cipherrep_comms::ratchet::{FsSession, RatchetKeyPair, StaticPskSession};
+use cipherrep_comms::queue::{
+    MAX_EXPIRING_RATCHET_GAP, OfflineQueue, QueuedEnvelope, QueuedPayload,
+};
+use cipherrep_comms::ratchet::{
+    FsSession, MAX_SKIPPED_KEYS, RatchetKeyPair, RatchetMessage, StaticPskSession,
+};
 use cipherrep_comms::retention::{
     EvidenceId, EvidenceLedger, MessageId, ReputationEvidenceRecord, RetentionPolicy,
     VaultCompartment,
@@ -1224,7 +1228,8 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
     assert_eq!(big_q.current_total_bytes(), 0);
 
     // 2. Total byte cap (max_total_bytes) enforced independently of entry count!
-    //    Each 64-byte padded message has ciphertext length = 64 + 16 = 80 bytes.
+    //    Each 64-byte padded message has ciphertext length = 64 + 16 = 80 bytes, and the 5-byte
+    //    sender ID counts as well.
     let m1 = alice.encrypt(
         b"msg-one",
         RetentionPolicy::AfterSend { ttl_secs: 30 },
@@ -1255,7 +1260,7 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
         Err(CommsError::QueueFull)
     );
 
-    // Budget = 128 bytes: fits m1 (80 B) but rejects m2 (80 + 80 = 160 B > 128 B).
+    // Budget = 128 bytes: fits m1 (85 B) but rejects m2 (85 + 85 = 170 B > 128 B).
     let mut bounded = OfflineQueue::with_limits(10, 128);
     assert_eq!(bounded.max_total_bytes(), 128);
     assert_eq!(bounded.current_total_bytes(), 0);
@@ -1264,7 +1269,7 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
     let id2 = MessageId([0xD4u8; 16]);
     let id3 = MessageId([0xD5u8; 16]);
     bounded.enqueue_ratchet(id1, m1.clone(), 1_000)?;
-    assert_eq!(bounded.current_total_bytes(), 80);
+    assert_eq!(bounded.current_total_bytes(), 85);
 
     // Duplicate ID still reports DuplicateMessageId even when bytes would exceed budget.
     assert_eq!(
@@ -1277,15 +1282,15 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
         Err(CommsError::QueueFull)
     );
     assert_eq!(bounded.len(), 1);
-    assert_eq!(bounded.current_total_bytes(), 80);
+    assert_eq!(bounded.current_total_bytes(), 85);
 
-    // Pruning expired m1 reclaims its 80 bytes -> m2 now fits!
+    // Pruning expired m1 reclaims its 85 bytes -> m2 now fits!
     assert_eq!(bounded.prune_expired(1_030), 1);
     assert_eq!(bounded.current_total_bytes(), 0);
     bounded.enqueue_ratchet(id2, m2, 1_000)?;
-    assert_eq!(bounded.current_total_bytes(), 80);
+    assert_eq!(bounded.current_total_bytes(), 85);
 
-    // Popping m2 reclaims its 80 bytes -> m3 now fits!
+    // Popping m2 reclaims its 85 bytes -> m3 now fits!
     let popped = bounded
         .pop_next_deliverable(1_030)
         .ok_or(CommsError::MessageNotFound)?;
@@ -1294,7 +1299,7 @@ fn offline_queue_rejects_oversized_ciphertext_and_enforces_max_total_bytes()
     drop(popped);
 
     bounded.enqueue_ratchet(id3, m3, 1_000)?;
-    assert_eq!(bounded.current_total_bytes(), 80);
+    assert_eq!(bounded.current_total_bytes(), 85);
     Ok(())
 }
 
@@ -1547,5 +1552,381 @@ fn version_0_snapshots_are_rejected() -> Result<(), CommsError> {
         EvidenceLedger::import_snapshot(&old_evidence, &backup_key, 1, 0).err(),
         Some(CommsError::UnsupportedProtocolVersion)
     );
+    Ok(())
+}
+
+#[test]
+fn offline_queue_counts_sender_id_and_rejects_undeliverable_metadata() -> Result<(), CommsError> {
+    let (mut alice, _bob, mut rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x7D)?;
+    let base = alice.encrypt(b"", RetentionPolicy::NoExpiry, 1_000, None, &mut rng)?;
+    let with = |sender_len: usize, padding: Option<u32>| {
+        let mut msg = base.clone();
+        msg.header.sender_id = vec![0x61; sender_len];
+        msg.header.padding_block_size = padding;
+        msg
+    };
+    let mut queue = OfflineQueue::with_limits(4, 1_024);
+    let id = |n: u8| MessageId([n; 16]);
+    assert_eq!(
+        queue.enqueue_ratchet(id(1), with(65_537, None), 1_000),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    assert_eq!(
+        queue.enqueue_ratchet(id(1), with(5, Some(7)), 1_000),
+        Err(CommsError::InvalidBlockSize)
+    );
+    // The 16-byte tag and the sender ID share the budget.
+    assert_eq!(
+        queue.enqueue_ratchet(id(1), with(1_009, None), 1_000),
+        Err(CommsError::QueueFull)
+    );
+    queue.enqueue_ratchet(id(1), with(1_008, None), 1_000)?;
+    assert_eq!(queue.current_total_bytes(), 1_024);
+    assert!(queue.pop_next_deliverable(1_000).is_some());
+    assert_eq!(queue.current_total_bytes(), 0);
+
+    let mut psk = StaticPskSession::new(
+        &SuitePolicy::with_non_forward_secret_opt_in(vec![
+            CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+        ])?,
+        b"conv".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x7E; 32]),
+        &mut rng,
+    )?;
+    let mut msg = psk.encrypt(b"", RetentionPolicy::NoExpiry, 1_000, None)?;
+    msg.sender_id = vec![0x61; 65_537];
+    assert_eq!(
+        queue.enqueue_static_psk(id(2), msg, 1_000),
+        Err(CommsError::PlaintextTooLarge)
+    );
+    Ok(())
+}
+
+const TTL: RetentionPolicy = RetentionPolicy::AfterSend { ttl_secs: 10 };
+const KEEP: RetentionPolicy = RetentionPolicy::NoExpiry;
+
+/// Alice's session together with the queue that carries its messages.
+struct QueuedSender {
+    session: FsSession,
+    rng: DeterministicTestRng,
+    queue: OfflineQueue,
+    next_id: u64,
+}
+
+impl QueuedSender {
+    fn new(session: FsSession, rng: DeterministicTestRng) -> Self {
+        Self {
+            session,
+            rng,
+            queue: OfflineQueue::default(),
+            next_id: 0,
+        }
+    }
+
+    fn encrypt(
+        &mut self,
+        retention: RetentionPolicy,
+        now: u64,
+    ) -> Result<RatchetMessage, CommsError> {
+        self.session
+            .encrypt(b"message", retention, now, None, &mut self.rng)
+    }
+
+    /// Encrypts one message and offers it to the queue.
+    fn send(&mut self, retention: RetentionPolicy, now: u64) -> Result<(), CommsError> {
+        let message = self.encrypt(retention, now)?;
+        let mut id = [0u8; 16];
+        for (slot, byte) in id.iter_mut().zip(self.next_id.to_be_bytes()) {
+            *slot = byte;
+        }
+        self.next_id += 1;
+        self.queue.enqueue_ratchet(MessageId(id), message, now)
+    }
+}
+
+fn receive(bob: &mut FsSession, envelope: &QueuedEnvelope) -> Result<(), CommsError> {
+    match &envelope.payload {
+        QueuedPayload::Ratchet(message) => bob.decrypt(message).map(|_| ()),
+        QueuedPayload::StaticPsk(_) => Err(CommsError::UnsupportedSuite),
+    }
+}
+
+#[test]
+fn pruning_any_number_of_expired_envelopes_keeps_an_anchored_session_usable()
+-> Result<(), CommsError> {
+    let (alice, mut bob, a_rng, mut b_rng) = establish_fs_pair(SNAPSHOT_SUITE, 0x81)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+
+    let mut anchors = 0;
+    for _ in 0..4 {
+        for _ in 0..MAX_EXPIRING_RATCHET_GAP {
+            assert!(!alice.queue.ratchet_anchor_required());
+            alice.send(TTL, 1_000)?;
+        }
+        // The caller did not check first, so this message is lost, but the session is not.
+        assert!(alice.queue.ratchet_anchor_required());
+        assert_eq!(
+            alice.send(TTL, 1_000),
+            Err(CommsError::RatchetAnchorRequired)
+        );
+        alice.send(KEEP, 1_000)?;
+        anchors += 1;
+    }
+    let pruned = alice.queue.prune_expired(1_010);
+    assert_eq!(pruned, 4 * MAX_EXPIRING_RATCHET_GAP);
+    assert!(pruned > MAX_SKIPPED_KEYS);
+    assert!(!alice.queue.session_reset_required());
+
+    for _ in 0..anchors {
+        let envelope = alice
+            .queue
+            .pop_next_deliverable(1_010)
+            .ok_or(CommsError::MessageNotFound)?;
+        receive(&mut bob, &envelope)?;
+    }
+    // Both directions still work, including the DH step that follows Bob's reply.
+    let reply = bob.encrypt(b"reply", KEEP, 1_011, None, &mut b_rng)?;
+    alice.session.decrypt(&reply)?;
+    let live = alice.encrypt(KEEP, 1_012)?;
+    bob.decrypt(&live)?;
+    Ok(())
+}
+
+#[test]
+fn queue_signals_when_pruning_exceeds_what_the_peer_can_skip() -> Result<(), CommsError> {
+    let (alice, mut bob, a_rng, mut b_rng) = establish_fs_pair(SNAPSHOT_SUITE, 0x82)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+
+    // The caller ignores every refusal and drops the refused messages.
+    for n in 0..=MAX_SKIPPED_KEYS {
+        let expected = if n < MAX_EXPIRING_RATCHET_GAP {
+            Ok(())
+        } else {
+            Err(CommsError::RatchetAnchorRequired)
+        };
+        assert_eq!(alice.send(TTL, 1_000), expected);
+    }
+    // The queued envelopes would still bridge the gap, so nothing is lost until they expire.
+    assert!(!alice.queue.session_reset_required());
+    assert!(alice.queue.pop_next_deliverable(1_010).is_none());
+    assert!(alice.queue.session_reset_required());
+
+    let live = alice.encrypt(KEEP, 1_011)?;
+    assert_eq!(bob.decrypt(&live), Err(CommsError::TooManySkippedMessages));
+    assert_eq!(
+        alice.send(KEEP, 1_011),
+        Err(CommsError::SessionResetRequired)
+    );
+
+    // Static PSK messages are independent of the ratchet and stay queued through the reset.
+    let mut psk = StaticPskSession::new(
+        &SuitePolicy::with_non_forward_secret_opt_in(vec![
+            CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+        ])?,
+        b"conv".to_vec(),
+        b"alice".to_vec(),
+        SecretKey::from_bytes([0x83; 32]),
+        &mut b_rng,
+    )?;
+    let independent = psk.encrypt(b"psk", KEEP, 1_011, None)?;
+    alice
+        .queue
+        .enqueue_static_psk(MessageId([0xFF; 16]), independent, 1_011)?;
+
+    let (new_session, mut bob, _, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x84)?;
+    alice.session = new_session;
+    assert_eq!(alice.queue.discard_ratchet_session(), 0);
+    assert_eq!(alice.queue.len(), 1);
+    assert!(!alice.queue.session_reset_required());
+    alice.send(KEEP, 1_012)?;
+    assert!(alice.queue.pop_next_deliverable(1_012).is_some());
+    let envelope = alice
+        .queue
+        .pop_next_deliverable(1_012)
+        .ok_or(CommsError::MessageNotFound)?;
+    receive(&mut bob, &envelope)
+}
+
+#[test]
+fn queue_signals_when_a_whole_dh_epoch_is_pruned() -> Result<(), CommsError> {
+    // Without an anchor in the middle epoch the peer never sees its DH key.
+    let (alice, mut bob, a_rng, mut b_rng) = establish_fs_pair(SNAPSHOT_SUITE, 0x85)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    assert!(alice.queue.peer_reaches_current_epoch());
+    let first = alice.encrypt(KEEP, 1_000)?;
+    bob.decrypt(&first)?;
+    alice.session.ratchet_dh_step(&mut alice.rng)?;
+    alice.send(TTL, 1_000)?;
+    assert!(!alice.queue.peer_reaches_current_epoch());
+    assert_eq!(alice.queue.prune_expired(1_010), 1);
+    // One lost message is fine by itself; the step out of its epoch is not.
+    assert!(!alice.queue.session_reset_required());
+    alice.session.ratchet_dh_step(&mut alice.rng)?;
+    let live = alice.encrypt(KEEP, 1_010)?;
+    assert_eq!(bob.decrypt(&live), Err(CommsError::AuthenticationFailed));
+    let reply = bob.encrypt(b"reply", KEEP, 1_010, None, &mut b_rng)?;
+    assert_eq!(
+        alice.session.decrypt(&reply),
+        Err(CommsError::AuthenticationFailed)
+    );
+    assert_eq!(
+        alice
+            .queue
+            .enqueue_ratchet(MessageId([0xFE; 16]), live, 1_010),
+        Err(CommsError::SessionResetRequired)
+    );
+    assert!(alice.queue.session_reset_required());
+
+    // The same steps with an anchor before the second DH step.
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x86)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    let first = alice.encrypt(KEEP, 1_000)?;
+    bob.decrypt(&first)?;
+    alice.session.ratchet_dh_step(&mut alice.rng)?;
+    alice.send(TTL, 1_000)?;
+    alice.send(KEEP, 1_000)?;
+    assert!(alice.queue.peer_reaches_current_epoch());
+    alice.session.ratchet_dh_step(&mut alice.rng)?;
+    alice.send(TTL, 1_000)?;
+    alice.send(KEEP, 1_000)?;
+    assert_eq!(alice.queue.prune_expired(1_010), 2);
+    assert!(!alice.queue.session_reset_required());
+    while let Some(envelope) = alice.queue.pop_next_deliverable(1_010) {
+        receive(&mut bob, &envelope)?;
+    }
+    let live = alice.encrypt(KEEP, 1_011)?;
+    bob.decrypt(&live)?;
+    Ok(())
+}
+
+#[test]
+fn queue_counts_refused_messages_as_lost_and_unseen_ones_as_delivered() -> Result<(), CommsError> {
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x87)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    alice.queue = OfflineQueue::new(1);
+
+    // Sent while online, without the queue.
+    alice.send(KEEP, 1_000)?;
+    let queued = alice
+        .queue
+        .pop_next_deliverable(1_000)
+        .ok_or(CommsError::MessageNotFound)?;
+    receive(&mut bob, &queued)?;
+    for _ in 0..2 * MAX_SKIPPED_KEYS {
+        let direct = alice.encrypt(KEEP, 1_000)?;
+        bob.decrypt(&direct)?;
+    }
+    alice.send(KEEP, 1_000)?;
+    assert!(!alice.queue.session_reset_required());
+
+    // Offline with a full queue: the peer can skip 64 refused messages, but not 65.
+    for _ in 0..MAX_SKIPPED_KEYS {
+        assert_eq!(alice.send(KEEP, 1_000), Err(CommsError::QueueFull));
+    }
+    let mut last = alice.encrypt(KEEP, 1_000)?;
+    assert_eq!(
+        alice
+            .queue
+            .enqueue_ratchet(MessageId([0xFD; 16]), last, 1_000),
+        Err(CommsError::QueueFull)
+    );
+    assert_eq!(
+        alice.send(KEEP, 1_000),
+        Err(CommsError::SessionResetRequired)
+    );
+    let queued = alice
+        .queue
+        .pop_next_deliverable(1_000)
+        .ok_or(CommsError::MessageNotFound)?;
+    receive(&mut bob, &queued)?;
+    last = alice.encrypt(KEEP, 1_000)?;
+    assert_eq!(bob.decrypt(&last), Err(CommsError::TooManySkippedMessages));
+    Ok(())
+}
+
+/// Runs random traffic through the queue and compares its verdict with a real receiver.
+#[test]
+fn queue_reset_signal_matches_a_real_receiver() -> Result<(), CommsError> {
+    use rand_core::RngCore;
+
+    let mut resets = 0;
+    let mut survivors = 0;
+    for seed in 0..24u8 {
+        let (alice, mut bob, a_rng, mut b_rng) = establish_fs_pair(SNAPSHOT_SUITE, seed)?;
+        let mut alice = QueuedSender::new(alice, a_rng);
+        let mut dice = DeterministicTestRng::from_seed([seed ^ 0xA5; 32]);
+        // Half of the callers follow the documented rules, the others ignore them.
+        let careful = seed.is_multiple_of(2);
+        let mut now = 1_000u64;
+        for _ in 0..600 {
+            let action = dice.next_u32() % 100;
+            match action {
+                0..=69 | 95..=97 => {
+                    if action >= 95 {
+                        if careful && !alice.queue.peer_reaches_current_epoch() {
+                            continue;
+                        }
+                        alice.session.ratchet_dh_step(&mut alice.rng)?;
+                    }
+                    let must_keep = careful && alice.queue.ratchet_anchor_required();
+                    let retention = if must_keep || dice.next_u32().is_multiple_of(100) {
+                        KEEP
+                    } else {
+                        RetentionPolicy::AfterSend {
+                            ttl_secs: 1 + u64::from(dice.next_u32() % 40),
+                        }
+                    };
+                    match alice.send(retention, now) {
+                        Ok(()) => {}
+                        Err(CommsError::RatchetAnchorRequired) if !careful => {}
+                        Err(CommsError::SessionResetRequired) if !careful => break,
+                        Err(other) => return Err(other),
+                    }
+                }
+                70..=89 => now += u64::from(dice.next_u32() % 8),
+                90..=91 => {
+                    alice.queue.prune_expired(now);
+                }
+                92..=94 => {
+                    if let Some(envelope) = alice.queue.pop_next_deliverable(now)
+                        && !alice.queue.session_reset_required()
+                    {
+                        receive(&mut bob, &envelope)?;
+                    }
+                }
+                _ => {
+                    // A reply that starts a new epoch on both sides, once Bob has caught up.
+                    if alice.queue.is_empty()
+                        && !alice.queue.session_reset_required()
+                        && bob.recv_epoch() == alice.session.send_epoch()
+                    {
+                        let reply = bob.encrypt(b"reply", KEEP, now, None, &mut b_rng)?;
+                        alice.session.decrypt(&reply)?;
+                    }
+                }
+            }
+            if alice.queue.session_reset_required() {
+                break;
+            }
+        }
+
+        let reset = alice.queue.session_reset_required();
+        assert!(!(careful && reset), "seed {seed}");
+        while let Some(envelope) = alice.queue.pop_next_deliverable(now) {
+            let received = receive(&mut bob, &envelope);
+            assert!(reset || received.is_ok(), "seed {seed}: {received:?}");
+        }
+        let live = alice.encrypt(KEEP, now)?;
+        assert_eq!(bob.decrypt(&live).is_err(), reset, "seed {seed}");
+        if reset {
+            resets += 1;
+        } else {
+            survivors += 1;
+        }
+    }
+    // Both outcomes have to occur for the comparison to mean anything.
+    println!("{resets} resets, {survivors} survivors");
+    assert!(resets >= 6 && survivors >= 12);
     Ok(())
 }

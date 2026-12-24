@@ -23,7 +23,8 @@ pub use error::CommsError;
 #[cfg(feature = "experimental-otp-research")]
 pub use otp::{OtpCiphertext, OtpPad};
 pub use queue::{
-    DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_LEN, OfflineQueue, QueuedEnvelope, QueuedPayload,
+    DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_LEN, MAX_EXPIRING_RATCHET_GAP, OfflineQueue,
+    QueuedEnvelope, QueuedPayload,
 };
 pub use ratchet::{
     FsSession, MAX_SKIPPED_KEYS, MAX_STATIC_PSK_PEER_SESSIONS, RatchetHeader, RatchetKeyPair,

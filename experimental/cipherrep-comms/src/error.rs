@@ -63,6 +63,12 @@ pub enum CommsError {
     InvalidSnapshot,
     /// Compartment already holds as much as one backup snapshot can carry.
     CompartmentFull,
+    /// Too many expiring ratchet envelopes are queued in a row. The peer may be unable to follow the
+    /// session if all of them expire, so an envelope that does not expire while queued must come
+    /// next.
+    RatchetAnchorRequired,
+    /// Ratchet messages were lost that the peer cannot skip, so the session has to be replaced.
+    SessionResetRequired,
     /// Bounded offline ciphertext delivery queue reached its configured capacity limit.
     QueueFull,
     /// Duplicate message identifier rejected by the offline delivery queue.
@@ -115,6 +121,12 @@ impl fmt::Display for CommsError {
             Self::InvalidSnapshot => f.write_str("malformed or truncated backup snapshot"),
             Self::CompartmentFull => {
                 f.write_str("compartment is at the size limit of one backup snapshot")
+            }
+            Self::RatchetAnchorRequired => {
+                f.write_str("queue needs a ratchet message that does not expire while queued")
+            }
+            Self::SessionResetRequired => {
+                f.write_str("peer can no longer follow the ratchet session")
             }
             Self::QueueFull => f.write_str("offline delivery queue is full"),
             Self::DuplicateMessageId => {

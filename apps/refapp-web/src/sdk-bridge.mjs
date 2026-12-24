@@ -225,6 +225,25 @@ export function evaluatePipeline(handle, policyHandle, input, seenChallenges = [
   });
 }
 
+// P11 candidate metrics. A pass is CONTINUE with owner gates open, never a score.
+export function evaluateDiversity(handle, input, { fixture_id = null } = {}) {
+  const res = sdk.evaluateDiversity(handle, input);
+  const cont = res.status === "CONTINUE";
+  return buildMockEnvelope({
+    fixture_id,
+    contract: "P11-diversity-confidence",
+    diversity_gate: cont ? "CONTINUE" : "INVALID",
+    status: cont ? null : res.status,
+    reason: res.reason,
+    uniqueCounterparties: res.uniqueCounterparties,
+    repeatCounterparties: res.repeatCounterparties,
+    saturatedDepth: res.saturatedDepth,
+    totalRatings: res.totalRatings,
+    authorizesClaim: false,
+    ...(cont ? { blocked: true, blockedBy: ["D1", "D3", "D4"], gate_pending: ["D1", "D3", "D4"] } : {}),
+  });
+}
+
 export function evaluateRetention(handle, input, { fixture_id = null } = {}) {
   const res = sdk.evaluateRetention(handle, input);
   const cont = res.status === "CONTINUE";

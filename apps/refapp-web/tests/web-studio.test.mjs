@@ -24,10 +24,12 @@ import {
   evaluate_retention,
   getAllowedLifecycleEvents,
   lifecycleApplyEvent,
+  evaluateDiversity,
   conformanceRun,
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios } from "../src/scenarios.mjs";
 import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
+import { DIVERSITY_PRESETS, parseContributions } from "../src/panels/reputation.mjs";
 import { validateMockBundle, evaluateFixtureWithWasm } from "../src/panels/conformance.mjs";
 import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
 
@@ -1231,5 +1233,29 @@ test("WS-06: P10 stage badges come only from the SDK checksPassed list", () => {
     const halted = runP10Inspection({ ...params, ...change });
     assert.ok(halted.stages.every((s) => s.badgeText === "not reported"), JSON.stringify(change));
     assert.equal(halted.haltSummary, `SDK halted: ${halted.envelope.status} / ${halted.envelope.reason}`);
+  }
+});
+
+test("WS-07: diversity presets match their P11 fixtures and envelopes stay mock-only", async () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 1024 } });
+  try {
+    for (const preset of DIVERSITY_PRESETS) {
+      const fixture = JSON.parse(await readFile(join(REPO_ROOT, "tests", "fixtures", "diversity", `${preset.fixture_id}.json`), "utf8"));
+      const contributions = parseContributions(preset.rows);
+      assert.deepEqual(contributions, fixture.input.contributions.map((c) => ({ counterpartyId: c.counterparty_id, rating: c.rating, provenance: c.provenance })));
+      const env = evaluateDiversity(handle, { contributions, policy: preset.policy });
+      assert.equal(env.diversity_gate, fixture.expected.status);
+      assert.equal(env.reason, fixture.expected.reason ?? null);
+      assert.equal(env.status, fixture.expected.status === "CONTINUE" ? null : fixture.expected.status);
+      assert.equal(env.authorizesClaim, false);
+      assert.deepEqual(env.gate_pending, env.diversity_gate === "CONTINUE" ? ["D1", "D3", "D4"] : undefined);
+      assert.equal(validateMockBundle(JSON.stringify(env)).valid, true);
+    }
+    const [balanced] = DIVERSITY_PRESETS;
+    const env = evaluateDiversity(handle, { contributions: parseContributions("cp-01,,native"), policy: balanced.policy });
+    assert.equal(env.reason, "INVALID_ENCODING");
+    assert.equal(validateMockBundle(env).valid, true);
+  } finally {
+    handle_release(handle);
   }
 });

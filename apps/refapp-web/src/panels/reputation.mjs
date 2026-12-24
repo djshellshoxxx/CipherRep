@@ -7,12 +7,130 @@ import {
   load_policy,
   mockPolicyDocument,
   evaluate_policy,
+  evaluateDiversity,
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
 import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
 
 const PRESETS = ["DS-001", "DS-002", "DS-003", "DS-004", "DS-020"];
+
+const DIVERSITY_FIELDS = [
+  ["minUniqueCounterparties", "Minimum unique counterparties"],
+  ["repeatK", "Repeat threshold k"],
+  ["minRepeatCounterparties", "Minimum repeat counterparties"],
+  ["perCounterpartyCap", "Per-counterparty cap"],
+  ["minSaturatedDepth", "Minimum saturated depth"],
+  ["minTotalRatings", "Minimum total ratings"],
+];
+
+const nativeRows = (ids, ratings) => ids.flatMap((id) => ratings.map((r) => `${id},${r},native`)).join("\n");
+
+/** Synthetic inputs copied from P11 fixtures. The policy values are test data, not advice. */
+export const DIVERSITY_PRESETS = Object.freeze([
+  {
+    label: "20 counterparties x 5",
+    fixture_id: "div-balanced-20x5-continue",
+    rows: nativeRows(Array.from({ length: 20 }, (_, i) => `cp-${String(i + 1).padStart(2, "0")}`), [80, 85, 90, 95, 100]),
+    policy: { minUniqueCounterparties: 20, repeatK: 2, minRepeatCounterparties: 20, perCounterpartyCap: 5, minSaturatedDepth: 100, minTotalRatings: 100 },
+  },
+  {
+    label: "1 counterparty x 100",
+    fixture_id: "div-concentrated-1x100-policy-mismatch",
+    rows: nativeRows(["cp-only"], Array(100).fill(95)),
+    policy: { minUniqueCounterparties: 5, repeatK: 2, minRepeatCounterparties: 1, perCounterpartyCap: 5, minSaturatedDepth: 20, minTotalRatings: 20 },
+  },
+]);
+
+/** One `counterpartyId,rating,provenance` row per line. Identifiers are not trimmed; Rust judges the values. */
+export function parseContributions(text) {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    const [counterpartyId, rating = "", ...rest] = line.split(",");
+    return {
+      counterpartyId,
+      rating: /^-?\d+$/.test(rating.trim()) ? Number(rating.trim()) : Number.NaN,
+      provenance: rest.join(",").trim(),
+    };
+  });
+}
+
+function createDiversitySection(announce) {
+  const rowsInput = el("textarea", { id: "rep-div-rows", class: "field-input conf-textarea", rows: "6" });
+  const policyInputs = DIVERSITY_FIELDS.map(([key]) => el("input", { id: `rep-div-${key}`, type: "number", class: "field-input" }));
+  const metrics = el("div");
+  const resultBox = el("div", { class: "result-panel" });
+
+  function run(fixtureId = null) {
+    clearNode(metrics);
+    const policy = Object.fromEntries(DIVERSITY_FIELDS.map(([key], i) => [key, intField(policyInputs[i])]));
+    const handle = init({ supportedMajor: 1, capabilities: ["mock-eval"], limits: { maxInputBytes: 65536, maxListLength: 1024 } });
+    let envelope;
+    try {
+      envelope = evaluateDiversity(handle, { contributions: parseContributions(rowsInput.value), policy }, { fixture_id: fixtureId });
+    } catch (err) {
+      renderSdkError(resultBox, err);
+      markInvalidFields(policyInputs, true);
+      announce(`Input rejected: ${err.code}`);
+      return;
+    } finally {
+      handle_release(handle);
+    }
+
+    // The SDK reports zero counts for input it could not decode, so none are shown then.
+    const undecoded = envelope.reason === "INVALID_ENCODING";
+    markInvalidFields(policyInputs, undecoded);
+    if (!undecoded) {
+      metrics.appendChild(
+        el("dl", { class: "kv-grid" }, [
+          ["Unique counterparties", envelope.uniqueCounterparties],
+          ["Repeat counterparties", envelope.repeatCounterparties],
+          ["Saturated depth", envelope.saturatedDepth],
+          ["Total ratings", envelope.totalRatings],
+        ].flatMap(([term, value]) => [el("dt", { text: term }), el("dd", { text: value })]))
+      );
+    }
+    renderEnvelopeResult(resultBox, envelope, { heading: "P11 Diversity Gate Output" });
+    announce(`diversity_gate ${envelope.diversity_gate}${envelope.reason ? ` ${envelope.reason}` : ""}`);
+  }
+
+  return el("div", { class: "card", id: "rep-diversity-section" }, [
+    el("h3", { text: "Counterparty Diversity Candidate Metrics (P11, evaluateDiversity)" }),
+    el("p", {
+      class: "muted",
+      text: "Candidate integer counts over synthetic rows. Not a score, a fraud probability or evidence of independence. A pass is diversity_gate: CONTINUE with D1, D3 and D4 open. Enter your own policy values or load a synthetic preset; no policy is recommended.",
+    }),
+    el(
+      "div",
+      { class: "button-row", role: "group", "aria-label": "Synthetic diversity presets" },
+      DIVERSITY_PRESETS.map((preset) =>
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: `Synthetic preset: ${preset.label}`,
+          onClick: () => {
+            rowsInput.value = preset.rows;
+            DIVERSITY_FIELDS.forEach(([key], i) => { policyInputs[i].value = String(preset.policy[key]); });
+            run(preset.fixture_id);
+          },
+        })
+      )
+    ),
+    el("div", { class: "form-grid" }, [
+      el("div", { class: "field-group field-span" }, [
+        el("label", { for: "rep-div-rows", text: "Contributions (one counterpartyId,rating,provenance per line)" }),
+        rowsInput,
+      ]),
+      ...DIVERSITY_FIELDS.map(([key, label], i) =>
+        el("div", { class: "field-group" }, [el("label", { for: `rep-div-${key}`, text: label }), policyInputs[i]])
+      ),
+    ]),
+    el("div", { class: "button-row" }, [
+      el("button", { type: "button", class: "btn btn-primary", text: "Evaluate P11 Diversity Gate", onClick: () => run() }),
+    ]),
+    metrics,
+    resultBox,
+  ]);
+}
 
 export function initReputationPanel(container, announce) {
   const ratingsInput = el("input", {
@@ -223,6 +341,7 @@ export function initReputationPanel(container, announce) {
   container.appendChild(mathSummary);
   container.appendChild(disclosureCard);
   container.appendChild(outputBox);
+  container.appendChild(createDiversitySection(announce));
 
   evaluateCurrent();
 }

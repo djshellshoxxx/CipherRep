@@ -313,6 +313,29 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
   assert.equal(badInput.emptyPolicy.envelope.reason, "INVALID_INPUT");
   assert.equal(badInput.emptyPolicy.invalid, "true");
 
+  // The P11 section starts empty, shows the integer counts for a preset and rejects an empty field.
+  const diversity = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-reputation"]').click();
+    const section = document.querySelector('#rep-diversity-section');
+    const before = section.querySelector('.json-preview');
+    const click = (text) => Array.from(section.querySelectorAll('button')).find((b) => b.textContent === text).click();
+    const view = () => ({
+      envelope: JSON.parse(section.querySelector('.json-preview').textContent),
+      counts: Array.from(section.querySelectorAll('dd')).map((n) => n.textContent),
+    });
+    click('Synthetic preset: 20 counterparties x 5');
+    const preset = view();
+    document.querySelector('#rep-div-repeatK').value = '';
+    click('Evaluate P11 Diversity Gate');
+    return { empty: before === null, preset, rejected: view() };
+  })()`);
+  assert.equal(diversity.empty, true);
+  assert.equal(diversity.preset.envelope.diversity_gate, "CONTINUE");
+  assert.equal(diversity.preset.envelope.status, null);
+  assert.deepEqual(diversity.preset.counts, ["20", "20", "100", "100"]);
+  assert.equal(diversity.rejected.envelope.reason, "INVALID_ENCODING");
+  assert.deepEqual(diversity.rejected.counts, []);
+
   // Exercise Panel 7 (Conformance Fixture Explorer & Offline Bundle Validator) in Chrome
   await evaluate(`document.querySelector('[data-panel-target="panel-conformance"]').click()`);
   let fixtureRowCount = 0;

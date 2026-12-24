@@ -37,10 +37,28 @@ builds and runs it, and checks JSON output invariants (`mode == "MOCK"`,
 `authorizes_claim == false`, `pipeline_status == "CONTINUE"`,
 `d3_d4_blocked == true`, `evidence_preserved == true`):
 
+The Rust consumer is built against the extracted SDK source bundle. The JS
+consumers run against the packed `sdk/wasm-ts` tarball installed with
+`npm install --offline`, so `npm` is required. `js-consumer/installed.mjs`
+imports the installed package by name.
+
 ```bash
 python3 tools/build_wasm.py
 python3 -I tools/check_external_consumers.py
 python3 -I tools/test_check_external_consumers.py
+```
+
+## Local SDK Artifacts
+
+These write files for local use only. They are UNLICENSED, not for
+redistribution, and PROVISIONAL / NONCRYPTOGRAPHIC. Nothing is published.
+
+```bash
+# C ABI header, shared and static libraries, pkg-config and CMake files (Linux)
+python3 -I tools/install_native.py --prefix /tmp/cipherrep-native
+
+# Rust SDK source archive for a path dependency outside this repository
+python3 -I tools/package_rust_sdk.py --out /tmp/cipherrep-dist
 ```
 
 ## Running Individual Consumers In-Tree

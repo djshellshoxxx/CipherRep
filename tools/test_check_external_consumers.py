@@ -86,6 +86,32 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self.assertIn("CAPABILITY_UNAVAILABLE", corrupt.stderr)
         self.assertEqual(corrupt.stdout, "")
 
+    def test_package_without_wasm_export_fails_installed_consumer(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "sdk/wasm-ts/package.json",
+            '"./wasm": "./pkg/cipherrep_wasm_bg.wasm",',
+            "",
+        )
+        proc = self._run_cli("--root", str(repo), "--consumers", "js", "--skip-build")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("ERR_PACKAGE_PATH_NOT_EXPORTED", proc.stderr)
+
+    def test_package_shipping_tests_is_rejected(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(repo, "sdk/wasm-ts/package.json", '"src/",', '"src/", "test/",')
+        proc = self._run_cli("--root", str(repo), "--consumers", "js", "--skip-build")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("unexpected files ['test/sdk.test.mjs']", proc.stderr)
+
+    def test_pack_without_build_output_fails(self) -> None:
+        repo = self._make_temp_repo()
+        (repo / "sdk/wasm-ts/pkg/cipherrep_wasm.d.ts").unlink()
+        proc = self._run_cli("--root", str(repo), "--consumers", "js", "--skip-build")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("run npm run build", proc.stderr)
+
     def test_planted_missing_mock_mode_fails_cli(self) -> None:
         repo = self._make_temp_repo()
         self._mutate(

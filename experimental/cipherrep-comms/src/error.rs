@@ -40,6 +40,8 @@ pub enum CommsError {
     ReplayDetected,
     /// Remote counter jumped beyond `MAX_SKIPPED_KEYS` (DoS protection).
     TooManySkippedMessages,
+    /// The peer has started more static PSK sessions than one receive state can track.
+    PeerSessionLimitReached,
     /// Message counter or epoch overflowed `u64::MAX`.
     CounterOverflow,
     /// HKDF key derivation failed.
@@ -59,6 +61,14 @@ pub enum CommsError {
     SnapshotDomainMismatch,
     /// Backup snapshot framing, record count, or authenticated payload is malformed or truncated.
     InvalidSnapshot,
+    /// Compartment already holds as much as one backup snapshot can carry.
+    CompartmentFull,
+    /// Too many expiring ratchet envelopes are queued in a row. The peer may be unable to follow the
+    /// session if all of them expire, so an envelope that does not expire while queued must come
+    /// next.
+    RatchetAnchorRequired,
+    /// Ratchet messages were lost that the peer cannot skip, so the session has to be replaced.
+    SessionResetRequired,
     /// Bounded offline ciphertext delivery queue reached its configured capacity limit.
     QueueFull,
     /// Duplicate message identifier rejected by the offline delivery queue.
@@ -93,6 +103,7 @@ impl fmt::Display for CommsError {
             Self::TooManySkippedMessages => {
                 f.write_str("skipped message count exceeds bounded limit")
             }
+            Self::PeerSessionLimitReached => f.write_str("static PSK peer session limit reached"),
             Self::CounterOverflow => f.write_str("message counter or epoch overflow"),
             Self::KeyDerivationFailed => f.write_str("key derivation failed"),
             Self::InvalidRetentionPolicy => f.write_str("invalid retention policy"),
@@ -108,6 +119,15 @@ impl fmt::Display for CommsError {
                 f.write_str("backup snapshot compartment domain mismatch")
             }
             Self::InvalidSnapshot => f.write_str("malformed or truncated backup snapshot"),
+            Self::CompartmentFull => {
+                f.write_str("compartment is at the size limit of one backup snapshot")
+            }
+            Self::RatchetAnchorRequired => {
+                f.write_str("queue needs a ratchet message that does not expire while queued")
+            }
+            Self::SessionResetRequired => {
+                f.write_str("peer can no longer follow the ratchet session")
+            }
             Self::QueueFull => f.write_str("offline delivery queue is full"),
             Self::DuplicateMessageId => {
                 f.write_str("duplicate message identifier rejected by offline queue")

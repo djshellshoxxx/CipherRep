@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hkdf::Hkdf;
 use rand_core::{CryptoRng, RngCore};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -44,6 +44,12 @@ use crate::suite::{CommSuite, PROTOCOL_VERSION, SuitePolicy, hkdf_labels};
 
 /// Maximum number of out-of-order skipped message keys retained per session (DoS bound).
 pub const MAX_SKIPPED_KEYS: usize = 64;
+
+/// Maximum number of peer sessions a [`StaticPskSession`] tracks for replay rejection.
+///
+/// Forgetting a peer session would make its messages replayable, so further peer sessions are
+/// refused instead ([`CommsError::PeerSessionLimitReached`]) until the parties agree on a new PSK.
+pub const MAX_STATIC_PSK_PEER_SESSIONS: usize = 1_024;
 
 /// Maximum number of historical remote DH public keys tracked for replay detection.
 const MAX_SEEN_REMOTE_DH_KEYS: usize = 256;
@@ -227,16 +233,32 @@ impl Drop for SkippedKeyEntry {
 
 impl ZeroizeOnDrop for SkippedKeyEntry {}
 
+/// Builds the fixed-size HKDF salt binding suite, conversation ID, and optional session salt.
+///
+/// HMAC zero-pads short keys, so using the raw variable-length ID as salt would give IDs that
+/// differ only in trailing NUL bytes the same keys. Hashing the length-prefixed ID avoids that.
+fn conversation_hkdf_salt(
+    suite: CommSuite,
+    conversation_id: &[u8],
+    session_salt: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CommsError> {
+    let id_len =
+        u32::try_from(conversation_id.len()).map_err(|_| CommsError::KeyDerivationFailed)?;
+    let mut hasher = Sha256::new();
+    hasher.update(suite.wire_id().to_be_bytes());
+    hasher.update(id_len.to_be_bytes());
+    hasher.update(conversation_id);
+    hasher.update(session_salt);
+    Ok(Zeroizing::new(hasher.finalize().into()))
+}
+
 /// Derives the initial root key from the handshake shared secret, suite, and conversation ID.
 fn kdf_root_init(
     suite: CommSuite,
     conversation_id: &[u8],
     initial_shared: &SecretKey,
 ) -> Result<SecretKey, CommsError> {
-    let mut salt_vec = Vec::with_capacity(2 + conversation_id.len());
-    salt_vec.extend_from_slice(&suite.wire_id().to_be_bytes());
-    salt_vec.extend_from_slice(conversation_id);
-    let salt = PlaintextBuf::from_vec(salt_vec);
+    let salt = conversation_hkdf_salt(suite, conversation_id, &[])?;
     let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), initial_shared.as_bytes());
     let root = SecretKey::try_new_with(|dst| {
         hk.expand(hkdf_labels::ROOT_INIT, dst)
@@ -450,6 +472,11 @@ impl FsSession {
     /// Generates fresh X25519 ephemeral entropy, mixes it into `root_key`, replaces the sending
     /// chain key, increments `send_epoch`, and immediately zeroizes the previous DH secret,
     /// root key, and sending chain key.
+    ///
+    /// The peer has to receive at least one message of every epoch. Calling this again before a
+    /// message of the current epoch arrived ends the session: neither side can decrypt new messages
+    /// of the other after that. [`crate::OfflineQueue::peer_reaches_current_epoch`] covers the case
+    /// where messages of the current epoch are queued and may expire.
     pub fn ratchet_dh_step<R: RngCore + CryptoRng>(
         &mut self,
         rng: &mut R,
@@ -938,6 +965,8 @@ pub struct StaticPskMessage {
     pub suite: CommSuite,
     /// Opaque sender identifier.
     pub sender_id: Vec<u8>,
+    /// Random salt of the sending session instance, bound into key/nonce derivation and AAD.
+    pub session_salt: [u8; 32],
     /// Monotonic counter bound into key/nonce derivation and AAD.
     pub counter: u64,
     /// Retention policy bound into AAD.
@@ -950,51 +979,117 @@ pub struct StaticPskMessage {
     pub ciphertext: Vec<u8>,
 }
 
+/// Non-secret receive position within one peer session of a [`StaticPskSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaticPskReceiveState {
+    /// Session salt carried by the peer's messages ([`StaticPskMessage::session_salt`]).
+    pub peer_salt: [u8; 32],
+    /// Lowest counter still accepted from that peer session.
+    pub next_counter: u64,
+}
+
 /// Explicitly opt-in, **NON-forward-secret** static pre-shared-key session.
 ///
 /// Compromise of the static PSK compromises all past and future messages in this session.
 /// Requires `SuitePolicy::allow_non_forward_secret == true` to construct.
+///
+/// # Restarts
+///
+/// - **Sending:** every instance draws a fresh random 256-bit salt that enters key and nonce
+///   derivation, so a session recreated with the same PSK, conversation, and local ID does not
+///   repeat a `(key, nonce)` pair. This depends on the RNG passed to the constructor.
+/// - **Receiving:** replays are rejected per peer salt, and that record lives in memory. A
+///   receiver recreated with [`StaticPskSession::new`] accepts old messages again. To keep replay
+///   rejection across a restart, persist [`StaticPskSession::receive_state`] after each decrypted
+///   message and recreate the session with [`StaticPskSession::resume`]. The state is not secret,
+///   but restoring an older copy re-admits the messages received since.
 pub struct StaticPskSession {
     conversation_id: Vec<u8>,
     local_id: Vec<u8>,
     psk: SecretKey,
+    local_salt: [u8; 32],
     send_counter: u64,
-    next_recv_counter: u64,
+    /// Next accepted counter per peer session salt.
+    peer_sessions: BTreeMap<[u8; 32], u64>,
 }
 
 impl StaticPskSession {
     /// Creates a static PSK session only if `policy.allow_non_forward_secret == true` and
     /// `CommSuite::StaticPskXChaCha20Poly1305V0Exp` is permitted by `policy`.
-    pub fn new(
+    ///
+    /// Starts with an empty receive state; see [`StaticPskSession::resume`] for restarts.
+    pub fn new<R: RngCore + CryptoRng>(
         policy: &SuitePolicy,
         conversation_id: Vec<u8>,
         local_id: Vec<u8>,
         psk: SecretKey,
+        rng: &mut R,
+    ) -> Result<Self, CommsError> {
+        Self::resume(policy, conversation_id, local_id, psk, &[], rng)
+    }
+
+    /// Recreates a session after a restart from a persisted [`StaticPskSession::receive_state`].
+    ///
+    /// Sending always starts a new session salt. Fails with [`CommsError::InvalidHeader`] if
+    /// `receive_state` lists a peer salt twice and with [`CommsError::PeerSessionLimitReached`] if
+    /// it holds more than [`MAX_STATIC_PSK_PEER_SESSIONS`] entries.
+    pub fn resume<R: RngCore + CryptoRng>(
+        policy: &SuitePolicy,
+        conversation_id: Vec<u8>,
+        local_id: Vec<u8>,
+        psk: SecretKey,
+        receive_state: &[StaticPskReceiveState],
+        rng: &mut R,
     ) -> Result<Self, CommsError> {
         let suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
         let _ = policy.negotiate(PROTOCOL_VERSION, &[suite.wire_id()], None)?;
         if psk.is_all_zero() {
             return Err(CommsError::WeakOrLowOrderKey);
         }
+        if receive_state.len() > MAX_STATIC_PSK_PEER_SESSIONS {
+            return Err(CommsError::PeerSessionLimitReached);
+        }
+        let mut peer_sessions = BTreeMap::new();
+        for peer in receive_state {
+            if peer_sessions
+                .insert(peer.peer_salt, peer.next_counter)
+                .is_some()
+            {
+                return Err(CommsError::InvalidHeader);
+            }
+        }
+        let mut local_salt = [0u8; 32];
+        rng.fill_bytes(&mut local_salt);
         Ok(Self {
             conversation_id,
             local_id,
             psk,
+            local_salt,
             send_counter: 0,
-            next_recv_counter: 0,
+            peer_sessions,
         })
+    }
+
+    /// Returns the non-secret receive position of every peer session seen so far, in salt order.
+    #[must_use]
+    pub fn receive_state(&self) -> Vec<StaticPskReceiveState> {
+        self.peer_sessions
+            .iter()
+            .map(|(&peer_salt, &next_counter)| StaticPskReceiveState {
+                peer_salt,
+                next_counter,
+            })
+            .collect()
     }
 
     fn derive_msg_key_and_nonce(
         &self,
         sender_id: &[u8],
+        session_salt: &[u8; 32],
         counter: u64,
     ) -> Result<(SecretKey, NonceBytes), CommsError> {
         let suite = CommSuite::StaticPskXChaCha20Poly1305V0Exp;
-        let mut salt_vec = Vec::with_capacity(2 + self.conversation_id.len());
-        salt_vec.extend_from_slice(&suite.wire_id().to_be_bytes());
-        salt_vec.extend_from_slice(&self.conversation_id);
-        let salt = PlaintextBuf::from_vec(salt_vec);
+        let salt = conversation_hkdf_salt(suite, &self.conversation_id, session_salt)?;
         let hk = Hkdf::<Sha256>::new(Some(salt.as_slice()), self.psk.as_bytes());
 
         let mut key_info =
@@ -1045,8 +1140,9 @@ impl StaticPskSession {
             .send_counter
             .checked_add(1)
             .ok_or(CommsError::CounterOverflow)?;
-        let (msg_key, nonce) = self.derive_msg_key_and_nonce(&self.local_id, self.send_counter)?;
-        let aad = AadContext {
+        let (msg_key, nonce) =
+            self.derive_msg_key_and_nonce(&self.local_id, &self.local_salt, self.send_counter)?;
+        let mut aad = AadContext {
             protocol_version: PROTOCOL_VERSION,
             suite,
             conversation_id: self.conversation_id.clone(),
@@ -1060,6 +1156,8 @@ impl StaticPskSession {
             padding_block_size: padding_u32,
         }
         .to_canonical_bytes()?;
+        // Fixed-size suffix to a length-prefixed encoding, so the combined AAD stays unambiguous.
+        aad.extend_from_slice(&self.local_salt);
 
         let ciphertext = match padding_block_size {
             Some(bs) => seal_padded(suite, &msg_key, nonce.as_slice(), plaintext, &aad, bs)?,
@@ -1072,6 +1170,7 @@ impl StaticPskSession {
             protocol_version: PROTOCOL_VERSION,
             suite,
             sender_id: self.local_id.clone(),
+            session_salt: self.local_salt,
             counter,
             retention,
             sent_at,
@@ -1080,8 +1179,13 @@ impl StaticPskSession {
         })
     }
 
-    /// Decrypts a static PSK message, rejecting self-reflected messages and replayed or
-    /// out-of-order counters fail-closed.
+    /// Decrypts a static PSK message, rejecting self-reflected messages and, within each peer
+    /// session salt, replayed or out-of-order counters fail-closed.
+    ///
+    /// An unseen salt means the peer recreated its session and starts a new receive position once
+    /// the message authenticates. A message this receiver has no record of is indistinguishable
+    /// from a new one, so persist [`StaticPskSession::receive_state`] to keep replay rejection
+    /// across restarts.
     pub fn decrypt(&mut self, message: &StaticPskMessage) -> Result<PlaintextBuf, CommsError> {
         // AUD-013: reject reflected packets purporting to come from our own local_id.
         if message.sender_id == self.local_id {
@@ -1103,7 +1207,8 @@ impl StaticPskSession {
             }
             None => None,
         };
-        if message.counter < self.next_recv_counter {
+        let known_peer = self.peer_sessions.get(&message.session_salt).copied();
+        if known_peer.is_some_and(|next| message.counter < next) {
             return Err(CommsError::ReplayDetected);
         }
         let next_expected = message
@@ -1111,9 +1216,12 @@ impl StaticPskSession {
             .checked_add(1)
             .ok_or(CommsError::CounterOverflow)?;
 
-        let (msg_key, nonce) =
-            self.derive_msg_key_and_nonce(&message.sender_id, message.counter)?;
-        let aad = AadContext {
+        let (msg_key, nonce) = self.derive_msg_key_and_nonce(
+            &message.sender_id,
+            &message.session_salt,
+            message.counter,
+        )?;
+        let mut aad = AadContext {
             protocol_version: message.protocol_version,
             suite,
             conversation_id: self.conversation_id.clone(),
@@ -1127,6 +1235,7 @@ impl StaticPskSession {
             padding_block_size: message.padding_block_size,
         }
         .to_canonical_bytes()?;
+        aad.extend_from_slice(&message.session_salt);
 
         let plaintext = match padding_usize {
             Some(bs) => open_padded(
@@ -1139,7 +1248,11 @@ impl StaticPskSession {
             )?,
             None => aead_decrypt(suite, &msg_key, nonce.as_slice(), &message.ciphertext, &aad)?,
         };
-        self.next_recv_counter = next_expected;
+        if known_peer.is_none() && self.peer_sessions.len() >= MAX_STATIC_PSK_PEER_SESSIONS {
+            return Err(CommsError::PeerSessionLimitReached);
+        }
+        self.peer_sessions
+            .insert(message.session_salt, next_expected);
         Ok(plaintext)
     }
 
@@ -1168,7 +1281,7 @@ impl fmt::Debug for StaticPskSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StaticPskSession")
             .field("send_counter", &self.send_counter)
-            .field("next_recv_counter", &self.next_recv_counter)
+            .field("peer_sessions", &self.peer_sessions.len())
             .field("psk", &"[REDACTED]")
             .finish()
     }

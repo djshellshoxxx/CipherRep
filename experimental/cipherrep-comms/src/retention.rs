@@ -18,17 +18,22 @@
 //! screenshots/copies.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hkdf::Hkdf;
+use rand_core::CryptoRngCore;
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aead::{
-    IntoBoxedSecretKey, PlaintextBuf, SecretKey, XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt,
-    open_padded, seal_padded, validate_block_size,
+    IntoBoxedSecretKey, PlaintextBuf, SecretKey, TAG_LEN, XCHACHA_NONCE_LEN, aead_decrypt,
+    aead_encrypt, open_padded, pad_to_block, validate_block_size,
 };
 use crate::error::CommsError;
+use crate::snapshot::{
+    EVIDENCE_PAYLOAD_HEADER_LEN, MAX_SNAPSHOT_RECORDS, VAULT_PAYLOAD_HEADER_LEN, admit_record,
+    evidence_record_len, vault_record_len,
+};
 use crate::suite::{CommSuite, PROTOCOL_VERSION, hkdf_labels};
 
 /// Canonical AAD domain tag for encrypted-at-rest conversational vault entries.
@@ -186,14 +191,27 @@ pub struct ReputationEvidenceRecord {
 #[derive(Debug, Default)]
 pub struct EvidenceLedger {
     records: BTreeMap<EvidenceId, ReputationEvidenceRecord>,
+    /// Encoded size of all records in a snapshot payload.
+    encoded_len: usize,
 }
 
 impl EvidenceLedger {
     /// Appends a new immutable evidence record, rejecting duplicate IDs fail-closed.
+    ///
+    /// Because records cannot be removed, a record that would make the ledger impossible to export
+    /// is refused: [`CommsError::PlaintextTooLarge`] if it does not fit in any snapshot (or its
+    /// `domain_id` exceeds 64 KiB), [`CommsError::CompartmentFull`] once the ledger has reached
+    /// [`MAX_SNAPSHOT_RECORDS`] or [`crate::MAX_SNAPSHOT_PAYLOAD_LEN`].
     pub fn append(&mut self, record: ReputationEvidenceRecord) -> Result<(), CommsError> {
         if self.records.contains_key(&record.evidence_id) {
             return Err(CommsError::EvidenceImmutabilityViolation);
         }
+        self.encoded_len = admit_record(
+            EVIDENCE_PAYLOAD_HEADER_LEN,
+            self.records.len(),
+            self.encoded_len,
+            evidence_record_len(&record)?,
+        )?;
         self.records.insert(record.evidence_id, record);
         Ok(())
     }
@@ -237,6 +255,12 @@ struct StoredMessage {
 impl StoredMessage {
     fn is_expired(&self, now: u64) -> bool {
         self.retention.is_expired(self.sent_at, self.read_at, now)
+    }
+
+    /// Size of this message in a snapshot payload.
+    fn encoded_len(&self) -> usize {
+        let body_len = self.ciphertext.len().saturating_sub(TAG_LEN);
+        vault_record_len(self.retention, self.padding_block_size, body_len)
     }
 }
 
@@ -293,10 +317,11 @@ fn vault_message_aad(
 }
 
 /// Derives a unique per-message storage encryption key and 192-bit nonce from the vault
-/// master key directly into caller-provided out-parameters (avoiding `sret` key stack copies,
+/// master key, the random salt of this vault instance, and the monotonic counter directly into caller-provided out-parameters (avoiding `sret` key stack copies,
 /// `W4-AUD-003`).
 fn derive_storage_entry_key_and_nonce_into(
     master_key: &SecretKey,
+    instance_salt: &[u8; 32],
     id: MessageId,
     storage_counter: u64,
     out_key: &mut SecretKey,
@@ -305,11 +330,15 @@ fn derive_storage_entry_key_and_nonce_into(
     out_key.zeroize();
     out_nonce.zeroize();
 
-    let mut salt = Zeroizing::new([0u8; 24]);
-    let id_slot = salt.get_mut(0..16).ok_or(CommsError::KeyDerivationFailed)?;
+    let mut salt = Zeroizing::new([0u8; 56]);
+    let instance_slot = salt.get_mut(0..32).ok_or(CommsError::KeyDerivationFailed)?;
+    instance_slot.copy_from_slice(instance_salt);
+    let id_slot = salt
+        .get_mut(32..48)
+        .ok_or(CommsError::KeyDerivationFailed)?;
     id_slot.copy_from_slice(&id.0);
     let ctr_slot = salt
-        .get_mut(16..24)
+        .get_mut(48..56)
         .ok_or(CommsError::KeyDerivationFailed)?;
     ctr_slot.copy_from_slice(&storage_counter.to_be_bytes());
 
@@ -338,14 +367,17 @@ fn derive_storage_entry_key_and_nonce_into(
 }
 
 /// Allocates a heap-pinned `Box<StoredMessage>` with zeroed secret fields FIRST, then populates
-/// `per_message_key` and `nonce` directly on the heap via out-parameters and AEAD-seals `plaintext`
+/// `per_message_key` and `nonce` directly on the heap via out-parameters and AEAD-seals `body`
 /// without staging any secret key or nonce bytes in a local stack temporary (`W4-AUD-003`).
+///
+/// `body` is the plaintext, already padded to `padding_block_size` if one is set.
 #[allow(clippy::too_many_arguments)]
 fn seal_stored_message(
     master_key: &SecretKey,
+    instance_salt: &[u8; 32],
     storage_counter: u64,
     id: MessageId,
-    plaintext: &[u8],
+    body: &[u8],
     retention: RetentionPolicy,
     sent_at: u64,
     read_at: Option<u64>,
@@ -364,6 +396,7 @@ fn seal_stored_message(
 
     derive_storage_entry_key_and_nonce_into(
         master_key,
+        instance_salt,
         id,
         storage_counter,
         &mut entry.per_message_key,
@@ -371,25 +404,13 @@ fn seal_stored_message(
     )?;
 
     let aad = vault_message_aad(id, sent_at, retention, padding_block_size)?;
-    let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
-    let ct = match padding_block_size {
-        Some(bs) => seal_padded(
-            suite,
-            &entry.per_message_key,
-            entry.nonce.as_slice(),
-            plaintext,
-            &aad,
-            bs,
-        )?,
-        None => aead_encrypt(
-            suite,
-            &entry.per_message_key,
-            entry.nonce.as_slice(),
-            plaintext,
-            &aad,
-        )?,
-    };
-    *entry.ciphertext = ct;
+    *entry.ciphertext = aead_encrypt(
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        &entry.per_message_key,
+        entry.nonce.as_slice(),
+        body,
+        &aad,
+    )?;
     Ok(entry)
 }
 
@@ -404,6 +425,48 @@ pub struct PurgeReport {
     pub untouched_evidence_records: usize,
 }
 
+/// First-read times of `AfterRead` messages that have left the vault.
+///
+/// An older snapshot can still hold such a message as unread. Remembering when it was read lets a
+/// restore into this vault apply the original deadline. Bounded to the most recent
+/// [`MAX_SNAPSHOT_RECORDS`] messages.
+#[derive(Default)]
+struct ReadLatches {
+    /// `(sent_at, read_at)` per message; `sent_at` tells a reused ID from the same message.
+    by_id: BTreeMap<MessageId, (u64, u64)>,
+    order: VecDeque<MessageId>,
+}
+
+impl ReadLatches {
+    fn remember(
+        &mut self,
+        id: MessageId,
+        retention: RetentionPolicy,
+        sent_at: u64,
+        read_at: Option<u64>,
+    ) {
+        let (RetentionPolicy::AfterRead { .. }, Some(read_at)) = (retention, read_at) else {
+            return;
+        };
+        let read_at = self.get(id, sent_at).map_or(read_at, |t| t.min(read_at));
+        if self.by_id.insert(id, (sent_at, read_at)).is_none() {
+            self.order.push_back(id);
+        }
+        if self.order.len() > MAX_SNAPSHOT_RECORDS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.by_id.remove(&oldest);
+        }
+    }
+
+    fn get(&self, id: MessageId, sent_at: u64) -> Option<u64> {
+        match self.by_id.get(&id) {
+            Some(&(known_sent_at, read_at)) if known_sent_at == sent_at => Some(read_at),
+            _ => None,
+        }
+    }
+}
+
 /// Encrypted-at-rest conversational vault paired with a strictly separated [`EvidenceLedger`].
 ///
 /// Conversational messages are encrypted under unique per-message keys derived from a
@@ -413,10 +476,16 @@ pub struct PurgeReport {
 /// [`VaultCompartment::purge_expired`].
 pub struct VaultCompartment {
     storage_master_key: Box<SecretKey>,
+    /// Random per instance, so vaults created or restored under the same master key never derive
+    /// the same per-message key and nonce, whatever `storage_counter` they start from.
+    instance_salt: [u8; 32],
     storage_counter: u64,
     /// Boxed entries pin secret keys/nonces at stable heap addresses so B-tree rebalancing,
     /// eviction, and removal move only 8-byte pointers while `Zeroize`/`Drop` wipes in place.
     messages: BTreeMap<MessageId, Box<StoredMessage>>,
+    /// Encoded size of all stored messages in a snapshot payload.
+    encoded_len: usize,
+    read_latches: ReadLatches,
     evidence: EvidenceLedger,
 }
 
@@ -429,12 +498,13 @@ pub(crate) struct DecryptedVaultRecord {
     pub(crate) sent_at: u64,
     pub(crate) read_at: Option<u64>,
     pub(crate) padding_block_size: Option<usize>,
-    pub(crate) plaintext: PlaintextBuf,
+    /// Plaintext, still padded if `padding_block_size` is set.
+    pub(crate) body: PlaintextBuf,
 }
 
 impl Zeroize for DecryptedVaultRecord {
     fn zeroize(&mut self) {
-        self.plaintext.zeroize();
+        self.body.zeroize();
     }
 }
 
@@ -454,37 +524,50 @@ pub(crate) struct RestoredMessageInput<'a> {
     pub(crate) sent_at: u64,
     pub(crate) read_at: Option<u64>,
     pub(crate) padding_block_size: Option<usize>,
-    pub(crate) plaintext: &'a [u8],
+    /// Plaintext, still padded if `padding_block_size` is set.
+    pub(crate) body: &'a [u8],
 }
 
 impl VaultCompartment {
     /// Constructs a new vault compartment with a purpose-specific master storage key
     /// (accepts either [`SecretKey`] or heap-pinned `Box<SecretKey>` via [`IntoBoxedSecretKey`]).
     ///
+    /// `rng` supplies the random instance salt that keeps per-message `(key, nonce)` pairs unique
+    /// when several vaults use the same master key, for example across restarts.
+    ///
     /// Rejects all-zero keys fail-closed.
-    pub fn new(storage_master_key: impl IntoBoxedSecretKey) -> Result<Self, CommsError> {
-        Self::new_with_evidence_boxed(
-            storage_master_key.into_boxed_secret_key(),
-            EvidenceLedger::default(),
-        )
+    pub fn new(
+        storage_master_key: impl IntoBoxedSecretKey,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<Self, CommsError> {
+        Self::new_with_evidence(storage_master_key, EvidenceLedger::default(), rng)
     }
 
     /// Constructs a vault compartment pairing a purpose-specific master storage key with an
     /// independently maintained or restored [`EvidenceLedger`] (accepts either [`SecretKey`] or
-    /// heap-pinned `Box<SecretKey>`).
+    /// heap-pinned `Box<SecretKey>`). `rng` supplies the instance salt, as in
+    /// [`VaultCompartment::new`].
     ///
     /// Rejects all-zero storage keys fail-closed.
     pub fn new_with_evidence(
         storage_master_key: impl IntoBoxedSecretKey,
         evidence: EvidenceLedger,
+        rng: &mut impl CryptoRngCore,
     ) -> Result<Self, CommsError> {
-        Self::new_with_evidence_boxed(storage_master_key.into_boxed_secret_key(), evidence)
+        let mut instance_salt = [0u8; 32];
+        rng.fill_bytes(&mut instance_salt);
+        Self::new_with_evidence_boxed(
+            storage_master_key.into_boxed_secret_key(),
+            instance_salt,
+            evidence,
+        )
     }
 
     /// Non-generic crate-internal constructor accepting a pre-boxed `Box<SecretKey>` so moves
     /// never place secret key bytes on stack frames (`W4-AUD-003`).
     pub(crate) fn new_with_evidence_boxed(
         storage_master_key: Box<SecretKey>,
+        instance_salt: [u8; 32],
         evidence: EvidenceLedger,
     ) -> Result<Self, CommsError> {
         if storage_master_key.is_all_zero() {
@@ -492,8 +575,11 @@ impl VaultCompartment {
         }
         Ok(Self {
             storage_master_key,
+            instance_salt,
             storage_counter: 0,
             messages: BTreeMap::new(),
+            encoded_len: 0,
+            read_latches: ReadLatches::default(),
             evidence,
         })
     }
@@ -502,6 +588,12 @@ impl VaultCompartment {
     ///
     /// Fails closed on invalid retention policy, invalid padding block size, or duplicate
     /// active `MessageId`.
+    ///
+    /// Everything stored must fit in one snapshot, so that no single message can block later
+    /// exports. A message that fits in no snapshot is refused with
+    /// [`CommsError::PlaintextTooLarge`], and one that exceeds [`MAX_SNAPSHOT_RECORDS`] or
+    /// [`crate::MAX_SNAPSHOT_PAYLOAD_LEN`] together with the messages already stored with
+    /// [`CommsError::CompartmentFull`]. Expired messages count until they are purged.
     pub fn store_message(
         &mut self,
         id: MessageId,
@@ -517,25 +609,73 @@ impl VaultCompartment {
         if self.messages.contains_key(&id) {
             return Err(CommsError::ReplayDetected);
         }
+        let padded = match padding_block_size {
+            Some(bs) => Some(pad_to_block(plaintext, bs)?),
+            None => None,
+        };
+        self.seal_and_insert(&RestoredMessageInput {
+            id,
+            retention,
+            sent_at,
+            read_at: None,
+            padding_block_size,
+            body: padded.as_ref().map_or(plaintext, PlaintextBuf::as_slice),
+        })
+    }
+
+    /// Seals a validated message whose ID is not in use and adds it to the vault.
+    fn seal_and_insert(&mut self, input: &RestoredMessageInput<'_>) -> Result<(), CommsError> {
+        let encoded_len = admit_record(
+            VAULT_PAYLOAD_HEADER_LEN,
+            self.messages.len(),
+            self.encoded_len,
+            vault_record_len(input.retention, input.padding_block_size, input.body.len()),
+        )?;
         let next_counter = self
             .storage_counter
             .checked_add(1)
             .ok_or(CommsError::CounterOverflow)?;
-
         let entry = seal_stored_message(
             &self.storage_master_key,
+            &self.instance_salt,
             self.storage_counter,
-            id,
-            plaintext,
-            retention,
-            sent_at,
-            None,
-            padding_block_size,
+            input.id,
+            input.body,
+            input.retention,
+            input.sent_at,
+            input.read_at,
+            input.padding_block_size,
         )?;
-
         self.storage_counter = next_counter;
-        self.messages.insert(id, entry);
+        self.encoded_len = encoded_len;
+        self.messages.insert(input.id, entry);
         Ok(())
+    }
+
+    /// Zeroizes and removes an expired message, remembering when it was first read.
+    fn remove_expired(&mut self, id: &MessageId) {
+        if let Some(mut removed) = self.messages.remove(id) {
+            self.encoded_len = self.encoded_len.saturating_sub(removed.encoded_len());
+            self.remember_read(&removed);
+            removed.zeroize();
+        }
+    }
+
+    fn remember_read(&mut self, entry: &StoredMessage) {
+        self.read_latches
+            .remember(entry.id, entry.retention, entry.sent_at, entry.read_at);
+    }
+
+    /// Earliest first-read time known for a snapshot record, from the snapshot, the stored copy of
+    /// the same message, or a copy that already left the vault.
+    fn earliest_read_at(&self, input: &RestoredMessageInput<'_>) -> Option<u64> {
+        let stored = self
+            .messages
+            .get(&input.id)
+            .filter(|entry| entry.sent_at == input.sent_at)
+            .and_then(|entry| entry.read_at);
+        let removed = self.read_latches.get(input.id, input.sent_at);
+        [input.read_at, stored, removed].into_iter().flatten().min()
     }
 
     /// Marks a conversational message as read at `now`.
@@ -556,9 +696,7 @@ impl VaultCompartment {
             None => return Err(CommsError::MessageNotFound),
         };
         if expired {
-            if let Some(mut removed) = self.messages.remove(id) {
-                removed.zeroize();
-            }
+            self.remove_expired(id);
             return Err(CommsError::MessageExpired);
         }
         if let Some(entry) = self.messages.get_mut(id)
@@ -579,9 +717,7 @@ impl VaultCompartment {
             None => return Err(CommsError::MessageNotFound),
         };
         if expired {
-            if let Some(mut removed) = self.messages.remove(id) {
-                removed.zeroize();
-            }
+            self.remove_expired(id);
             return Err(CommsError::MessageExpired);
         }
 
@@ -615,6 +751,9 @@ impl VaultCompartment {
     /// Zeroizes and removes ONLY expired conversational messages at timestamp `now`.
     ///
     /// NEVER touches, expires, or deletes records in the separated [`EvidenceLedger`].
+    ///
+    /// The ID, sending time, and first-read time of an expired `AfterRead` message stay in memory, so
+    /// that restoring an older snapshot into this vault does not make the message readable again.
     pub fn purge_expired(&mut self, now: u64) -> PurgeReport {
         let expired_ids: Vec<MessageId> = self
             .messages
@@ -628,16 +767,12 @@ impl VaultCompartment {
             })
             .collect();
 
-        let mut purged_messages = 0usize;
-        for id in expired_ids {
-            if let Some(mut removed) = self.messages.remove(&id) {
-                removed.zeroize();
-                purged_messages += 1;
-            }
+        for id in &expired_ids {
+            self.remove_expired(id);
         }
 
         PurgeReport {
-            purged_messages,
+            purged_messages: expired_ids.len(),
             remaining_messages: self.messages.len(),
             untouched_evidence_records: self.evidence.len(),
         }
@@ -685,30 +820,20 @@ impl VaultCompartment {
                 entry.retention,
                 entry.padding_block_size,
             )?;
-            let plaintext = match entry.padding_block_size {
-                Some(bs) => open_padded(
-                    suite,
-                    &entry.per_message_key,
-                    entry.nonce.as_slice(),
-                    entry.ciphertext.as_slice(),
-                    &aad,
-                    bs,
-                )?,
-                None => aead_decrypt(
-                    suite,
-                    &entry.per_message_key,
-                    entry.nonce.as_slice(),
-                    entry.ciphertext.as_slice(),
-                    &aad,
-                )?,
-            };
+            let body = aead_decrypt(
+                suite,
+                &entry.per_message_key,
+                entry.nonce.as_slice(),
+                entry.ciphertext.as_slice(),
+                &aad,
+            )?;
             records.push(DecryptedVaultRecord {
                 id: entry.id,
                 retention: entry.retention,
                 sent_at: entry.sent_at,
                 read_at: entry.read_at,
                 padding_block_size: entry.padding_block_size,
-                plaintext,
+                body,
             });
         }
         Ok(records)
@@ -743,30 +868,14 @@ impl VaultCompartment {
         if self.messages.contains_key(&input.id) {
             return Err(CommsError::InvalidSnapshot);
         }
-        let next_counter = self
-            .storage_counter
-            .checked_add(1)
-            .ok_or(CommsError::CounterOverflow)?;
-        let entry = seal_stored_message(
-            &self.storage_master_key,
-            self.storage_counter,
-            input.id,
-            input.plaintext,
-            input.retention,
-            input.sent_at,
-            input.read_at,
-            input.padding_block_size,
-        )?;
-        self.storage_counter = next_counter;
-        self.messages.insert(input.id, entry);
-        Ok(())
+        self.seal_and_insert(input)
     }
 
     /// Transactionally replaces ONLY conversational messages from restored snapshot inputs,
     /// filtering expired records BEFORE deriving keys or sealing (`W4-AUD-011`), advancing
     /// `storage_counter` monotonically from `max(self.storage_counter, snapshot_storage_counter)`
     /// (`W4-AUD-001`), zeroizing superseded entries, and leaving `self.evidence` completely
-    /// untouched.
+    /// untouched. A message this vault knows was read keeps its earliest first-read time.
     pub(crate) fn replace_messages_transactionally(
         &mut self,
         inputs: &[RestoredMessageInput<'_>],
@@ -776,7 +885,8 @@ impl VaultCompartment {
         let mut trial_counter = self.storage_counter.max(snapshot_storage_counter);
         let mut seen_ids: BTreeSet<MessageId> = BTreeSet::new();
         let mut new_messages: BTreeMap<MessageId, Box<StoredMessage>> = BTreeMap::new();
-        let mut purged_messages = 0usize;
+        let mut encoded_len = 0usize;
+        let mut purged = Vec::new();
 
         for input in inputs {
             input.retention.validate()?;
@@ -791,11 +901,12 @@ impl VaultCompartment {
             if !seen_ids.insert(input.id) {
                 return Err(CommsError::InvalidSnapshot);
             }
+            let read_at = self.earliest_read_at(input);
             if input
                 .retention
-                .is_expired(input.sent_at, input.read_at, restore_now)
+                .is_expired(input.sent_at, read_at, restore_now)
             {
-                purged_messages += 1;
+                purged.push((input.id, input.retention, input.sent_at, read_at));
                 continue;
             }
             let next_counter = trial_counter
@@ -803,25 +914,31 @@ impl VaultCompartment {
                 .ok_or(CommsError::CounterOverflow)?;
             let entry = seal_stored_message(
                 &self.storage_master_key,
+                &self.instance_salt,
                 trial_counter,
                 input.id,
-                input.plaintext,
+                input.body,
                 input.retention,
                 input.sent_at,
-                input.read_at,
+                read_at,
                 input.padding_block_size,
             )?;
             trial_counter = next_counter;
+            encoded_len = encoded_len.saturating_add(entry.encoded_len());
             new_messages.insert(input.id, entry);
         }
 
-        for entry in self.messages.values_mut() {
+        for mut entry in core::mem::replace(&mut self.messages, new_messages).into_values() {
+            self.remember_read(&entry);
             entry.zeroize();
         }
-        self.messages = new_messages;
+        for &(id, retention, sent_at, read_at) in &purged {
+            self.read_latches.remember(id, retention, sent_at, read_at);
+        }
+        self.encoded_len = encoded_len;
         self.storage_counter = trial_counter;
         Ok(PurgeReport {
-            purged_messages,
+            purged_messages: purged.len(),
             remaining_messages: self.messages.len(),
             untouched_evidence_records: self.evidence.len(),
         })
@@ -866,6 +983,8 @@ impl Zeroize for VaultCompartment {
             entry.zeroize();
         }
         self.messages.clear();
+        self.encoded_len = 0;
+        self.read_latches = ReadLatches::default();
     }
 }
 
@@ -890,10 +1009,12 @@ impl fmt::Debug for VaultCompartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::tests::SnapshotTestRng;
 
     #[test]
     fn tampering_stored_retention_ttl_fails_vault_aead_authentication() -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x3Au8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x3A);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x3Au8; 32]), &mut rng)?;
         let id = MessageId([0x42u8; 16]);
         vault.store_message(
             id,
@@ -916,7 +1037,8 @@ mod tests {
 
     #[test]
     fn stored_message_zeroize_wipes_key_nonce_and_ciphertext_bytes() -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x7Du8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x7D);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x7Du8; 32]), &mut rng)?;
         let id = MessageId([0x11u8; 16]);
         vault.store_message(
             id,
@@ -943,7 +1065,8 @@ mod tests {
     #[test]
     fn stored_message_heap_address_is_pinned_across_btree_rebalancing_and_removal()
     -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x6E);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]), &mut rng)?;
         let target_id = MessageId([0x80u8; 16]);
         vault.store_message(
             target_id,
@@ -998,10 +1121,11 @@ mod tests {
     #[test]
     fn vault_storage_master_key_is_heap_pinned_across_moves_and_accepts_boxed_key()
     -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0x5F);
         let boxed_key = SecretKey::from_bytes_boxed([0x5Fu8; 32]);
         let key_heap_addr = core::ptr::from_ref(boxed_key.as_ref()) as usize;
 
-        let vault = VaultCompartment::new(boxed_key)?;
+        let vault = VaultCompartment::new(boxed_key, &mut rng)?;
         assert_eq!(
             core::ptr::from_ref(vault.storage_master_key.as_ref()) as usize,
             key_heap_addr
@@ -1015,7 +1139,7 @@ mod tests {
         );
 
         // Passing a stack SecretKey by value also moves it into heap-pinned Box<SecretKey>.
-        let value_vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let value_vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]), &mut rng)?;
         let val_addr = core::ptr::from_ref(value_vault.storage_master_key.as_ref()) as usize;
         let moved_value_vault = value_vault;
         assert_eq!(

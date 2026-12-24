@@ -1,10 +1,13 @@
 //! TDD tests for authenticated retention policies, local vault purging, and evidence separation (`retention.rs`).
 
+mod common;
+
 use cipherrep_comms::CommsError;
 use cipherrep_comms::aead::{DEFAULT_PADDING_BLOCK_SIZE, SecretKey};
 use cipherrep_comms::retention::{
     EvidenceId, MessageId, ReputationEvidenceRecord, RetentionPolicy, VaultCompartment,
 };
+use common::DeterministicTestRng;
 
 fn sample_storage_key() -> SecretKey {
     SecretKey::from_bytes([0x5Cu8; 32])
@@ -78,7 +81,8 @@ fn retention_policy_canonical_roundtrip_and_validation() -> Result<(), CommsErro
 #[test]
 fn vault_purges_after_send_and_after_read_while_preserving_evidence_100_percent()
 -> Result<(), CommsError> {
-    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let mut rng = DeterministicTestRng::from_seed([0x4C; 32]);
+    let mut vault = VaultCompartment::new(sample_storage_key(), &mut rng)?;
 
     // Record immutable reputation evidence records in the separate compartment.
     let ev1 = sample_evidence(0x01);
@@ -173,12 +177,13 @@ fn vault_purges_after_send_and_after_read_while_preserving_evidence_100_percent(
 
 #[test]
 fn vault_rejects_zero_key_duplicate_message_id_and_redacts_debug() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x4C; 32]);
     assert_eq!(
-        VaultCompartment::new(SecretKey::from_bytes([0u8; 32])).err(),
+        VaultCompartment::new(SecretKey::from_bytes([0u8; 32]), &mut rng).err(),
         Some(CommsError::WeakOrLowOrderKey)
     );
 
-    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let mut vault = VaultCompartment::new(sample_storage_key(), &mut rng)?;
     let id = MessageId([9u8; 16]);
     vault.store_message(
         id,
@@ -217,7 +222,8 @@ fn u64_max_boundary_does_not_prematurely_expire() -> Result<(), CommsError> {
     ));
 
     // VaultCompartment must retain and read a u64::MAX-adjacent message without premature purge.
-    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let mut rng = DeterministicTestRng::from_seed([0x4C; 32]);
+    let mut vault = VaultCompartment::new(sample_storage_key(), &mut rng)?;
     let id = MessageId([0xEEu8; 16]);
     vault.store_message(
         id,
@@ -238,7 +244,8 @@ fn u64_max_boundary_does_not_prematurely_expire() -> Result<(), CommsError> {
 
 #[test]
 fn mark_read_rejects_timestamp_before_sent_at() -> Result<(), CommsError> {
-    let mut vault = VaultCompartment::new(sample_storage_key())?;
+    let mut rng = DeterministicTestRng::from_seed([0x4C; 32]);
+    let mut vault = VaultCompartment::new(sample_storage_key(), &mut rng)?;
     let id = MessageId([0xDDu8; 16]);
     vault.store_message(
         id,

@@ -32,7 +32,7 @@ pub const MAX_PADDING_BLOCK_SIZE: usize = 65_536;
 /// Maximum permitted plaintext payload length in bytes (16 MiB).
 pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
 /// Maximum permitted length for conversation/sender AAD metadata fields (64 KiB).
-const MAX_AAD_FIELD_LEN: usize = 65_536;
+pub(crate) const MAX_AAD_FIELD_LEN: usize = 65_536;
 /// Canonical domain prefix bound into every AEAD associated-data buffer.
 const AAD_DOMAIN_TAG: &[u8] = b"cipherrep.exp.comms.v0.aad\0";
 

@@ -286,19 +286,28 @@ def resolve_library_path(library_path: str | Path | None = None) -> Path:
     1. Explicit `library_path` argument passed by caller.
     2. Opt-in loader override `CIPHERREP_FFI_LIB` (test/installation locator only;
        never read by core protocol configuration).
-    3. Bundled/workspace build output under `target/{debug,release}/`.
+    3. The library bundled in an installed wheel, under `_native/`.
+    4. In a repository checkout, `target/{debug,release}/`.
+    5. The bare library name, for the system loader to find.
     """
     if library_path is not None:
         return Path(library_path)
     env_path = os.environ.get("CIPHERREP_FFI_LIB")
     if env_path:
         return Path(env_path)
-    repo_root = Path(__file__).resolve().parents[3]
     lib_name = _default_lib_name()
-    for profile in ("debug", "release"):
-        candidate = repo_root / "target" / profile / lib_name
-        if candidate.is_file():
-            return candidate
+    module = Path(__file__).resolve()
+    bundled = module.parent / "_native" / lib_name
+    if bundled.is_file():
+        return bundled
+    # Only trust target/ in this repository: an installed package can sit at any
+    # depth, including one with fewer than four parents.
+    parents = module.parents
+    if len(parents) > 3 and (parents[3] / "crates" / "cipherrep-ffi").is_dir():
+        for profile in ("debug", "release"):
+            candidate = parents[3] / "target" / profile / lib_name
+            if candidate.is_file():
+                return candidate
     return Path(lib_name)
 
 

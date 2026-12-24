@@ -13,8 +13,10 @@ SDK dependencies:
      `tempfile.TemporaryDirectory()` outside the repo, stages only the declared
      SDK package / compiled native and WASM artifacts, rewrites only the
      declared dependency reference, and builds + runs the consumer. The Rust
-     consumer builds against the extracted SDK source bundle, and the JS
-     consumers against the packed and installed npm tarball.
+     consumer builds against the extracted SDK source bundle, the Python
+     consumer against the wheel installed in a fresh venv, the Go consumer from
+     a vendored copy of the module (with and without the pkg-config tag), and the
+     JS consumers against the packed and installed npm tarball.
   3. Output & overclaim verification: parses JSON stdout and fails closed on any
      build/runtime error, missing assertion (`mode == "MOCK"`, `d3_d4_blocked`,
      `evidence_preserved`, `replay_detected`, etc.), or unexpected `VALID` /
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -36,6 +39,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 # `python3 -I` does not add the script directory to sys.path.
@@ -290,6 +294,18 @@ def check_js_tarball(tarball: Path) -> None:
         raise ConsumerFailure(f"js package tarball has unexpected files {extra}")
 
 
+def check_python_wheel(wheel: Path, lib_name: str) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        names = set(archive.namelist())
+    required = {"cipherrep/__init__.py", "cipherrep/py.typed", f"cipherrep/_native/{lib_name}"}
+    missing = sorted(required - names)
+    if missing:
+        raise ConsumerFailure(f"python wheel is missing {missing}")
+    tests = sorted(n for n in names if Path(n).name.startswith("test_") or n.endswith("_test.py"))
+    if tests:
+        raise ConsumerFailure(f"python wheel ships test files {tests}")
+
+
 def verify_installed_summary(stdout_text: str) -> None:
     expected = {
         "backend": "rust-wasm",
@@ -422,32 +438,46 @@ def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
 def run_python_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "python-consumer"
     check_python_static(example_dir)
-    sdk_pkg_src = root / "sdk" / "python" / "cipherrep"
-    if not sdk_pkg_src.is_dir():
-        raise SetupError(f"missing Python SDK package at {sdk_pkg_src}")
+    project = root / "sdk" / "python"
+    if not (project / "pyproject.toml").is_file():
+        raise SetupError(f"missing Python SDK project at {project}")
+    missing = [m for m in ("pip", "venv", "ensurepip") if importlib.util.find_spec(m) is None]
+    if missing:
+        raise SetupError(f"python consumer: {sys.executable} lacks {', '.join(missing)}")
 
     with _make_external_tempdir(root, "python") as tmp_dir:
         tmp_path = Path(tmp_dir)
         consumer_dir = tmp_path / "python-consumer"
         shutil.copytree(example_dir, consumer_dir, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
-        staged_sdk = tmp_path / "sdk_pkg"
-        shutil.copytree(
-            sdk_pkg_src,
-            staged_sdk / "cipherrep",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "test_*.py"),
-        )
-        lib_dir = tmp_path / "lib"
-        lib_dir.mkdir(parents=True, exist_ok=True)
-        staged_lib = lib_dir / ffi_lib.name
-        shutil.copy2(ffi_lib, staged_lib)
-
         env = {
             "PATH": os.environ.get("PATH", ""),
-            "PYTHONPATH": str(staged_sdk),
-            "CIPHERREP_FFI_LIB": str(staged_lib),
+            "HOME": str(tmp_path / "home"),
+            "PIP_CONFIG_FILE": os.devnull,
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
-        proc = _run_cmd([sys.executable, str(consumer_dir / "consumer.py")], consumer_dir, env, "python run")
+        dist = tmp_path / "dist"
+        _run_cmd(
+            [sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps",
+             "--wheel-dir", str(dist), str(project)],
+            tmp_path, {**env, "CIPHERREP_FFI_LIB": str(ffi_lib)}, "python wheel build",
+        )
+        wheels = list(dist.glob("*.whl"))
+        if len(wheels) != 1:
+            raise ConsumerFailure(f"python wheel build: expected one wheel, got {wheels}")
+        check_python_wheel(wheels[0], default_ffi_lib_name())
+
+        venv = tmp_path / "venv"
+        _run_cmd([sys.executable, "-m", "venv", str(venv)], tmp_path, env, "python venv")
+        python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        _run_cmd(
+            [str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheels[0])],
+            tmp_path, env, "python wheel install",
+        )
+        # No PYTHONPATH or CIPHERREP_FFI_LIB: only the installed wheel is visible.
+        run_env = {"PATH": env["PATH"]}
+        proc = _run_cmd([str(python), "-I", str(consumer_dir / "consumer.py")], consumer_dir, run_env, "python run")
         return verify_consumer_summary("python", proc.stdout)
 
 

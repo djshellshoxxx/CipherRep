@@ -5,6 +5,21 @@ Implements the unblocked noncryptographic operations from
 [contract.v0.json](../../contracts/contract.v0.json) per
 [targets/python.md](../../contracts/targets/python.md).
 
+## Install
+
+`pip` builds a wheel that carries the native library, from a repository checkout and without
+network access. The wheel is for the building platform only (no manylinux claim). It is
+UNLICENSED, not for redistribution, and is not published to any index.
+
+```bash
+python3 -m pip wheel --no-index --no-deps --wheel-dir dist ./sdk/python
+python3 -m pip install --no-index dist/cipherrep-*.whl
+```
+
+The build runs `cargo build --release --locked --offline -p cipherrep-ffi`, or bundles the
+library at `CIPHERREP_FFI_LIB` when that is set. There is no sdist and no editable install;
+for in-tree work use `PYTHONPATH=sdk/python`.
+
 ## Scope & Blockers
 
 - Zero external Python runtime dependencies (stdlib `ctypes` only).
@@ -51,7 +66,8 @@ interrupt a call on the same thread, because it would wait for that call forever
 Core protocol configuration (`ClientConfig` and `init()`) reads **zero** environment variables
 or module-level global state. To locate the native `libcipherrep_ffi` shared library,
 `init(config, library_path=...)` accepts an explicit `library_path` argument (recommended) and
-otherwise loads the bundled/workspace build artifact. The `CIPHERREP_FFI_LIB` environment
+otherwise uses, in order, the library bundled in an installed wheel, the `target/` build of a
+repository checkout, and the system loader's search path. The `CIPHERREP_FFI_LIB` environment
 variable is strictly an opt-in native shared-library locator override for tests and non-standard
 installations (analogous to `LD_LIBRARY_PATH`), never protocol configuration.
 

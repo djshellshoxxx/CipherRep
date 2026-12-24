@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -42,6 +43,7 @@ class CheckExternalConsumersTests(unittest.TestCase):
             repo / "sdk",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+        shutil.copy2(ROOT / "THIRD-PARTY-NOTICES.md", repo)
         if with_crates:
             (repo / "crates").symlink_to(ROOT / "crates", target_is_directory=True)
             (repo / "Cargo.toml").symlink_to(ROOT / "Cargo.toml")
@@ -242,6 +244,31 @@ class CheckExternalConsumersTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("go pkg-config build", proc.stderr)
+
+    def test_python_package_without_its_marker_fails(self) -> None:
+        repo = self._make_temp_repo()
+        (repo / "sdk/python/cipherrep/py.typed").unlink()
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "python",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("python wheel build", proc.stderr)
+
+    def test_python_wheel_shipping_tests_is_rejected(self) -> None:
+        tmp = self._make_temp_repo().parent
+        wheel = tmp / "cipherrep-0.1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            for name in ("__init__.py", "py.typed", "_native/lib.so", "test_sdk.py"):
+                archive.writestr(f"cipherrep/{name}", "")
+        with self.assertRaises(cec.ConsumerFailure) as ctx:
+            cec.check_python_wheel(wheel, "lib.so")
+        self.assertIn("test_sdk.py", str(ctx.exception))
 
     def test_planted_rust_deep_import_fails_static_guard(self) -> None:
         repo = self._make_temp_repo(with_crates=True)

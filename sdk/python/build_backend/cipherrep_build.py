@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -41,6 +42,23 @@ def _find_up(relative: str) -> Path:
     raise RuntimeError(f"cannot find {relative} above {PROJECT}; build from a repository checkout")
 
 
+def _built_library(messages: str) -> Path:
+    """The shared library, at the path cargo's JSON build messages name."""
+    for line in messages.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(doc, dict) or doc.get("reason") != "compiler-artifact":
+            continue
+        if doc.get("target", {}).get("name") != "cipherrep_ffi":
+            continue
+        for filename in doc.get("filenames", []):
+            if Path(filename).name == _library_name():
+                return Path(filename)
+    raise RuntimeError(f"cargo did not report {_library_name()}")
+
+
 def _native_library() -> Path:
     override = os.environ.get("CIPHERREP_FFI_LIB")
     if override:
@@ -50,8 +68,10 @@ def _native_library() -> Path:
         return library
     root = _find_up("crates/cipherrep-ffi").parents[1]
     command = ["cargo", "build", "--release", "--locked", "--offline", "-p", "cipherrep-ffi"]
-    subprocess.run(command, cwd=root, check=True)
-    library = root / os.environ.get("CARGO_TARGET_DIR", "target") / "release" / _library_name()
+    # Cargo settings can move the output, so take its path from cargo itself.
+    command.append("--message-format=json-render-diagnostics")
+    built = subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE, text=True)
+    library = _built_library(built.stdout)
     if not library.is_file():
         raise RuntimeError(f"cargo build did not produce {library}")
     return library

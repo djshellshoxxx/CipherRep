@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -56,6 +58,35 @@ class WheelBackendTests(unittest.TestCase):
     def test_missing_library_fails_the_build(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "does not exist"):
             self.build(self.tmp / "absent.so")
+
+    def build_from_cargo(self, artifacts: list[Path]) -> Path:
+        messages = "".join(
+            json.dumps({
+                "reason": "compiler-artifact",
+                "target": {"name": "cipherrep_ffi"},
+                "filenames": [str(path)],
+            }) + "\n"
+            for path in artifacts
+        )
+        done = subprocess.CompletedProcess([], 0, stdout=messages)
+        with mock.patch.dict(os.environ), mock.patch.object(
+            cipherrep_build.subprocess, "run", return_value=done
+        ):
+            os.environ.pop("CIPHERREP_FFI_LIB", None)
+            return self.tmp / cipherrep_build.build_wheel(str(self.tmp))
+
+    def test_library_is_the_one_cargo_reports(self) -> None:
+        # Somewhere no guess from the environment would find it.
+        built = self.tmp / "moved" / _ffi._default_lib_name()
+        built.parent.mkdir()
+        built.write_bytes(b"freshly built")
+        with zipfile.ZipFile(self.build_from_cargo([built])) as wheel:
+            bundled = wheel.read(f"cipherrep/_native/{_ffi._default_lib_name()}")
+        self.assertEqual(bundled, b"freshly built")
+
+    def test_build_fails_when_cargo_reports_no_library(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "did not report"):
+            self.build_from_cargo([])
 
 
 class InstalledLookupTests(unittest.TestCase):

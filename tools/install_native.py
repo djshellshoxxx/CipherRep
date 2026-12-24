@@ -123,8 +123,15 @@ def _render(template: str, values: dict[str, str]) -> bytes:
     return text.encode("utf-8")
 
 
-def install(prefix: Path, lib_dir: Path, native_libs: str, profile: str) -> Path:
-    for name in (SHARED_LIB, STATIC_LIB):
+def install(
+    prefix: Path, lib_dir: Path, native_libs: str, profile: str, *, shared_only: bool = False
+) -> Path:
+    """Write the prefix and return the manifest path.
+
+    shared_only needs no static archive, and leaves out it and the CMake files,
+    which name it.
+    """
+    for name in (SHARED_LIB,) if shared_only else (SHARED_LIB, STATIC_LIB):
         if not (lib_dir / name).is_file():
             raise SetupError(f"missing {name} in {lib_dir}")
     version = workspace_version()
@@ -136,25 +143,27 @@ def install(prefix: Path, lib_dir: Path, native_libs: str, profile: str) -> Path
     files: dict[str, tuple[bytes, int]] = {
         "include/cipherrep.h": ((ROOT / "sdk/c/cipherrep.h").read_bytes(), 0o644),
         f"lib/{SHARED_LIB}": ((lib_dir / SHARED_LIB).read_bytes(), 0o755),
-        f"lib/{STATIC_LIB}": ((lib_dir / STATIC_LIB).read_bytes(), 0o644),
         "lib/pkgconfig/cipherrep.pc": (
             _render("cipherrep.pc.in", {"VERSION": version, "LIBS_PRIVATE": native_libs}),
             0o644,
         ),
-        "lib/cmake/CipherRep/CipherRepConfig.cmake": (
-            _render(
-                "CipherRepConfig.cmake.in",
-                {"STATIC_LINK_LIBRARIES": ";".join(native_libs.split())},
-            ),
-            0o644,
-        ),
-        "lib/cmake/CipherRep/CipherRepConfigVersion.cmake": (version_file.encode("utf-8"), 0o644),
         "share/cipherrep/LICENSE-STATUS": (LICENSE_STATUS.encode("utf-8"), 0o644),
         "share/cipherrep/THIRD-PARTY-NOTICES.md": (
             (ROOT / "THIRD-PARTY-NOTICES.md").read_bytes(),
             0o644,
         ),
     }
+    if not shared_only:
+        config = _render(
+            "CipherRepConfig.cmake.in",
+            {"STATIC_LINK_LIBRARIES": ";".join(native_libs.split())},
+        )
+        files[f"lib/{STATIC_LIB}"] = ((lib_dir / STATIC_LIB).read_bytes(), 0o644)
+        files["lib/cmake/CipherRep/CipherRepConfig.cmake"] = (config, 0o644)
+        files["lib/cmake/CipherRep/CipherRepConfigVersion.cmake"] = (
+            version_file.encode("utf-8"),
+            0o644,
+        )
     manifest = {
         "name": "cipherrep",
         "version": version,

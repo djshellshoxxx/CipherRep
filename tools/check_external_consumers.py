@@ -487,8 +487,8 @@ def build_go_pkgconfig(consumer_dir: Path, tmp_path: Path, ffi_lib: Path, env: d
         raise SetupError("go consumer: the cipherrep_pkgconfig build needs Linux and pkg-config")
     prefix = tmp_path / "prefix"
     try:
-        # The static-link flags are left empty: this build links the shared library.
-        install_native.install(prefix, ffi_lib.parent, "", "prebuilt")
+        # This build links the shared library: no static archive or static-link flags.
+        install_native.install(prefix, ffi_lib.parent, "", "prebuilt", shared_only=True)
     except (install_native.SetupError, OSError) as exc:
         raise SetupError(f"go consumer: native install: {exc}") from exc
     env = {k: v for k, v in env.items() if k != "CGO_LDFLAGS"}

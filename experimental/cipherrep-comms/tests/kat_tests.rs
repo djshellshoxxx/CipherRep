@@ -262,7 +262,7 @@ fn stress_combined_ratchet_and_vault_purges_preserve_evidence() -> Result<(), Co
         &shared,
         bob_kp,
     )?;
-    let mut vault = VaultCompartment::new(SecretKey::generate(&mut bob_rng))?;
+    let mut vault = VaultCompartment::new(SecretKey::generate(&mut bob_rng), &mut bob_rng)?;
 
     // Seed 50 immutable reputation evidence records.
     for ev_idx in 0u32..50 {

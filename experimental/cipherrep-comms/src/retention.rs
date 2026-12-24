@@ -21,6 +21,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hkdf::Hkdf;
+use rand_core::CryptoRngCore;
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -293,10 +294,11 @@ fn vault_message_aad(
 }
 
 /// Derives a unique per-message storage encryption key and 192-bit nonce from the vault
-/// master key directly into caller-provided out-parameters (avoiding `sret` key stack copies,
+/// master key, the random salt of this vault instance, and the monotonic counter directly into caller-provided out-parameters (avoiding `sret` key stack copies,
 /// `W4-AUD-003`).
 fn derive_storage_entry_key_and_nonce_into(
     master_key: &SecretKey,
+    instance_salt: &[u8; 32],
     id: MessageId,
     storage_counter: u64,
     out_key: &mut SecretKey,
@@ -305,11 +307,15 @@ fn derive_storage_entry_key_and_nonce_into(
     out_key.zeroize();
     out_nonce.zeroize();
 
-    let mut salt = Zeroizing::new([0u8; 24]);
-    let id_slot = salt.get_mut(0..16).ok_or(CommsError::KeyDerivationFailed)?;
+    let mut salt = Zeroizing::new([0u8; 56]);
+    let instance_slot = salt.get_mut(0..32).ok_or(CommsError::KeyDerivationFailed)?;
+    instance_slot.copy_from_slice(instance_salt);
+    let id_slot = salt
+        .get_mut(32..48)
+        .ok_or(CommsError::KeyDerivationFailed)?;
     id_slot.copy_from_slice(&id.0);
     let ctr_slot = salt
-        .get_mut(16..24)
+        .get_mut(48..56)
         .ok_or(CommsError::KeyDerivationFailed)?;
     ctr_slot.copy_from_slice(&storage_counter.to_be_bytes());
 
@@ -343,6 +349,7 @@ fn derive_storage_entry_key_and_nonce_into(
 #[allow(clippy::too_many_arguments)]
 fn seal_stored_message(
     master_key: &SecretKey,
+    instance_salt: &[u8; 32],
     storage_counter: u64,
     id: MessageId,
     plaintext: &[u8],
@@ -364,6 +371,7 @@ fn seal_stored_message(
 
     derive_storage_entry_key_and_nonce_into(
         master_key,
+        instance_salt,
         id,
         storage_counter,
         &mut entry.per_message_key,
@@ -413,6 +421,9 @@ pub struct PurgeReport {
 /// [`VaultCompartment::purge_expired`].
 pub struct VaultCompartment {
     storage_master_key: Box<SecretKey>,
+    /// Random per instance, so vaults created or restored under the same master key never derive
+    /// the same per-message key and nonce, whatever `storage_counter` they start from.
+    instance_salt: [u8; 32],
     storage_counter: u64,
     /// Boxed entries pin secret keys/nonces at stable heap addresses so B-tree rebalancing,
     /// eviction, and removal move only 8-byte pointers while `Zeroize`/`Drop` wipes in place.
@@ -461,30 +472,42 @@ impl VaultCompartment {
     /// Constructs a new vault compartment with a purpose-specific master storage key
     /// (accepts either [`SecretKey`] or heap-pinned `Box<SecretKey>` via [`IntoBoxedSecretKey`]).
     ///
+    /// `rng` supplies the random instance salt that keeps per-message `(key, nonce)` pairs unique
+    /// when several vaults use the same master key, for example across restarts.
+    ///
     /// Rejects all-zero keys fail-closed.
-    pub fn new(storage_master_key: impl IntoBoxedSecretKey) -> Result<Self, CommsError> {
-        Self::new_with_evidence_boxed(
-            storage_master_key.into_boxed_secret_key(),
-            EvidenceLedger::default(),
-        )
+    pub fn new(
+        storage_master_key: impl IntoBoxedSecretKey,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<Self, CommsError> {
+        Self::new_with_evidence(storage_master_key, EvidenceLedger::default(), rng)
     }
 
     /// Constructs a vault compartment pairing a purpose-specific master storage key with an
     /// independently maintained or restored [`EvidenceLedger`] (accepts either [`SecretKey`] or
-    /// heap-pinned `Box<SecretKey>`).
+    /// heap-pinned `Box<SecretKey>`). `rng` supplies the instance salt, as in
+    /// [`VaultCompartment::new`].
     ///
     /// Rejects all-zero storage keys fail-closed.
     pub fn new_with_evidence(
         storage_master_key: impl IntoBoxedSecretKey,
         evidence: EvidenceLedger,
+        rng: &mut impl CryptoRngCore,
     ) -> Result<Self, CommsError> {
-        Self::new_with_evidence_boxed(storage_master_key.into_boxed_secret_key(), evidence)
+        let mut instance_salt = [0u8; 32];
+        rng.fill_bytes(&mut instance_salt);
+        Self::new_with_evidence_boxed(
+            storage_master_key.into_boxed_secret_key(),
+            instance_salt,
+            evidence,
+        )
     }
 
     /// Non-generic crate-internal constructor accepting a pre-boxed `Box<SecretKey>` so moves
     /// never place secret key bytes on stack frames (`W4-AUD-003`).
     pub(crate) fn new_with_evidence_boxed(
         storage_master_key: Box<SecretKey>,
+        instance_salt: [u8; 32],
         evidence: EvidenceLedger,
     ) -> Result<Self, CommsError> {
         if storage_master_key.is_all_zero() {
@@ -492,6 +515,7 @@ impl VaultCompartment {
         }
         Ok(Self {
             storage_master_key,
+            instance_salt,
             storage_counter: 0,
             messages: BTreeMap::new(),
             evidence,
@@ -524,6 +548,7 @@ impl VaultCompartment {
 
         let entry = seal_stored_message(
             &self.storage_master_key,
+            &self.instance_salt,
             self.storage_counter,
             id,
             plaintext,
@@ -749,6 +774,7 @@ impl VaultCompartment {
             .ok_or(CommsError::CounterOverflow)?;
         let entry = seal_stored_message(
             &self.storage_master_key,
+            &self.instance_salt,
             self.storage_counter,
             input.id,
             input.plaintext,
@@ -803,6 +829,7 @@ impl VaultCompartment {
                 .ok_or(CommsError::CounterOverflow)?;
             let entry = seal_stored_message(
                 &self.storage_master_key,
+                &self.instance_salt,
                 trial_counter,
                 input.id,
                 input.plaintext,
@@ -890,10 +917,12 @@ impl fmt::Debug for VaultCompartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::tests::SnapshotTestRng;
 
     #[test]
     fn tampering_stored_retention_ttl_fails_vault_aead_authentication() -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x3Au8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x3A);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x3Au8; 32]), &mut rng)?;
         let id = MessageId([0x42u8; 16]);
         vault.store_message(
             id,
@@ -916,7 +945,8 @@ mod tests {
 
     #[test]
     fn stored_message_zeroize_wipes_key_nonce_and_ciphertext_bytes() -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x7Du8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x7D);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x7Du8; 32]), &mut rng)?;
         let id = MessageId([0x11u8; 16]);
         vault.store_message(
             id,
@@ -943,7 +973,8 @@ mod tests {
     #[test]
     fn stored_message_heap_address_is_pinned_across_btree_rebalancing_and_removal()
     -> Result<(), CommsError> {
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let mut rng = SnapshotTestRng::new(0x6E);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]), &mut rng)?;
         let target_id = MessageId([0x80u8; 16]);
         vault.store_message(
             target_id,
@@ -998,10 +1029,11 @@ mod tests {
     #[test]
     fn vault_storage_master_key_is_heap_pinned_across_moves_and_accepts_boxed_key()
     -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0x5F);
         let boxed_key = SecretKey::from_bytes_boxed([0x5Fu8; 32]);
         let key_heap_addr = core::ptr::from_ref(boxed_key.as_ref()) as usize;
 
-        let vault = VaultCompartment::new(boxed_key)?;
+        let vault = VaultCompartment::new(boxed_key, &mut rng)?;
         assert_eq!(
             core::ptr::from_ref(vault.storage_master_key.as_ref()) as usize,
             key_heap_addr
@@ -1015,7 +1047,7 @@ mod tests {
         );
 
         // Passing a stack SecretKey by value also moves it into heap-pinned Box<SecretKey>.
-        let value_vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]))?;
+        let value_vault = VaultCompartment::new(SecretKey::from_bytes([0x6Eu8; 32]), &mut rng)?;
         let val_addr = core::ptr::from_ref(value_vault.storage_master_key.as_ref()) as usize;
         let moved_value_vault = value_vault;
         assert_eq!(

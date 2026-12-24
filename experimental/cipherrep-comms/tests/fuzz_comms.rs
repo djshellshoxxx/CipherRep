@@ -111,7 +111,7 @@ fn fuzz_snapshot_bytes_truncations_and_mutations_10000_iters() -> Result<(), Com
     let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
     // Prepare valid baseline vault and evidence snapshots to mutate.
-    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x1Au8; 32]))?;
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x1Au8; 32]), &mut rng)?;
     vault.store_message(
         MessageId([0x01u8; 16]),
         b"fuzz-baseline-vault-msg-1",
@@ -213,6 +213,7 @@ fn fuzz_snapshot_bytes_truncations_and_mutations_10000_iters() -> Result<(), Com
                                 SecretKey::from_bytes([0x2Bu8; 32]),
                                 0,
                                 1_000,
+                                &mut rng,
                             );
                             assert!(res.is_err());
                             auth_or_policy_rejections += 1;
@@ -253,6 +254,7 @@ fn fuzz_snapshot_bytes_truncations_and_mutations_10000_iters() -> Result<(), Com
                             SecretKey::from_bytes([0x3Cu8; 32]),
                             0,
                             1_000,
+                            &mut rng
                         )
                         .err(),
                         Some(CommsError::AuthenticationFailed)
@@ -468,7 +470,7 @@ fn run_interleaved_state_machine(
     let mut bob = FsSession::init_responder(suite, conv, b"bob".to_vec(), &shared, bob_ratchet)?;
 
     let backup_key = SecretKey::generate(&mut rng);
-    let mut vault = VaultCompartment::new(SecretKey::generate(&mut rng))?;
+    let mut vault = VaultCompartment::new(SecretKey::generate(&mut rng), &mut rng)?;
     let mut standalone_evidence = EvidenceLedger::default();
     let mut offline_queue = OfflineQueue::new(8);
 
@@ -918,6 +920,7 @@ fn run_interleaved_state_machine(
                             SecretKey::generate_boxed(&mut rng),
                             vault_gen,
                             now,
+                            &mut rng
                         )
                         .err(),
                         Some(CommsError::SnapshotRollbackRejected)
@@ -940,6 +943,7 @@ fn run_interleaved_state_machine(
                     SecretKey::generate_boxed(&mut rng),
                     vault_gen,
                     now,
+                    &mut rng,
                 )?;
                 let (restored_e, e_rep) = EvidenceLedger::import_snapshot(
                     &parsed_e,

@@ -86,7 +86,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
     let id_no_expiry = MessageId([0x06u8; 16]);
 
     let (vault_bytes, evidence_bytes) = {
-        let mut vault = VaultCompartment::new(storage_key_v1)?;
+        let mut vault = VaultCompartment::new(storage_key_v1, &mut rng)?;
         vault.record_evidence(ev1.clone())?;
         vault.record_evidence(ev2.clone())?;
         vault.record_evidence(ev3.clone())?;
@@ -168,6 +168,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
         storage_key_v2,
         1,
         1_100,
+        &mut rng,
     )?;
     assert_eq!(
         vault_report,
@@ -258,7 +259,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
     assert_eq!(restored_evidence.get(&ev3.evidence_id), Some(&ev3));
 
     // Empty vault and empty evidence snapshots also roundtrip cleanly.
-    let empty_vault = VaultCompartment::new(SecretKey::from_bytes([0x33u8; 32]))?;
+    let empty_vault = VaultCompartment::new(SecretKey::from_bytes([0x33u8; 32]), &mut rng)?;
     let empty_v_snap = empty_vault.export_snapshot(
         &backup_key,
         0,
@@ -272,6 +273,7 @@ fn vault_and_evidence_snapshot_export_restart_import_purges_expired_and_preserve
         SecretKey::from_bytes([0x44u8; 32]),
         0,
         0,
+        &mut rng,
     )?;
     assert_eq!(empty_v_restored.message_count(), 0);
     assert_eq!(
@@ -319,7 +321,7 @@ fn restoring_older_or_purged_vault_snapshot_never_deletes_or_modifies_evidence()
     let ev3 = sample_evidence(12, 1_020);
     let ev4 = sample_evidence(13, 1_030);
 
-    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]))?;
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]), &mut rng)?;
     vault.record_evidence(ev1.clone())?;
     vault.record_evidence(ev2.clone())?;
 
@@ -376,7 +378,7 @@ fn snapshot_rollback_protection_and_evidence_monotonicity_fail_closed() -> Resul
     let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
     // 1. Vault rollback rejection.
-    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x77u8; 32]))?;
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x77u8; 32]), &mut rng)?;
     vault.store_message(
         MessageId([0x10u8; 16]),
         b"state-gen-5",
@@ -392,6 +394,7 @@ fn snapshot_rollback_protection_and_evidence_monotonicity_fail_closed() -> Resul
             SecretKey::from_bytes([0x88u8; 32]),
             6,
             1_010,
+            &mut rng
         )
         .err(),
         Some(CommsError::SnapshotRollbackRejected)
@@ -477,7 +480,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
     let zero_key = SecretKey::from_bytes([0u8; 32]);
     let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x99u8; 32]))?;
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x99u8; 32]), &mut rng)?;
     vault.store_message(
         MessageId([0x33u8; 16]),
         b"top-secret-vault-payload",
@@ -515,6 +518,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::SnapshotDomainMismatch)
@@ -537,6 +541,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -568,6 +573,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -582,6 +588,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             999,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -596,6 +603,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -610,6 +618,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -626,6 +635,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -638,6 +648,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::AuthenticationFailed)
@@ -655,6 +666,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0u8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::WeakOrLowOrderKey)
@@ -669,6 +681,7 @@ fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Re
             SecretKey::from_bytes([0xAAu8; 32]),
             1,
             1_000,
+            &mut rng
         )
         .err(),
         Some(CommsError::UnsupportedProtocolVersion)
@@ -911,7 +924,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
     let suite = CommSuite::Aes256GcmX25519HkdfSha256V0Exp;
 
     // 1. Backward wall-clock jump across restart & u64::MAX boundary in VaultCompartment snapshots.
-    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xE2u8; 32]))?;
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xE2u8; 32]), &mut rng)?;
     let id_normal = MessageId([0x51u8; 16]);
     let id_read = MessageId([0x52u8; 16]);
     let id_max_live = MessageId([0x53u8; 16]);
@@ -971,6 +984,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
         SecretKey::from_bytes([0xE3u8; 32]),
         1,
         500,
+        &mut rng,
     )?;
     assert_eq!(rep_back.restored_count, 5);
     assert_eq!(rep_back.purged_on_restore, 0);
@@ -1003,6 +1017,7 @@ fn clock_uncertainty_backward_jumps_u64_max_and_clock_independent_ratchet() -> R
         SecretKey::from_bytes([0xE4u8; 32]),
         1,
         u64::MAX,
+        &mut rng,
     )?;
     assert_eq!(rep_max.purged_on_restore, 3);
     assert_eq!(rep_max.restored_count, 2);

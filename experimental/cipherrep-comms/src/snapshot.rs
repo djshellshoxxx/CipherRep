@@ -764,8 +764,9 @@ impl VaultCompartment {
     ///
     /// - Skips any record already expired at `export_now` **before** decrypting or serializing
     ///   it (`W4-AUD-011`).
-    /// - Persists the monotonic `storage_counter` inside the authenticated payload so restored
-    ///   vaults never reuse per-message `(key, nonce)` pairs across restarts (`W4-AUD-001`).
+    /// - Persists the monotonic `storage_counter` inside the authenticated payload (`W4-AUD-001`).
+    ///   Restored vaults continue from it, but it cannot account for messages stored after the
+    ///   export; uniqueness across vaults comes from the random salt each vault instance draws.
     /// - Dispatches the exact AEAD primitive selected by `suite` (`XChaCha20-Poly1305` or
     ///   `AES-256-GCM`) and fails closed with [`CommsError::UnsupportedSuite`] for non-forward-secret
     ///   suites (`W4-AUD-011`).
@@ -893,8 +894,9 @@ impl VaultCompartment {
     /// - Rejects unsupported snapshot suites ([`CommsError::UnsupportedSuite`], `W4-AUD-011`).
     /// - Rejects backup rollback (`snapshot.generation < min_accepted_generation`) with
     ///   [`CommsError::SnapshotRollbackRejected`].
-    /// - Restores the persisted `storage_counter` strictly before re-sealing so per-message
-    ///   `(key, nonce)` pairs never collide across restarts (`W4-AUD-001`).
+    /// - Draws a fresh random instance salt from `rng` before re-sealing, so per-message
+    ///   `(key, nonce)` pairs do not repeat those of the exported vault or of another restore of
+    ///   the same snapshot, even for messages stored after the export (`W4-AUD-001`).
     /// - Filters out messages expired at `restore_now` **before** deriving per-message storage
     ///   keys or AEAD-sealing them (`W4-AUD-011`), zeroizing the decoded snapshot buffer on exit.
     /// - Re-seals surviving messages directly into heap-pinned `Box<StoredMessage>` entries
@@ -905,11 +907,15 @@ impl VaultCompartment {
         storage_key: impl IntoBoxedSecretKey,
         min_accepted_generation: u64,
         restore_now: u64,
+        rng: &mut impl CryptoRngCore,
     ) -> Result<(Self, VaultRestoreReport), CommsError> {
+        let mut instance_salt = [0u8; 32];
+        rng.fill_bytes(&mut instance_salt);
         Self::import_snapshot_boxed(
             snapshot,
             backup_key,
             storage_key.into_boxed_secret_key(),
+            instance_salt,
             min_accepted_generation,
             restore_now,
         )
@@ -919,6 +925,7 @@ impl VaultCompartment {
         snapshot: &EncryptedVaultSnapshot,
         backup_key: &SecretKey,
         storage_key: Box<SecretKey>,
+        instance_salt: [u8; 32],
         min_accepted_generation: u64,
         restore_now: u64,
     ) -> Result<(Self, VaultRestoreReport), CommsError> {
@@ -929,7 +936,8 @@ impl VaultCompartment {
             decrypt_vault_snapshot_payload(snapshot, backup_key, min_accepted_generation)?;
         let decoded = decode_vault_records(&payload, snapshot.record_count)?;
 
-        let mut vault = Self::new_with_evidence_boxed(storage_key, EvidenceLedger::default())?;
+        let mut vault =
+            Self::new_with_evidence_boxed(storage_key, instance_salt, EvidenceLedger::default())?;
         vault.set_storage_counter_monotonic(decoded.storage_counter);
         let mut purged_on_restore = 0usize;
         for input in &decoded.records {
@@ -1204,12 +1212,12 @@ impl EvidenceLedger {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rand_core::{CryptoRng, RngCore};
     use sha2::Digest;
 
-    struct SnapshotTestRng {
+    pub(crate) struct SnapshotTestRng {
         seed: [u8; 32],
         counter: u64,
         buf: [u8; 32],
@@ -1217,7 +1225,7 @@ mod tests {
     }
 
     impl SnapshotTestRng {
-        fn new(seed: u8) -> Self {
+        pub(crate) fn new(seed: u8) -> Self {
             Self {
                 seed: [seed; 32],
                 counter: 0,
@@ -1327,7 +1335,7 @@ mod tests {
     fn restored_vault_messages_preserve_boxed_heap_pinning_invariant() -> Result<(), CommsError> {
         let mut rng = SnapshotTestRng::new(0xA5);
         let backup_key = SecretKey::from_bytes([0x91u8; 32]);
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x12u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x12u8; 32]), &mut rng)?;
         let target_id = MessageId([0x80u8; 16]);
         vault.store_message(
             target_id,
@@ -1350,6 +1358,7 @@ mod tests {
             SecretKey::from_bytes_boxed([0x34u8; 32]),
             1,
             1_050,
+            &mut rng,
         )?;
         assert_eq!(report.restored_count, 1);
         assert_eq!(report.purged_on_restore, 0);
@@ -1396,7 +1405,7 @@ mod tests {
         let id_a = MessageId([0x11u8; 16]);
         let id_b = MessageId([0x22u8; 16]);
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         vault.store_message(
             id_a,
             b"first-incarnation-a",
@@ -1430,6 +1439,7 @@ mod tests {
             SecretKey::from_bytes(storage_key_bytes),
             1,
             1_010,
+            &mut rng,
         )?;
         assert_eq!(report.restored_count, 1);
         assert_eq!(report.purged_on_restore, 1);
@@ -1456,7 +1466,7 @@ mod tests {
         assert_ne!(nonce_a_after, nonce_a_before);
 
         // Also verify empty-after-purge snapshot preserves storage_counter across restart!
-        let mut vault2 = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut vault2 = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         let id_c = MessageId([0x33u8; 16]);
         vault2.store_message(
             id_c,
@@ -1479,6 +1489,7 @@ mod tests {
             SecretKey::from_bytes(storage_key_bytes),
             2,
             1_005,
+            &mut rng,
         )?;
         assert_eq!(rep2.restored_count, 0);
         assert!(restored2.storage_counter_for_test() >= 1);
@@ -1498,13 +1509,58 @@ mod tests {
     }
 
     #[test]
+    fn vaults_sharing_a_storage_key_never_share_message_keys_or_nonces() -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xB9);
+        let backup_key = SecretKey::from_bytes([0x63u8; 32]);
+        let storage_key = || SecretKey::from_bytes([0x44u8; 32]);
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        let id = MessageId([0x55u8; 16]);
+        let store = |vault: &mut VaultCompartment, body: &[u8]| {
+            vault.store_message(id, body, RetentionPolicy::NoExpiry, 1_000, None)?;
+            vault
+                .message_key_and_nonce_for_test(&id)
+                .ok_or(CommsError::MessageNotFound)
+        };
+
+        // The snapshot is taken first, so its counter knows nothing about the later store.
+        let mut lost = VaultCompartment::new(storage_key(), &mut rng)?;
+        let snap = lost.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
+        let mut seen = vec![store(&mut lost, b"stored after the export")?];
+        drop(lost);
+
+        // Two restarts from the same snapshot, then two restarts without one.
+        for body in [b"restore one", b"restore two"] {
+            let (mut restored, _) = VaultCompartment::import_snapshot(
+                &snap,
+                &backup_key,
+                storage_key(),
+                1,
+                1_000,
+                &mut rng,
+            )?;
+            assert_eq!(restored.storage_counter_for_test(), 0);
+            seen.push(store(&mut restored, body)?);
+        }
+        for body in [b"new vault 1", b"new vault 2"] {
+            let mut fresh = VaultCompartment::new(storage_key(), &mut rng)?;
+            seen.push(store(&mut fresh, body)?);
+        }
+
+        let keys: BTreeSet<_> = seen.iter().map(|(key, _)| *key).collect();
+        let nonces: BTreeSet<_> = seen.iter().map(|(_, nonce)| *nonce).collect();
+        assert_eq!((keys.len(), nonces.len()), (seen.len(), seen.len()));
+        Ok(())
+    }
+
+    #[test]
     fn transactional_restore_preserves_monotonic_max_storage_counter() -> Result<(), CommsError> {
         let mut rng = SnapshotTestRng::new(0xB8);
         let backup_key = SecretKey::from_bytes([0x62u8; 32]);
         let storage_key_bytes = [0x43u8; 32];
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut high_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut high_vault =
+            VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         for i in 0u8..5 {
             high_vault.store_message(
                 MessageId([i; 16]),
@@ -1517,7 +1573,8 @@ mod tests {
         assert_eq!(high_vault.storage_counter_for_test(), 5);
         let high_snap = high_vault.export_snapshot(&backup_key, 2, suite, 1_000, &mut rng)?;
 
-        let mut low_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut low_vault =
+            VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         low_vault.store_message(
             MessageId([0xF0u8; 16]),
             b"low-counter-msg",
@@ -1547,7 +1604,7 @@ mod tests {
         let backup_key = SecretKey::from_bytes([0x71u8; 32]);
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x51u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x51u8; 32]), &mut rng)?;
         let id_exp_send = MessageId([0x01u8; 16]);
         let id_exp_read = MessageId([0x02u8; 16]);
         let id_live_send = MessageId([0x03u8; 16]);
@@ -1598,6 +1655,7 @@ mod tests {
             SecretKey::from_bytes([0x52u8; 32]),
             1,
             1_060,
+            &mut rng,
         )?;
         assert_eq!(rep.restored_count, 2);
         assert_eq!(rep.purged_on_restore, 0);
@@ -1623,7 +1681,7 @@ mod tests {
         let backup_key = SecretKey::from_bytes([0x72u8; 32]);
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x53u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x53u8; 32]), &mut rng)?;
         for i in 0u8..3 {
             vault.store_message(
                 MessageId([i + 1; 16]),
@@ -1655,6 +1713,7 @@ mod tests {
             SecretKey::from_bytes([0x54u8; 32]),
             1,
             1_100,
+            &mut rng,
         )?;
         assert_eq!(
             rep,
@@ -1671,7 +1730,7 @@ mod tests {
         );
 
         // Same invariant in transactional restore_messages_from_snapshot!
-        let mut live_vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]))?;
+        let mut live_vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]), &mut rng)?;
         for i in 0u8..10 {
             live_vault.store_message(
                 MessageId([0xA0 + i; 16]),
@@ -1695,7 +1754,7 @@ mod tests {
         let mut rng = SnapshotTestRng::new(0xC3);
         let backup_key = SecretKey::from_bytes([0x73u8; 32]);
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x56u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x56u8; 32]), &mut rng)?;
         let msg_id = MessageId([0x77u8; 16]);
         vault.store_message(
             msg_id,
@@ -1751,6 +1810,7 @@ mod tests {
                 SecretKey::from_bytes([0x57u8; 32]),
                 1,
                 1_000,
+                &mut rng
             )
             .err(),
             Some(CommsError::UnsupportedSuite)
@@ -1828,6 +1888,7 @@ mod tests {
                     SecretKey::from_bytes([0x58u8; 32]),
                     2,
                     1_000,
+                    &mut rng
                 )
                 .err(),
                 Some(CommsError::AuthenticationFailed)
@@ -1841,6 +1902,7 @@ mod tests {
             SecretKey::from_bytes([0x59u8; 32]),
             2,
             1_000,
+            &mut rng,
         )?;
         assert_eq!(rep_v.restored_count, 1);
         assert_eq!(

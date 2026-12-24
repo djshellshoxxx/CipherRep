@@ -21,6 +21,14 @@ Provisional and noncryptographic. `vectors.json` holds one typed call per case a
 
 A runner fails on an unknown op or member, and unless the cases it ran plus those it skipped equal `caseCount`.
 
+## Derivations for the discriminating cases
+
+These values follow from the documented rules, not from running a binding.
+
+- `diversity-distinct-thresholds`: the per-counterparty counts are 5, 4, 2, 1 and 1, so U = 5 and T = 13. With `repeatK` 4, two counterparties repeat (R = 2). With `perCounterpartyCap` 3, D = 3+3+2+1+1 = 10. The minima 5, 2, 10 and 13 equal U, R, D and T, so the case passes exactly at every bound (`spec/relationship-diversity-confidence.md`). All six policy values differ, and swapping any two changes the verdict or a metric.
+- `retention-after-read-before-deadline`: `after_read` expires at `now >= readAt + ttl` = 1101, so at 1100 the message is retained. Under `after_send` the deadline would be `sentAt + ttl` = 1100 and it would be expired.
+- `diversity-legacy`, `diversity-external`, `diversity-wrapped`: only `native` ratings are eligible (`spec/native-issuance-policy.md`), so one other label gives `INVALID / INVALID_ELIGIBILITY` with zeroed metrics. Read as `native`, the same rows would pass.
+
 ## Known differences not covered
 
 No case exercises these.

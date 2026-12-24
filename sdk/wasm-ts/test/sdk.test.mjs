@@ -139,6 +139,11 @@ describe("CipherRep WASM/TS SDK v0", () => {
     assert.deepEqual(claim, { accepted: true, reasonCode: null });
     assert.deepEqual(negotiateVersionClaim(handle, { major: 1, minor: 0 }), { accepted: true, reasonCode: null });
     assert.throws(() => negotiateVersionClaim(handle, { major: 1, minor: 0, criticalFields: null }), (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING");
+    // A misspelled or unknown member must not leave the critical-field gate unapplied.
+    for (const extra of [{ criticalField: ["must-understand"] }, { criticalFields: [], extra: 1 }]) {
+      assert.throws(() => negotiateVersionClaim(handle, { major: 1, minor: 0, ...extra }), (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING");
+    }
+    assert.deepEqual(negotiateVersionClaim(handle, { major: 1, minor: 0, extra: undefined }), { accepted: true, reasonCode: null });
 
     handleRelease(handle);
     assert.throws(() => negotiateVersion(handle, 1, 0, []), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");

@@ -18,7 +18,7 @@ Install the repository Rust toolchain with `wasm32-unknown-unknown` and
 
 ```sh
 python3 tools/build_wasm.py
-node --test sdk/wasm-ts/test/sdk.test.mjs
+node --test sdk/wasm-ts/test/sdk.test.mjs sdk/wasm-ts/test/parity.test.mjs
 ```
 
 The helper checks the CLI version, builds the locked Rust workspace target and

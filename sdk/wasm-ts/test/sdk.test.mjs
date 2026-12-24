@@ -738,3 +738,60 @@ describe("typed P11 diversity evaluation", () => {
     tight.free();
   });
 });
+
+describe("binding decode limits", () => {
+  const limited = (maxInputBytes, maxListLength) => init({
+    supportedMajor: 1, knownCriticalFields: [], capabilities: [],
+    limits: { maxInputBytes, maxListLength },
+  });
+  const invalidInput = (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT";
+
+  it("rejects ttl under no_expiry unless absent, null, or zero", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const run = (ttl) => evaluateRetention(handle, {
+      recordClass: "conversational_message", policy: { mode: "no_expiry", ttl },
+      sentAt: 1, now: 2, requestedAction: "evaluate",
+    });
+    for (const ttl of [undefined, null, 0]) assert.equal(run(ttl).state, "retained", String(ttl));
+    for (const ttl of [5, -1, "x", false]) {
+      assert.deepEqual(run(ttl), { status: "INVALID", reason: "INVALID_ENCODING", state: null, mock: true }, String(ttl));
+    }
+    handle.free();
+  });
+
+  it("applies the list limit before decoding diversity rows", () => {
+    const handle = limited(4096, 1);
+    const good = { counterpartyId: "cp-a", rating: 90, provenance: "native" };
+    for (const bad of [{ ...good, provenance: "bogus" }, { ...good, rating: 1.5 }, null]) {
+      assert.throws(() => evaluateDiversity(handle, { contributions: [good, bad], policy: {} }), invalidInput);
+    }
+    handle.free();
+  });
+
+  it("refuses an oversized request before decoding, except on blocked operations", () => {
+    const handle = limited(8, 1);
+    const policyHost = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(policyHost, SAMPLE_POLICY);
+    const huge = "x".repeat(8 * 9 + 128 + 4096);
+    assert.throws(() => negotiateVersion(handle, 1, 0, [huge]), invalidInput);
+    assert.throws(() => evaluateRetention(handle, { recordClass: huge }), invalidInput);
+    assert.throws(() => evaluateDiversity(handle, { contributions: [], policy: huge }), invalidInput);
+    assert.throws(() => checkPolicyBinding(handle, policy, { policyId: huge }), invalidInput);
+    const unavailable = (e) => e.code === "CAPABILITY_UNAVAILABLE";
+    assert.throws(() => validateCredential(handle, { credentialBytes: huge }), unavailable);
+    assert.throws(() => verifyPresentation(handle, policy, huge), unavailable);
+    policy.free();
+    policyHost.free();
+    handle.free();
+  });
+
+  it("does not let the transport bound refuse numeric lists within maxListLength", () => {
+    const handle = limited(1, 10_000);
+    const policyHost = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(policyHost, SAMPLE_POLICY);
+    assert.equal(evaluatePolicy(handle, policy, Array(10_000).fill(100)).status, "VALID");
+    policy.free();
+    policyHost.free();
+    handle.free();
+  });
+});

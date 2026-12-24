@@ -34,6 +34,41 @@ fn invalid_input() -> SdkError {
     )
 }
 
+/// Coarse bound on the JSON transport, applied before decoding. It is not the
+/// input budget, which the facade counts over decoded strings. The factors are
+/// generous, to leave room for any request the facade would accept: a string byte
+/// can take six JSON bytes plus quotes and a comma, and numeric or object list
+/// items are bounded by `max_list_length` rather than by bytes.
+fn check_transport(client: &ClientHandle, input: &str) -> BindingResult<()> {
+    let limit = client
+        .max_input_bytes()
+        .saturating_mul(9)
+        .saturating_add(client.max_list_length().saturating_mul(128))
+        .saturating_add(4096);
+    if input.len() > limit {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "binding input exceeds configured size limits",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse an over-limit array before any of its items is decoded, so that the
+/// limit error does not depend on item contents.
+fn check_list(
+    client: &ClientHandle,
+    v: Option<&Value>,
+    message: &'static str,
+) -> BindingResult<()> {
+    match v.and_then(Value::as_array) {
+        Some(items) if items.len() > client.max_list_length() => {
+            Err(SdkError::new(SdkErrorCode::InvalidInput, message))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn decode(input: &str) -> BindingResult<Value> {
     serde_json::from_str(input).map_err(|_| encoding())
 }
@@ -129,7 +164,13 @@ fn pipeline(v: &Value) -> BindingResult<PipelineInput> {
 fn retention(v: &Value) -> BindingResult<RetentionInput> {
     let p = field(v, "policy")?;
     let policy = match string(p, "mode")?.as_str() {
-        "no_expiry" => ExpiryPolicy::NoExpiry,
+        // As in the C ABI, an absent, null or zero ttl is the only one that
+        // does not contradict no_expiry.
+        "no_expiry" => match p.get("ttl") {
+            None | Some(Value::Null) => ExpiryPolicy::NoExpiry,
+            Some(ttl) if ttl.as_i64() == Some(0) => ExpiryPolicy::NoExpiry,
+            Some(_) => return Err(encoding()),
+        },
         "after_send" => ExpiryPolicy::AfterSend {
             ttl: number(p, "ttl")?,
         },
@@ -345,6 +386,7 @@ impl WasmClient {
             )
             .map(verification);
         }
+        check_transport(&self.inner, input)?;
         let v = match decode(input) {
             Ok(v) => v,
             Err(_) if operation == "evaluateRetention" => {
@@ -391,6 +433,11 @@ impl WasmClient {
                 })
             }
             "evaluateDiversity" => {
+                check_list(
+                    &self.inner,
+                    v.get("contributions"),
+                    "contributions length exceeds configured max_list_length",
+                )?;
                 let Ok((rows, policy)) = diversity(&v) else {
                     return Ok(diversity_value("INVALID", Some("INVALID_ENCODING"), [0; 4]));
                 };
@@ -438,6 +485,7 @@ impl WasmClient {
             )
             .map(verification);
         }
+        check_transport(&self.inner, input)?;
         let v = match decode(input) {
             Ok(v) => v,
             Err(_)
@@ -452,13 +500,14 @@ impl WasmClient {
         };
         match operation {
             "evaluatePolicy" => {
-                let items = v.as_array().ok_or_else(invalid_input)?;
-                if items.len() > self.inner.max_list_length() {
-                    return Err(SdkError::new(
-                        SdkErrorCode::InvalidInput,
-                        "ratings exceed configured max_list_length",
-                    ));
+                if !v.is_array() {
+                    return Err(invalid_input());
                 }
+                check_list(
+                    &self.inner,
+                    Some(&v),
+                    "ratings exceed configured max_list_length",
+                )?;
                 let Ok(ratings) = integers(&v) else {
                     return Ok(invalid_verification(policy));
                 };

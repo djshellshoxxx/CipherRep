@@ -22,7 +22,9 @@
  *
  * Resource limits: each caller string costs its byte length, minimum 1, against
  * max_input_bytes, summed over the strings of one call (NUL terminators are not counted).
- * Lists are bounded by max_list_length. Exceeding either returns CR_ERR_INVALID_INPUT.
+ * The policy document, the fixture document and the conformance profile name are each
+ * bounded on their own. Lists are bounded by max_list_length. Exceeding a limit returns
+ * CR_ERR_INVALID_INPUT.
  */
 
 #ifndef CIPHERREP_H

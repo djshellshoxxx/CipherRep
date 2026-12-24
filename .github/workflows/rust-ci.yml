@@ -59,17 +59,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Restore cargo registry and git cache (never target/)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -84,6 +84,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --jobs 2 -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked --jobs 2
+      - name: Rustdoc (warnings are errors)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --jobs 2
       - name: Build conformance runner (release, built once, reused by cross-eval)
         run: cargo build --release --locked -p cipherrep-conformance --jobs 2
       - name: Module boundary check and regression tests
@@ -97,9 +99,15 @@ jobs:
       - name: MOD-11 differential fuzzer unit tests
         run: python3 -I tools/test_fuzz_differential.py
       - name: License and notices check
-        run: python3 -I tools/check_licenses.py
+        run: |
+          python3 -I tools/check_licenses.py
+          python3 -I tools/test_check_licenses.py
+      - name: Experimental workspace isolation, manifest and license checks
+        run: |
+          python3 -I tools/check_experimental.py
+          python3 -I tools/test_check_experimental.py
       - name: Upload conformance runner artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cipherrep-conformance
           path: target/release/cipherrep-conformance
@@ -111,17 +119,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Download conformance runner artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cipherrep-conformance
           path: "${{ runner.temp }}/conformance"
@@ -136,19 +144,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - name: Install the WASM target and matching binding generator
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked --jobs 2
+      - name: Restore wasm-bindgen-cli binary (installed tool, not a build tree)
+        id: wasm-bindgen-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.wasm-bindgen
+          key: "wasm-bindgen-cli-${{ runner.os }}-${{ runner.arch }}-0.2.130-${{ hashFiles('rust-toolchain.toml') }}"
+      - name: Install the WASM target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Install the matching binding generator (cache miss only)
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked --jobs 2 --root "$HOME/.wasm-bindgen"
+      - name: Put the binding generator on PATH
+        run: echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
       - name: WASM target Clippy (warnings are errors)
         run: cargo clippy -p cipherrep-wasm --target wasm32-unknown-unknown --locked --jobs 2 -- -D warnings
       - name: Build the browser and Node WASM package
@@ -174,18 +191,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
       - name: Restore cargo registry and git cache (never target/)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: "cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}"
           restore-keys: "cargo-${{ runner.os }}-"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build cipherrep-ffi shared library
@@ -200,6 +217,10 @@ jobs:
       - name: Python SDK unit and 166-fixture conformance tests
         run: |
           CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -I -m unittest discover -s sdk/python/cipherrep -v
+      - name: Go format check
+        run: |
+          out="$(gofmt -l sdk/go examples)"
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
       - name: Go SDK vet and tests
         working-directory: sdk/go/cipherrep
         run: |
@@ -211,11 +232,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
       - name: Restore cargo registry and git cache (never target/)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry

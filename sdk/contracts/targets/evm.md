@@ -17,6 +17,12 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `lifecycle_apply_event` | blocked (interface stub only) | D3 |
 | `conformance_run` | blocked (interface stub only) | D3 |
 | `handle_release` | blocked (interface stub only) | D3 |
+| `check_policy_binding` | blocked (interface stub only) | D3 |
+| `check_freshness` | blocked (interface stub only) | D3 |
+| `evaluate_pipeline` | blocked (interface stub only) | D3 |
+| `evaluate_retention` | blocked (interface stub only) | D3 |
+| `evaluate_diversity` | blocked (interface stub only) | D3 |
+| `lifecycle_replay` | blocked (interface stub only) | D3 |
 
 ## Packaging
 

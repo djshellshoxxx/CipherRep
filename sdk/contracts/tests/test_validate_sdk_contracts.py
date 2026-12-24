@@ -199,6 +199,48 @@ class ContractFixture(unittest.TestCase):
         (self.root / "sdk/contracts/targets/evm.md").unlink()
         self.assertFinding("target doc missing for target evm")
 
+    # R11: contract 0.2.0 operations and the separate gate status
+    def test_missing_shipped_operation_fails(self):
+        self.mutate_contract(lambda c: c["operations"].remove(self.op(c, "evaluate_diversity")))
+        self.assertFinding("required operation missing: evaluate_diversity")
+
+    def test_continue_as_verifier_status_fails(self):
+        self.mutate_contract(lambda c: c["errorModel"]["verifierStatuses"].append("CONTINUE"))
+        self.assertFinding("gate status CONTINUE must not be in errorModel.verifierStatuses")
+
+    def test_missing_gate_status_list_fails(self):
+        self.mutate_contract(lambda c: c["errorModel"].pop("gateStatuses"))
+        self.assertFinding("errorModel.gateStatuses must equal")
+
+    def test_removed_gate_operation_row_fails(self):
+        self.mutate_text("sdk/contracts/targets/go.md",
+                         "| `check_freshness` | unblocked (PROVISIONAL, gate only) | none |\n", "")
+        self.assertFinding("go.md: does not cover operation `check_freshness`")
+
+    def test_missing_evm_override_for_new_operation_fails(self):
+        self.mutate_contract(lambda c: c["targetOverrides"]["evm"].pop("evaluate_pipeline"))
+        self.assertFinding("evm.md: row for `evaluate_pipeline`")
+
+    # R12: map-valued schema nodes are checked, not skipped
+    def test_malformed_type_field_entry_fails(self):
+        self.mutate_contract(lambda c: c["types"]["GateResult"]["fields"]["status"].update(typo=True))
+        self.assertFinding("unexpected key 'typo'")
+
+    # R13: no target doc may deny a shipped implementation
+    def test_stale_absence_claim_fails(self):
+        self.mutate_text("sdk/contracts/targets/rust.md", "## Operations", "No crate exists on `main`.\n\n## Operations")
+        self.assertFinding("rust.md: claims that a shipped crate")
+
+    # R14: hand-copied tables in sdk/API_SPEC.md
+    def test_api_spec_category_drift_fails(self):
+        self.mutate_text("sdk/API_SPEC.md", "| `REPLAYED_CHALLENGE` | `CONFLICT` |",
+                         "| `REPLAYED_CHALLENGE` | `STALE` |")
+        self.assertFinding("error code table differs from errorModel.codes (REPLAYED_CHALLENGE)")
+
+    def test_api_spec_missing_operation_row_fails(self):
+        self.mutate_text("sdk/API_SPEC.md", "| `evaluate_retention` | unblocked |", "| removed | unblocked |")
+        self.assertFinding("differs from the contract operations (evaluate_retention)")
+
 
 if __name__ == "__main__":
     unittest.main()

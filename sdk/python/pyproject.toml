@@ -1,0 +1,14 @@
+# Local builds only. UNLICENSED: not for redistribution and not published.
+[build-system]
+requires = []
+build-backend = "cipherrep_build"
+backend-path = ["build_backend"]
+
+[project]
+name = "cipherrep"
+version = "0.1.0"
+description = "CipherRep Python binding (PROVISIONAL / NONCRYPTOGRAPHIC reference protocol)"
+requires-python = ">=3.11"
+license = { text = "UNLICENSED" }
+classifiers = ["Private :: Do Not Upload"]
+dependencies = []

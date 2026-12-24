@@ -932,3 +932,21 @@ func TestEvaluateDiversityMetricsLimitsAndRedaction(t *testing.T) {
 		t.Errorf("list limit: got %v", err)
 	}
 }
+
+// sdk/c/cipherrep.h is the source of truth; the module copy must not drift.
+func TestHeaderMatchesC(t *testing.T) {
+	want, err := os.ReadFile("../../c/cipherrep.h")
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("sdk/c is not present outside the repository")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile("cipherrep.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("cipherrep.h differs from sdk/c/cipherrep.h; copy the sdk/c file over it")
+	}
+}

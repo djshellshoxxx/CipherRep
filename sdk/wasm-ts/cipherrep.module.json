@@ -1,0 +1,62 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-wasm-ts",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "src/index.mjs",
+    "src/index.d.ts"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-wasm"
+    ],
+    "external": []
+  },
+  "capabilities": [],
+  "targets": [
+    "browser",
+    "node"
+  ],
+  "build": {
+    "command": "python3 tools/build_wasm.py",
+    "deterministic": false
+  },
+  "test": {
+    "command": "node --test sdk/wasm-ts/test/sdk.test.mjs"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "package.json",
+      "src/index.mjs",
+      "src/index.d.ts",
+      "src/transport.mjs",
+      "README.md",
+      "cipherrep.module.json"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention",
+      "P11-diversity-confidence"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

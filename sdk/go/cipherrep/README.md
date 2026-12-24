@@ -5,6 +5,10 @@ Implements the unblocked noncryptographic operations from
 [contract.v0.json](../../contracts/contract.v0.json) per
 [targets/go.md](../../contracts/targets/go.md).
 
+`cipherrep.h` in this directory is a copy of `sdk/c/cipherrep.h`, so that `go mod vendor`
+and module fetches get the header. Edit the `sdk/c` file and copy it here; `TestHeaderMatchesC`
+fails when the two differ. The shared library is not part of the module.
+
 ## Scope & Declared Limitations
 
 - Requires `CGO_ENABLED=1` and a C toolchain; does not build with `CGO_ENABLED=0`.
@@ -41,6 +45,22 @@ category sentinel.
 
 `Client` and `Policy` may be used from several goroutines. `Close` waits for calls in
 progress on that handle; calls made after it return the closed-handle error.
+
+## Linking
+
+By default the module links `-lcipherrep_ffi` and the search path comes from `CGO_LDFLAGS`.
+With the `cipherrep_pkgconfig` build tag the flags come from the `cipherrep.pc` file of a
+local install (Linux only) and `CGO_LDFLAGS` is not needed:
+
+```bash
+python3 -I tools/install_native.py --prefix "$PREFIX"
+PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" go build -tags cipherrep_pkgconfig ./...
+LD_LIBRARY_PATH="$PREFIX/lib" ./your-program
+```
+
+Run `install_native.py` from the repository root and `go build` from your module. The tag
+does not set an rpath; using one or `LD_LIBRARY_PATH` is the consumer's choice. The header compiled
+against is still the module's copy, so install the library from the same revision.
 
 ## Running Tests
 

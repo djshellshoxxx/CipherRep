@@ -27,6 +27,7 @@ class ValidateManifestsTests(unittest.TestCase):
         shutil.copy2(ROOT / vm.SCHEMA_REL, self.root / vm.SCHEMA_REL)
         shutil.copy2(ROOT / "Cargo.toml", self.root / "Cargo.toml")
         shutil.copytree(ROOT / "crates", self.root / "crates")
+        vm.copy_sdk(self.root)
         shutil.copytree(ROOT / "tests/manifests", self.root / "tests/manifests")
 
     def _mutate_json(self, rel, fn):
@@ -36,9 +37,10 @@ class ValidateManifestsTests(unittest.TestCase):
         p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     def test_repo_clean(self):
-        findings, crates_checked, pos, neg = vm.validate_root(self.root)
+        findings, crates_checked, sdk_checked, pos, neg = vm.validate_root(self.root)
         self.assertEqual(findings, [])
         self.assertEqual(crates_checked, 9)
+        self.assertEqual(sdk_checked, 4)
         self.assertGreaterEqual(pos, 1)
         self.assertGreaterEqual(neg, 7)
 
@@ -111,6 +113,31 @@ class ValidateManifestsTests(unittest.TestCase):
         shutil.copy2(self.root / "tests/manifests/valid-manifest.json", self.root / "tests/manifests/mystery.json")
         findings, *_ = vm.validate_root(self.root)
         self.assertTrue(any("must start with 'valid-' or 'invalid-'" in f for f in findings), findings)
+
+    def _assert_finding(self, text):
+        findings, *_ = vm.validate_root(self.root)
+        self.assertTrue(any(text in f for f in findings), findings)
+
+    def test_sdk_license_publish_and_version_drift_rejected(self):
+        rel = "sdk/python/cipherrep.module.json"
+        self._mutate_json(rel, lambda d: d.update(license="MIT", version="0.2.0"))
+        self._mutate_json(rel, lambda d: d["package"].update(publish=True))
+        for label in ("license", "version", "package.publish"):
+            self._assert_finding(f"{rel}: {label} must be")
+
+    def test_sdk_qualification_and_missing_artifact_rejected(self):
+        self._mutate_json("sdk/c/cipherrep.module.json", lambda d: d.update(qualification="proposed"))
+        (self.root / "sdk/c/packaging/CipherRepConfig.cmake.in").unlink()
+        self._assert_finding("qualification must be")
+        self._assert_finding("CipherRepConfig.cmake.in' does not exist")
+
+    def test_sdk_package_dependency_declaration_rejected(self):
+        self._mutate_json("sdk/wasm-ts/package.json", lambda d: d.update(dependencies={"left-pad": "1"}))
+        self._assert_finding("declares dependencies")
+
+    def test_stray_sdk_manifest_rejected(self):
+        shutil.copy2(self.root / "sdk/c/cipherrep.module.json", self.root / "sdk/evm/cipherrep.module.json")
+        self._assert_finding("not a known SDK package directory")
 
     def test_cli_exit_codes(self):
         ok = subprocess.run(

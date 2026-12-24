@@ -28,6 +28,9 @@ Target mapping: [targets/c-abi.md](../contracts/targets/c-abi.md).
 - A matching version does not show that a library has every function in the header. An older
   library lacks later additions, so build and ship the header and library together, or
   resolve each symbol you need and fail if one is missing.
+- `python3 -I tools/check_abi_symbols.py --lib PATH` compares a built Linux shared library's
+  exported names with the header and with the names the Python and Go bindings reference.
+  It does not compare signatures.
 
 ## Threads
 

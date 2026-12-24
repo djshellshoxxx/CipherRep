@@ -1,5 +1,6 @@
 // Package cipherrep provides idiomatic Go cgo bindings over the portable
-// CipherRep C ABI (sdk/c/cipherrep.h / libcipherrep_ffi).
+// CipherRep C ABI (sdk/c/cipherrep.h / libcipherrep_ffi). The module carries a
+// copy of that header so that vendored and fetched copies compile.
 //
 // Status: PROVISIONAL / NONCRYPTOGRAPHIC.
 // Contract source: sdk/contracts/contract.v0.json.
@@ -17,8 +18,7 @@
 package cipherrep
 
 /*
-#cgo CFLAGS: -I../../c
-#cgo LDFLAGS: -lcipherrep_ffi
+#cgo CFLAGS: -I${SRCDIR}
 #include "cipherrep.h"
 #include <stdlib.h>
 */

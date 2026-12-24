@@ -37,7 +37,12 @@ builds and runs it, and checks JSON output invariants (`mode == "MOCK"`,
 `authorizes_claim == false`, `pipeline_status == "CONTINUE"`,
 `d3_d4_blocked == true`, `evidence_preserved == true`):
 
-The Rust consumer is built against the extracted SDK source bundle. The JS
+The Rust consumer is built against the extracted SDK source bundle. The Python
+consumer runs in a fresh venv against a wheel built and installed with `pip
+--no-index`, so `pip` and `venv` are required. The Go consumer is built from a
+vendored copy of the module, once with `CGO_LDFLAGS` and once with the
+`cipherrep_pkgconfig` tag against a temporary install prefix, so on Linux with
+`pkg-config`. The JS
 consumers run against the packed `sdk/wasm-ts` tarball installed with
 `npm install --offline`, so `npm` is required. `js-consumer/installed.mjs`
 imports the installed package by name.
@@ -56,6 +61,9 @@ redistribution, and PROVISIONAL / NONCRYPTOGRAPHIC. Nothing is published.
 ```bash
 # C ABI header, shared and static libraries, pkg-config and CMake files (Linux)
 python3 -I tools/install_native.py --prefix /tmp/cipherrep-native
+
+# Python wheel with the native library bundled (see sdk/python/cipherrep/README.md)
+python3 -m pip wheel --no-index --no-deps --wheel-dir /tmp/cipherrep-dist ./sdk/python
 
 # Rust SDK source archive for a path dependency outside this repository
 python3 -I tools/package_rust_sdk.py --out /tmp/cipherrep-dist

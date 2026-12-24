@@ -60,6 +60,21 @@ cargo run -q -p cipherrep-refapp -- messaging-demo --class evidence --policy no-
 cargo run -q -p cipherrep-refapp -- pseudonym-preview --domain marketplace.trade --audience verifier-1
 ```
 
+### Try your own policy and ratings (`check`, `pipeline`)
+
+Run these from the repository root. The data is synthetic.
+
+```text
+cargo run -q -p cipherrep-refapp -- check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json
+cargo run -q -p cipherrep-refapp -- pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json
+```
+
+- `--policy`: see [policy.json](examples-data/policy.json). The members are described under "First program" in the [SDK README](../../sdk/README.md).
+- `check --input`: a JSON object with `ratings`, an array of integers, and an optional `label`. See [ratings.json](examples-data/ratings.json).
+- `pipeline --input`: the shape is in the PROVISIONAL [pipeline input schema](../../spec/schemas/profiles/P10-pipeline.input.schema.json). The command also accepts a `P10-pipeline` fixture, which holds that object under `input`.
+
+A passing result is `arithmetic_gate: PASS` or `pipeline_gate: CONTINUE`. Neither verifies anything cryptographically.
+
 ## Open Owner Decisions & Non-Goals
 
 Full cryptographic verification, completeness proofs, custodian trust roots, canonical wire encodings, and revocation/unlinkability claims remain blocked by open owner decisions **D1–D5** ([docs/decision-register.md](../../docs/decision-register.md)). Do not supply real user ratings, personal identifiers, or key material to this tool ([docs/reference-app/privacy-and-data-handling.md](../../docs/reference-app/privacy-and-data-handling.md)).

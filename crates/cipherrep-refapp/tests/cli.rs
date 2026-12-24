@@ -55,6 +55,14 @@ fn help_version_and_onboarding_start_with_mock_banner() {
         assert!(out.status.success(), "{flag} failed");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(stdout.lines().next(), Some(MOCK_BANNER), "{flag}");
+        if flag.contains('h') {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|l| l == "  onboarding [--json] [--out FILE]"),
+                "help lost its indentation: {stdout}"
+            );
+        }
     }
 
     let onboard_h = run_cli(&["onboarding"]);
@@ -682,4 +690,46 @@ fn cli_rejects_oversized_input_files_fail_closed_w4_aud_013() {
         chk_stderr.contains("exceeds maximum allowed input size"),
         "expected bounded-read size error for check, got: {chk_stderr}"
     );
+}
+
+// Runs the README's `check` and `pipeline` examples as written, from the repository root.
+#[test]
+fn documented_check_and_pipeline_commands_run_as_written() {
+    const PREFIX: &str = "cargo run -q -p cipherrep-refapp -- ";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = fs::read_to_string(root.join("crates/cipherrep-refapp/README.md")).unwrap();
+    let help = String::from_utf8(run_cli(&["--help"]).stdout).unwrap();
+    let documented: Vec<&str> = readme
+        .lines()
+        .filter_map(|l| l.strip_prefix(PREFIX))
+        .filter(|l| l.starts_with("check ") || l.starts_with("pipeline "))
+        .collect();
+    assert_eq!(
+        documented,
+        [
+            "check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json",
+            "pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json",
+        ]
+    );
+    for (command, gate) in documented
+        .iter()
+        .zip(["arithmetic_gate: PASS", "pipeline_gate: CONTINUE"])
+    {
+        assert!(
+            help.contains(&format!("cipherrep-refapp {command}\n")),
+            "--help does not show `{command}`"
+        );
+        let out = bin()
+            .args(command.split_whitespace())
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains(gate), "{command}: {stdout}");
+    }
 }

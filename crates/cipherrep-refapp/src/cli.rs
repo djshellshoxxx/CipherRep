@@ -135,60 +135,65 @@ pub enum Command {
 #[must_use]
 pub fn help_text() -> String {
     format!(
-        "{MOCK_BANNER}\n\
-cipherrep-refapp {CLI_VERSION} — Stage R-B Noncryptographic Reference Application\n\
-\n\
-USAGE:\n\
-  cipherrep-refapp <COMMAND> [OPTIONS]\n\
-  cipherrep-refapp --help | -h\n\
-  cipherrep-refapp --version | -V\n\
-\n\
-COMMANDS:\n\
-  onboarding [--json] [--out FILE]\n\
-      Structured walkthrough of roles (Holder, Issuer, Aggregator, Verifier),\n\
-      selective disclosure vs linkage boundaries, open gates D1-D5, and non-goals.\n\
-\n\
-  run-scenario <DS-001..DS-025 | --all> [--fixtures-dir DIR] [--json] [--out FILE]\n\
-      Execute curated Stage R-B demo scenarios via cipherrep-sdk.\n\
-      DS-001..DS-020 execute checked-in fixtures; DS-021..DS-025 report GAPs and\n\
-      verify D3/D4 fail-closed SDK calls.\n\
-\n\
-  run-fixture <fixture-id-or-path> [--fixtures-dir DIR] [--json] [--out FILE]\n\
-      Execute any checked-in fixture via cipherrep-sdk::conformance_run and wrap\n\
-      the verdict in refapp-mock-v0.\n\
-\n\
-  check --policy <policy.json> --input <input.json> [--major N] [--json] [--out FILE]\n\
-      Load a local policy via cipherrep-sdk::load_policy and evaluate synthetic R0\n\
-      ratings via cipherrep-sdk::evaluate_policy (logs rating_count/threshold only).\n\
-\n\
-  pipeline --input <pipeline.json> [--json] [--out FILE]\n\
-      Evaluate the full P10 noncryptographic pipeline via cipherrep-sdk::evaluate_pipeline\n\
-      (reports gate_pending on CONTINUE; never emits status: VALID).\n\
-\n\
-  messaging-demo --class <conversational|evidence>\n\
-                 --policy <no-expiry|after-send:N|after-read:N>\n\
-                 --sent-at N [--read-at N] --now N\n\
-                 --action <inspect|expire|purge> [--json] [--out FILE]\n\
-      Demonstrate CR-COM-001 conversational expiry vs strict ReputationEvidence\n\
-      preservation via cipherrep-sdk::evaluate_retention.\n\
-\n\
-  pseudonym-preview --domain <domain_id> --audience <audience_id> [--json] [--out FILE]\n\
-      Validate opaque domain/audience binding via cipherrep-sdk and emit explicit\n\
-      selective-disclosure and non-unlinkability disclosures (D5 open).\n\
-\n\
-  verify-bundle --input <bundle.json> [--json] [--out FILE]\n\
-      Parse and fail-closed verify an exported refapp-mock-v0 JSON bundle (single\n\
-      envelope or batch) against strict I-JSON and anti-overclaim invariants.\n\
-\n\
-  doctor [--json] [--out FILE]\n\
-      Emit structured noncryptographic diagnostics, explicit capability inventory,\n\
-      open decision gates (D1-D5, UNLICENSED), and non-goals.\n\
-\n\
-SAFETY & PRIVACY BOUNDARIES:\n\
-  - Zero cryptography, zero network access, zero telemetry, zero default persistence.\n\
-  - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe\n\
-    atomic persistence (unique sibling temp file + sync_all + atomic rename).\n\
-  - Raw ratings arrays and challenge values are never printed or logged.\n"
+        r"{MOCK_BANNER}
+cipherrep-refapp {CLI_VERSION} — Stage R-B Noncryptographic Reference Application
+
+USAGE:
+  cipherrep-refapp <COMMAND> [OPTIONS]
+  cipherrep-refapp --help | -h
+  cipherrep-refapp --version | -V
+
+COMMANDS:
+  onboarding [--json] [--out FILE]
+      Structured walkthrough of roles (Holder, Issuer, Aggregator, Verifier),
+      selective disclosure vs linkage boundaries, open gates D1-D5, and non-goals.
+
+  run-scenario <DS-001..DS-025 | --all> [--fixtures-dir DIR] [--json] [--out FILE]
+      Execute curated Stage R-B demo scenarios via cipherrep-sdk.
+      DS-001..DS-020 execute checked-in fixtures; DS-021..DS-025 report GAPs and
+      verify D3/D4 fail-closed SDK calls.
+
+  run-fixture <fixture-id-or-path> [--fixtures-dir DIR] [--json] [--out FILE]
+      Execute any checked-in fixture via cipherrep-sdk::conformance_run and wrap
+      the verdict in refapp-mock-v0.
+
+  check --policy <policy.json> --input <input.json> [--major N] [--json] [--out FILE]
+      Load a local policy via cipherrep-sdk::load_policy and evaluate synthetic R0
+      ratings via cipherrep-sdk::evaluate_policy (logs rating_count/threshold only).
+
+  pipeline --input <pipeline.json> [--json] [--out FILE]
+      Evaluate the full P10 noncryptographic pipeline via cipherrep-sdk::evaluate_pipeline
+      (reports gate_pending on CONTINUE; never emits status: VALID).
+
+  messaging-demo --class <conversational|evidence>
+                 --policy <no-expiry|after-send:N|after-read:N>
+                 --sent-at N [--read-at N] --now N
+                 --action <inspect|expire|purge> [--json] [--out FILE]
+      Demonstrate CR-COM-001 conversational expiry vs strict ReputationEvidence
+      preservation via cipherrep-sdk::evaluate_retention.
+
+  pseudonym-preview --domain <domain_id> --audience <audience_id> [--json] [--out FILE]
+      Validate opaque domain/audience binding via cipherrep-sdk and emit explicit
+      selective-disclosure and non-unlinkability disclosures (D5 open).
+
+  verify-bundle --input <bundle.json> [--json] [--out FILE]
+      Parse and fail-closed verify an exported refapp-mock-v0 JSON bundle (single
+      envelope or batch) against strict I-JSON and anti-overclaim invariants.
+
+  doctor [--json] [--out FILE]
+      Emit structured noncryptographic diagnostics, explicit capability inventory,
+      open decision gates (D1-D5, UNLICENSED), and non-goals.
+
+EXAMPLES (from the repository root; synthetic data):
+  cipherrep-refapp check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json
+  cipherrep-refapp pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json
+
+SAFETY & PRIVACY BOUNDARIES:
+  - Zero cryptography, zero network access, zero telemetry, zero default persistence.
+  - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe
+    atomic persistence (unique sibling temp file + sync_all + atomic rename).
+  - Raw ratings arrays and challenge values are never printed or logged.
+"
     )
 }
 

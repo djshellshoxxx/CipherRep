@@ -4,6 +4,8 @@ Portable C11 header ([cipherrep.h](cipherrep.h)) and test harness ([test_c_abi.c
 backed by `crates/cipherrep-ffi` (`libcipherrep_ffi.so` / `libcipherrep_ffi.a`).
 Target mapping: [targets/c-abi.md](../contracts/targets/c-abi.md).
 
+A sample policy document and the member table are in [First program](../README.md#first-program).
+
 ## Scope & Blockers
 
 - Exports `cr_abi_version()` (`0x00000001`), handle/policy management, version negotiation,

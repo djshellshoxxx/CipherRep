@@ -272,7 +272,12 @@ export class PolicyHandle {
 
 /** Load the locally built Rust/WASM module explicitly before init. No JS fallback. */
 export function loadWasm(options?: {
-  moduleOrPath?: BufferSource | WebAssembly.Module | Response | RequestInfo | URL | Promise<Response | BufferSource | WebAssembly.Module>;
+  /**
+   * The WASM bytes (ArrayBuffer or a view), a URL string, or a URL, Request, Response,
+   * WebAssembly.Module or a Promise of one of these. The object member covers the types that
+   * exist only with the DOM library.
+   */
+  moduleOrPath?: ArrayBuffer | ArrayBufferView | string | object;
 }): Promise<void>;
 /** Reports rust-wasm only after successful module instantiation. */
 export function wasmBackend(): "rust-wasm" | "unavailable";
@@ -329,6 +334,9 @@ export function lifecycleReplay(
  * Always emits CONTINUE (never VALID) when all noncryptographic gates pass.
  * The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
  * superseded or expired passes it (owner item OD-S1 is open). lifecycleReplay reports the end state.
+ * The call does not check where the ratings come from. evaluateDiversity answers
+ * INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels are
+ * declared by the caller, not proven.
  */
 export function evaluatePipeline(
   handle: ClientHandle,

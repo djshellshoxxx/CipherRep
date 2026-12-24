@@ -950,3 +950,18 @@ func TestHeaderMatchesC(t *testing.T) {
 		t.Fatal("cipherrep.h differs from sdk/c/cipherrep.h; copy the sdk/c file over it")
 	}
 }
+
+func TestSDKErrorTextWithoutMessage(t *testing.T) {
+	err := &cr.SDKError{Code: cr.CodeCapabilityUnavailable, Category: cr.CategoryCapabilityUnavailable}
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE]"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	err.BlockedBy = []string{"B15"}
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE] (blocked by [B15])"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	err.Message = "why"
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE] (blocked by [B15]): why"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}

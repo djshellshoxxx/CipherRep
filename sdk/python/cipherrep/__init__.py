@@ -1056,6 +1056,10 @@ def evaluate_pipeline(
     The lifecycle gate checks only that every step is legal. A trace that ends revoked,
     rejected, superseded or expired passes it (owner item OD-S1 is open). lifecycle_replay
     reports the end state.
+
+    The call does not check where the ratings come from. evaluate_diversity answers
+    INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels
+    are declared by the caller, not proven.
     """
     handle._require_ptr()
     policy._require_ptr()

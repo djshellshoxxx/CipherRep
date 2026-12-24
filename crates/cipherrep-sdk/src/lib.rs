@@ -255,6 +255,60 @@ pub fn negotiate_version_claim(
     Ok(res.to_version_decision())
 }
 
+/// Static error text for one policy member, so that no message is built from input.
+struct Member {
+    key: &'static str,
+    missing: &'static str,
+    wrong_type: &'static str,
+    empty: &'static str,
+}
+
+macro_rules! member {
+    ($key:literal, $type:literal) => {
+        &Member {
+            key: $key,
+            missing: concat!("missing required policy member ", $key),
+            wrong_type: concat!($key, " must be ", $type),
+            empty: concat!($key, " must be non-empty"),
+        }
+    };
+}
+
+macro_rules! string_member {
+    ($key:literal) => {
+        member!($key, "a string")
+    };
+}
+
+macro_rules! int_member {
+    ($key:literal) => {
+        member!($key, "an exact I-JSON safe integer")
+    };
+}
+
+fn require_non_empty_string(doc: &JsonValue, member: &Member) -> Result<String, SdkError> {
+    match doc.get(member.key) {
+        Some(JsonValue::Str(s)) if !s.is_empty() => Ok(s.clone()),
+        Some(JsonValue::Str(_)) => Err(SdkError::new(SdkErrorCode::InvalidInput, member.empty)),
+        Some(_) => Err(SdkError::new(
+            SdkErrorCode::InvalidEncoding,
+            member.wrong_type,
+        )),
+        None => Err(SdkError::new(SdkErrorCode::InvalidInput, member.missing)),
+    }
+}
+
+fn require_exact_int(doc: &JsonValue, member: &Member) -> Result<i64, SdkError> {
+    match doc.get(member.key) {
+        Some(JsonValue::Int(v)) => Ok(*v),
+        Some(_) => Err(SdkError::new(
+            SdkErrorCode::InvalidEncoding,
+            member.wrong_type,
+        )),
+        None => Err(SdkError::new(SdkErrorCode::InvalidInput, member.missing)),
+    }
+}
+
 /// Parse and bind a UTF-8 I-JSON policy document from raw bytes.
 ///
 /// # Errors
@@ -348,12 +402,12 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         }
     }
 
-    let policy_id = require_non_empty_string(&doc, "policy_id")?;
-    let domain_id = require_non_empty_string(&doc, "domain_id")?;
-    let audience_id = require_non_empty_string(&doc, "audience_id")?;
+    let policy_id = require_non_empty_string(&doc, string_member!("policy_id"))?;
+    let domain_id = require_non_empty_string(&doc, string_member!("domain_id"))?;
+    let audience_id = require_non_empty_string(&doc, string_member!("audience_id"))?;
     let allowed_suites = require_suite_list(&doc, "allowed_suites", handle.max_list_length)?;
 
-    let threshold = require_exact_int(&doc, "threshold")?;
+    let threshold = require_exact_int(&doc, int_member!("threshold"))?;
     if !(SCALE_MIN..=SCALE_MAX).contains(&threshold) {
         return Err(SdkError::new(
             SdkErrorCode::InvalidInput,
@@ -361,7 +415,7 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         ));
     }
 
-    let minimum_count = require_exact_int(&doc, "minimum_count")?;
+    let minimum_count = require_exact_int(&doc, int_member!("minimum_count"))?;
     if minimum_count < 1 {
         return Err(SdkError::new(
             SdkErrorCode::InvalidInput,
@@ -369,7 +423,7 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         ));
     }
 
-    let max_age_i64 = require_exact_int(&doc, "max_snapshot_age")?;
+    let max_age_i64 = require_exact_int(&doc, int_member!("max_snapshot_age"))?;
     let max_snapshot_age = u64::try_from(max_age_i64).map_err(|_| {
         SdkError::new(
             SdkErrorCode::InvalidInput,
@@ -386,38 +440,6 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         minimum_count,
         max_snapshot_age,
     })
-}
-
-fn require_non_empty_string(doc: &JsonValue, key: &str) -> Result<String, SdkError> {
-    match doc.get(key) {
-        Some(JsonValue::Str(s)) if !s.is_empty() => Ok(s.clone()),
-        Some(JsonValue::Str(_)) => Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "policy identifier field must be non-empty",
-        )),
-        Some(_) => Err(SdkError::new(
-            SdkErrorCode::InvalidEncoding,
-            "policy identifier field must be a string",
-        )),
-        None => Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "missing required policy identifier field",
-        )),
-    }
-}
-
-fn require_exact_int(doc: &JsonValue, key: &str) -> Result<i64, SdkError> {
-    match doc.get(key) {
-        Some(JsonValue::Int(v)) => Ok(*v),
-        Some(_) => Err(SdkError::new(
-            SdkErrorCode::InvalidEncoding,
-            "policy numeric field must be an exact I-JSON safe integer",
-        )),
-        None => Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "missing required policy numeric field",
-        )),
-    }
 }
 
 fn require_suite_list(

@@ -1403,3 +1403,43 @@ fn pipeline_with_provenance_counts_only_native_ratings() {
         Some(SdkErrorCode::InvalidTransition)
     );
 }
+
+#[test]
+fn load_policy_messages_name_the_faulty_member() {
+    let client = init(default_config()).unwrap();
+    let sample: serde_json::Value = serde_json::from_str(sample_policy_json()).unwrap();
+    let fail = |member: &str, value: Option<serde_json::Value>| {
+        let mut doc = sample.clone();
+        match value {
+            Some(value) => doc[member] = value,
+            None => {
+                doc.as_object_mut().unwrap().remove(member);
+            }
+        }
+        load_policy(&client, &doc.to_string()).unwrap_err()
+    };
+
+    for (member, expected_type) in [
+        ("policy_id", "a string"),
+        ("domain_id", "a string"),
+        ("audience_id", "a string"),
+        ("allowed_suites", "an array of strings"),
+        ("threshold", "an exact I-JSON safe integer"),
+        ("minimum_count", "an exact I-JSON safe integer"),
+        ("max_snapshot_age", "an exact I-JSON safe integer"),
+    ] {
+        let missing = fail(member, None);
+        assert_eq!(missing.code(), SdkErrorCode::InvalidInput);
+        assert!(missing.message().contains(member), "{}", missing.message());
+
+        let wrong = fail(member, Some(serde_json::json!({"secret-value": 1})));
+        assert_eq!(wrong.code(), SdkErrorCode::InvalidEncoding);
+        assert_eq!(wrong.message(), format!("{member} must be {expected_type}"));
+    }
+
+    for member in ["policy_id", "domain_id", "audience_id"] {
+        let empty = fail(member, Some(serde_json::json!("")));
+        assert_eq!(empty.code(), SdkErrorCode::InvalidInput);
+        assert_eq!(empty.message(), format!("{member} must be non-empty"));
+    }
+}

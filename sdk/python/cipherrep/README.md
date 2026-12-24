@@ -5,6 +5,8 @@ Implements the unblocked noncryptographic operations from
 [contract.v0.json](../../contracts/contract.v0.json) per
 [targets/python.md](../../contracts/targets/python.md).
 
+A sample policy document and the member table are in [First program](../../README.md#first-program).
+
 ## Install
 
 `pip` builds a wheel that carries the native library, from a repository checkout. Only fetching

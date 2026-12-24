@@ -190,13 +190,14 @@ type SDKError struct {
 }
 
 func (e *SDKError) Error() string {
+	text := fmt.Sprintf("%s [%s]", e.Code, e.Category)
 	if len(e.BlockedBy) > 0 {
-		return fmt.Sprintf("%s [%s] (blocked by %v): %s", e.Code, e.Category, e.BlockedBy, e.Message)
+		text += fmt.Sprintf(" (blocked by %v)", e.BlockedBy)
 	}
 	if e.Message != "" {
-		return fmt.Sprintf("%s [%s]: %s", e.Code, e.Category, e.Message)
+		text += ": " + e.Message
 	}
-	return fmt.Sprintf("%s [%s]", e.Code, e.Category)
+	return text
 }
 
 // Unwrap returns the CR-ENG-002 category sentinel for errors.Is.
@@ -1467,6 +1468,10 @@ func (c *Client) LifecycleReplay(machine LifecycleMachine, events []string) (Lif
 //
 // The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
 // superseded or expired passes it (owner item OD-S1 is open). LifecycleReplay reports the end state.
+//
+// The call does not check where the ratings come from. EvaluateDiversity answers
+// INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels are
+// declared by the caller, not proven.
 func (c *Client) EvaluatePipeline(policy *Policy, in PipelineInput, seenChallenges []string) (VerificationResult, error) {
 	ch, release, err := c.borrow()
 	if err != nil {

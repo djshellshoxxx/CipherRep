@@ -433,6 +433,9 @@ int32_t cr_lifecycle_apply_event(
  * and caller-supplied seen_challenges list. All-pass yields CR_STATUS_CONTINUE (never CR_STATUS_VALID).
  * The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
  * superseded or expired passes it (owner item OD-S1 is open). cr_lifecycle_replay reports the end state.
+ * The call does not check where the ratings come from. cr_evaluate_diversity answers
+ * INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels are
+ * declared by the caller, not proven.
  */
 int32_t cr_evaluate_pipeline(
     const cr_client_t *handle,

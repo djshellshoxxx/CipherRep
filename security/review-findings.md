@@ -1,6 +1,6 @@
 # Security review findings (spec and fixture overclaims)
 
-> **Status:** Review record. **Not an independent audit.** This review was AI-assisted: a single-pass read of the draft spec, security notes, diagrams and fixtures at commit 96145ed, plus prior lane records. It has not been reviewed by a human security engineer or by a cryptographer. Findings are descriptive; no severity here is a formal risk rating. Verification status for every row is **OPEN**. RF-19 was added in remediation after RF-18 to keep existing IDs stable; its severity (high) ranks it above RF-03 to RF-18. No finding is closed by this document.
+> **Status:** Review record. **Not an independent audit.** This review was AI-assisted: a single-pass read of the draft spec, security notes, diagrams and fixtures at commit 96145ed, plus prior lane records. It has not been reviewed by a human security engineer or by a cryptographer. Findings are descriptive; no severity here is a formal risk rating. Verification status for every row is **OPEN**. RF-19 was added in remediation after RF-18 to keep existing IDs stable; its severity (high) ranks it above RF-03 to RF-18. No finding is closed by this document. The statements above and the table below describe the baseline; see [Status after the baseline](#status-after-the-baseline-2026-12-24) for later status.
 
 ## Related
 
@@ -38,6 +38,32 @@ Severity scale used here: **high** = could cause a verifier to accept an unsuppo
 | RF-17 | Security planning docs are boilerplate. Each file repeats the same "Decisions required" and "Acceptance criteria" block and names fields it does not fill in. The privacy-leakage matrix asks for a per-role matrix and contains none. | `security/privacy-leakage-matrix.md:11` (asks for per-role marks, none given); `security/attack-scenarios.md:11` (asks for scenario fields, none given); `security/key-management.md:25-30` and identical blocks in other files | low | Replace boilerplate with content or mark each file as placeholder in its status line. Keep "Planning draft" status. | OPEN |
 | RF-18 | Scope of CR-SEC-001 is not on main. Security docs on main cannot link to the compartment and control definitions, which exist only on the PR10 branch. Any future link would dangle. | Governance note; `docs/engineering/CR-SEC-001-compartmentalization.md` (exists only on the PR #10 branch `docs/modular-portability-standard`, not on main); `security/` on main has no reference to it | low | Merge the PR10 documents or record a stable reference by ID. Until then, cite by name only. | OPEN |
 | RF-19 | Coverage gap: the threat list had no Sybil or collusive-inflation class, so no requirement, acceptance case or review finding covered Sybil rings. Remediated by adding T14 and AC-075 as GAP. The protocol's Sybil non-goal is stated in one line and not carried into the requirements. | `spec/threat-model.md:13` ("Sybil ring" attacker); `spec/threat-model.md:30` ("not solved cryptographically"); `spec/protocol.md:9` ("automatic Sybil resistance" non-goal) | high | Keep T14 as out of protocol properties; deployment must document anti-abuse controls (D2); AC-075 GAP (D2, D5). Do not claim Sybil resistance. | OPEN |
+
+## Status after the baseline (2026-12-24)
+
+Checked against commit 4a4942e by reading the linked files. This is an AI-assisted review, not an external audit. RESOLVED means the finding's text problem is no longer present. It accepts no risk and closes no owner decision.
+
+| ID | Status | Evidence |
+|---|---|---|
+| RF-01 | OPEN | The VALID definition is unchanged in [verifier outcomes](../spec/verifier-outcomes.md). Arithmetic fixtures still expect VALID; their notes say they are not cryptographic proofs ([example](../tests/fixtures/arithmetic/arithmetic-threshold-equality.json)). D1, OD-C9. |
+| RF-02 | OPEN | No eviction rule in [identifiers and policy](../spec/identifiers-and-policy.md) (OD-C4). The Rust SDK returns no verdict when a replay store says it cannot answer ([types.rs](../crates/cipherrep-sdk/src/types.rs)); it cannot detect eviction. |
+| RF-03 | OPEN, partly addressed | [Error codes](../spec/error-codes.md) now names verifier outcomes as authoritative and uses REVOKED_CREDENTIAL. Its flow still has no STALE, UNSUPPORTED or INDETERMINATE branch. OD-C2. |
+| RF-04 | OPEN | Status line unchanged in [native issuance policy](../spec/native-issuance-policy.md). |
+| RF-05 | OPEN | Below-threshold and empty-set fixtures still expect POLICY_MISMATCH ([empty set](../tests/fixtures/arithmetic/arithmetic-empty-set-fails.json)). |
+| RF-06 | OPEN, partly addressed | The [fixture schema](../tests/fixtures/schema/fixture-v0.1.schema.json) now has INVALID_ELIGIBILITY, used by four fixtures. Other suggested codes are still missing, and no fixture uses INDETERMINATE or AGGREGATE_MISMATCH. |
+| RF-07 | PARTIAL | Fixtures reject [imported](../tests/fixtures/diversity/div-provenance-imported-rejected.json), [legacy](../tests/fixtures/diversity/div-provenance-legacy-rejected.json), [external](../tests/fixtures/diversity/div-provenance-external-rejected.json) and [wrapped](../tests/fixtures/diversity/div-provenance-wrapped-rejected.json) ratings. None rejects an incomplete eligible set (D1) or an unauthorized event, and a revoked included contribution still passes the lifecycle gate ([fixture](../tests/fixtures/lifecycle/life-contrib-included-revoked.json), OD-S1). |
+| RF-08 | OPEN | [Consume after revoke](../tests/fixtures/lifecycle/life-auth-consume-after-revoke.json) still expects INVALID_TRANSITION. |
+| RF-09 | OPEN | The mapping in [verifier outcomes](../spec/verifier-outcomes.md) is unchanged. OD-C2. |
+| RF-10 | OPEN | Boundary convention and clock skew are undecided ([owner decisions](../docs/owner-decisions.md), OD-C5). |
+| RF-11 | OPEN | The mitigation wording is unchanged in [threat model](../spec/threat-model.md). D5. |
+| RF-12 | RESOLVED | The [diagram](../docs/diagrams/privacy/multi-issuer-reputation.md) has a completeness input marked unresolved (D1). Changed in commit 6f6ba63. |
+| RF-13 | RESOLVED | The [diagram](../docs/diagrams/development/dependency-boundaries.md) has no domain-to-adapter edge. Changed in commit 6f6ba63. |
+| RF-14 | RESOLVED | The [diagram](../docs/diagrams/privacy/relationship-patterns.md) uses a neutral label and shows the collusion caveat as a node. Changed in commit 6f6ba63. |
+| RF-15 | RESOLVED | The [diagram](../docs/diagrams/privacy/disclosure-comparison.md) has an issuer node and a leakage caveat node. Changed in commit 6f6ba63. |
+| RF-16 | OPEN | D2 and D5 still both cover unlinkability in [PLAN](../PLAN.md). |
+| RF-17 | PARTIAL | The [privacy leakage matrix](privacy-leakage-matrix.md) now has a draft per-role matrix. Other planning files still carry the repeated boilerplate ([attack scenarios](attack-scenarios.md), [key management](key-management.md)). |
+| RF-18 | RESOLVED | [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md) is on main. [Trust and compartmentalization](trust-compartmentalization.md) still says it is not. |
+| RF-19 | PARTIAL | T14 is in [defensive requirements](defensive-requirements.md) and AC-075 is in [acceptance cases](acceptance-cases.md). AC-075 is still a gap (D2, D5). No Sybil resistance is claimed. |
 
 ## Items checked and not flagged
 

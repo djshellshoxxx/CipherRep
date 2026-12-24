@@ -1,0 +1,12 @@
+# CipherRep C ABI: PROVISIONAL / NONCRYPTOGRAPHIC reference protocol.
+# UNLICENSED, not for redistribution. See share/cipherrep/LICENSE-STATUS.
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: CipherRep
+Description: CipherRep C ABI (PROVISIONAL / NONCRYPTOGRAPHIC, UNLICENSED)
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lcipherrep_ffi
+Libs.private: @LIBS_PRIVATE@

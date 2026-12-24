@@ -751,6 +751,9 @@ impl VaultCompartment {
     /// Zeroizes and removes ONLY expired conversational messages at timestamp `now`.
     ///
     /// NEVER touches, expires, or deletes records in the separated [`EvidenceLedger`].
+    ///
+    /// The ID, sending time, and first-read time of an expired `AfterRead` message stay in memory, so
+    /// that restoring an older snapshot into this vault does not make the message readable again.
     pub fn purge_expired(&mut self, now: u64) -> PurgeReport {
         let expired_ids: Vec<MessageId> = self
             .messages

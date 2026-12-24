@@ -139,9 +139,11 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   they are purged. The evidence ledger is append-only, so a full ledger stays full.
 - `restore_messages_from_snapshot` keeps the earliest first-read time of a message known to the vault
   or the snapshot, also for `AfterRead` messages that already expired and left the vault (the most
-  recent 65,536 of them). This record is held in memory only. After a restart, `import_snapshot`
-  restores the read state stored in the snapshot, so a message that was read after the backup is
-  unread again, and only `min_accepted_generation` can keep that snapshot out.
+  recent 65,536 of them). For this, the vault keeps the message ID, sending time, and first-read time
+  of those messages in memory after their key and content are gone. Nothing of this is written to a
+  snapshot. After a restart, `import_snapshot` restores the read state stored in the snapshot, so a
+  message that was read after the backup is unread again, and only `min_accepted_generation` can
+  keep that snapshot out.
 - `OfflineQueue` operates strictly inside the transport compartment (holding only encrypted
   `RatchetMessage` / `StaticPskMessage` wire envelopes, never plaintext or decryption keys),
   enforces authenticated `sent_at` consistency between `QueuedEnvelope` and its AEAD-bound wire

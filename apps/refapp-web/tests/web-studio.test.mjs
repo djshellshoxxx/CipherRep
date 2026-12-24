@@ -282,6 +282,23 @@ test("R0 envelopes name the pending gates on a pass and carry no arithmetic_gate
   }
 });
 
+// The reference is `cipherrep-refapp run-fixture`: a failed R0 fixture has a status and no arithmetic_gate.
+test("Panel 7 reports no arithmetic_gate for a failed R0 fixture, as the CLI does", async () => {
+  const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 256 } });
+  try {
+    for (const [name, status, reason] of [
+      ["arithmetic-spec-fail-1799-of-20", "INVALID", "POLICY_MISMATCH"],
+      ["arithmetic-rating-null", "INVALID", "INVALID_ENCODING"],
+    ]) {
+      const rawJson = await readFile(new URL(`../../../tests/fixtures/arithmetic/${name}.json`, import.meta.url), "utf8");
+      const { envelope, match } = evaluateFixtureWithWasm(handle, "R0-arithmetic", rawJson);
+      assert.deepEqual([envelope.arithmetic_gate, envelope.status, envelope.reason, match], [undefined, status, reason, true], name);
+    }
+  } finally {
+    handle_release(handle);
+  }
+});
+
 test("P10 end-to-end pipeline returns CONTINUE with gate_pending [D3, D4] and never VALID", () => {
   const handle = init({
     supportedMajor: 1,

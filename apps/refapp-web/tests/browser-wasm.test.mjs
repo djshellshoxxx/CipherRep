@@ -127,8 +127,11 @@ async function openStudio(t, { artifactFailure, overrides = {} } = {}) {
   evaluate.requests = requests;
   evaluate.origin = `http://127.0.0.1:${server.address().port}`;
   evaluate.closeServer = closeServer;
-  evaluate.setViewport = (width, height) =>
-    send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
+  evaluate.setViewport = async (width, height) => {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
+    // Media query change listeners run with the next frame.
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  };
   evaluate.setReducedMotion = () =>
     send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, sessionId);
   const expected = artifactFailure ? "CAPABILITY_UNAVAILABLE" : "Rust/WASM SDK loaded";
@@ -699,7 +702,7 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
         const wrap = () => root.querySelector('.table-wrap');
         const buttons = () => Array.from(wrap().querySelectorAll('tbody button'));
         const names = buttons().map((b) => b.getAttribute('aria-label'));
-        const ids = Array.from(wrap().querySelectorAll('tbody tr'), (tr) => tr.cells[0].textContent);
+        const ids = Array.from(wrap().querySelectorAll('tbody tr'), (tr) => tr.querySelector('.row-id').textContent);
         wrap().scrollIntoView();
         const row = buttons()[1].closest('tr');
         const sideBySide = inBox(row.cells[0], wrap()) && inBox(buttons()[1], wrap());
@@ -815,5 +818,179 @@ test("Chromium marks and names the first bad rating entry, and hints when it can
     assert.equal(views[name].invalid, null, name);
     assert.match(views[name].hint, /Check /, name);
   }
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+async function loadFixtureRows(evaluate) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) return;
+    await delay(50);
+  }
+  assert.fail("the fixture table did not load");
+}
+
+// Rule: on a phone only the first column stays put, and the window left of it must hold the widest
+// column that scrolls. No cell is exempt.
+test("Chromium leaves room beside the pinned column for every data column on a phone", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  await loadFixtureRows(evaluate);
+  await evaluate(`(async () => {
+    document.querySelector('[data-panel-target="panel-conformance"]').click();
+    document.querySelector('#conf-run-filtered').click();
+    for (let i = 0; i < 200 && !document.querySelector('#panel-conformance').textContent.includes('Matched: 177/177'); i++) await new Promise((r) => setTimeout(r, 50));
+  })()`);
+
+  for (const width of [390, 360, 320]) {
+    await evaluate.setViewport(width, 844);
+    for (const panel of ["panel-scenarios", "panel-conformance"]) {
+      const state = await evaluate(`(async () => {
+        document.querySelector('[data-panel-target="${panel}"]').click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const wrap = document.querySelector('#${panel} .table-wrap');
+        const rows = Array.from(wrap.querySelectorAll('tr'));
+        const pinnedSide = (cell) => {
+          const style = getComputedStyle(cell);
+          return style.position === 'sticky' && (style.left !== 'auto' || style.right !== 'auto');
+        };
+        const pinned = rows.flatMap((row) => Array.from(row.cells).filter(pinnedSide));
+        const room = wrap.clientWidth - Math.max(...rows.map((row) => row.cells[0].getBoundingClientRect().width));
+        const widest = Math.max(...rows.flatMap((row) => Array.from(row.cells).slice(1)).map((cell) => cell.getBoundingClientRect().width));
+        const box = wrap.getBoundingClientRect();
+        const buttonsBesideId = Array.from(wrap.querySelectorAll('tbody tr'), (row) => {
+          const button = row.querySelector('button');
+          const rect = button.getBoundingClientRect();
+          return row.cells[0].contains(button) && rect.left >= box.left - 1 && rect.right <= box.right + 1;
+        });
+        return { onlyFirst: pinned.every((cell) => cell.cellIndex === 0), buttons: buttonsBesideId.every(Boolean), room, widest };
+      })()`);
+      const where = `${panel} at ${width} px: ${state.room} px left, widest column ${state.widest} px`;
+      assert.equal(state.onlyFirst, true, where);
+      assert.equal(state.buttons, true, where);
+      assert.ok(state.room >= state.widest, where);
+    }
+  }
+  // Wider screens keep the button in its own pinned column.
+  await evaluate.setViewport(1280, 900);
+  await delay(100);
+  assert.deepEqual(await evaluate(`['#panel-scenarios', '#panel-conformance'].map((panel) => {
+    const row = document.querySelector(panel + ' .table-wrap tbody tr');
+    const last = row.cells[row.cells.length - 1];
+    return Boolean(last.querySelector('button')) && getComputedStyle(last).right === '0px';
+  })`), [true, true]);
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+test("Chromium starts a filtered or searched table at the top and keeps the place for the same rows", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  await loadFixtureRows(evaluate);
+  const state = await evaluate(`(() => {
+    const out = {};
+    const open = (panel) => {
+      document.querySelector('[data-panel-target="' + panel + '"]').click();
+      const root = document.querySelector('#' + panel);
+      return { root, wrap: root.querySelector('.table-wrap') };
+    };
+    const click = (root, selector) => root.querySelector(selector).click();
+
+    let { root, wrap } = open('panel-scenarios');
+    wrap.scrollTop = 300;
+    click(root, '[data-focus-key="inspect:DS-010"]');
+    out.scenariosSameRows = wrap.scrollTop;
+    Array.from(root.querySelectorAll('[data-focus-key^="filter:"]')).find((b) => b.textContent === 'arithmetic_gate: PASS').click();
+    Array.from(root.querySelectorAll('[data-focus-key^="filter:"]'))[0].click();
+    wrap.scrollTop = 300;
+    Array.from(root.querySelectorAll('[data-focus-key^="filter:"]')).at(-1).click();
+    out.scenariosFiltered = wrap.scrollTop;
+
+    ({ root, wrap } = open('panel-conformance'));
+    wrap.scrollTop = 300;
+    click(root, '[data-profile-filter="ALL"]');
+    out.fixturesSameRows = wrap.scrollTop;
+    click(root, '[data-profile-filter="P05-lifecycle"]');
+    out.fixturesFiltered = wrap.scrollTop;
+    click(root, '[data-profile-filter="ALL"]');
+    wrap.scrollTop = 300;
+    const search = document.querySelector('#conf-search-input');
+    search.value = 'a';
+    search.dispatchEvent(new Event('input'));
+    out.fixturesSearched = wrap.scrollTop;
+    return out;
+  })()`);
+  assert.deepEqual(state, {
+    scenariosSameRows: 300, scenariosFiltered: 0, fixturesSameRows: 300, fixturesFiltered: 0, fixturesSearched: 0,
+  });
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+test("Chromium drops an earlier input hint when another verifier action writes a result", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  const hints = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-verifier"]').click();
+    const panel = document.querySelector('#panel-verifier-body');
+    const click = (label) => Array.from(panel.querySelectorAll('button')).find((b) => b.textContent.startsWith(label)).click();
+    const hint = () => panel.querySelector('.input-hint:not([hidden])')?.textContent ?? '';
+    const labels = [
+      'DS-005:', 'DS-006:', 'DS-007:', 'DS-008:', 'DS-009:', 'DS-010:', 'DS-011:', 'DS-012:', 'DS-013:', 'DS-014:',
+      'DS-021 ', 'DS-022 ', 'DS-023 ', 'DS-024 ', 'DS-025 ', 'Test validate_credential', 'Run Pre-Gates', 'Run & Record',
+      'Preset: P10 Full Pass', 'Preset: P10 Lifecycle', 'Preset: P10 R0',
+    ];
+    return labels.map((label) => {
+      panel.querySelector('#vf-p10-events').value = 'bogus';
+      click('Run Full P10 Pipeline');
+      const before = hint();
+      click(label);
+      return [label, before.startsWith('Check '), hint()];
+    });
+  })()`);
+  for (const [label, hinted, after] of hints) assert.deepEqual([hinted, after], [true, ""], label);
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+test("Chromium brings a bad rating field and its note into view on a phone", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  await evaluate.setReducedMotion();
+  for (const width of [390, 320]) {
+    await evaluate.setViewport(width, 844);
+    const seen = await evaluate(`(() => {
+      document.querySelector('[data-panel-target="panel-verifier"]').click();
+      const field = document.querySelector('#vf-p10-ratings');
+      field.value = '90, abc';
+      scrollTo(0, 0);
+      document.querySelector('#vf-p10-run-btn').click();
+      return [field, document.getElementById(field.getAttribute('aria-describedby'))].map((node) => {
+        const rect = node.getBoundingClientRect();
+        return node.textContent !== undefined && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight;
+      });
+    })()`);
+    assert.deepEqual(seen, [true, true], `${width} px`);
+    // The field is still marked, but another action's result must still be the thing in view.
+    assert.equal(await evaluate(`(() => {
+      const panel = document.querySelector('#panel-verifier-body');
+      Array.from(panel.querySelectorAll('button')).find((b) => b.textContent.startsWith('DS-021 ')).click();
+      const top = panel.querySelector(':scope > .result-panel').getBoundingClientRect().top;
+      return top >= 0 && top < innerHeight - 40;
+    })()`), true, `${width} px after DS-021`);
+  }
+  assert.deepEqual(evaluate.consoleErrors, []);
+});
+
+test("Chromium prints a failed R0 fixture without arithmetic_gate in panel 7", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  await loadFixtureRows(evaluate);
+  const view = await evaluate(`(async () => {
+    document.querySelector('[data-panel-target="panel-conformance"]').click();
+    const id = 'arithmetic-spec-fail-1799-of-20';
+    const search = document.querySelector('#conf-search-input');
+    search.value = id;
+    search.dispatchEvent(new Event('input'));
+    const panel = document.querySelector('#panel-conformance');
+    panel.querySelector('tbody button').click();
+    for (let i = 0; i < 100 && !panel.querySelector('.two-col .result-panel .json-preview'); i++) await new Promise((r) => setTimeout(r, 50));
+    return {
+      cell: panel.querySelector('tbody tr').cells[3].textContent,
+      gate: JSON.parse(panel.querySelector('.two-col .result-panel .json-preview').textContent).arithmetic_gate ?? null,
+    };
+  })()`);
+  assert.deepEqual(view, { cell: "status: INVALID / POLICY_MISMATCH / null", gate: null });
   assert.deepEqual(evaluate.consoleErrors, []);
 });

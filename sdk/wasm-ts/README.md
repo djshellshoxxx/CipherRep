@@ -80,8 +80,7 @@ error metadata from the original target; it contains no protocol algorithms.
 Rust facade and returns `{ status, reason, finalState }`, starting from the
 machine's initial state. An empty list reports that state. A second consume
 reports `DUPLICATE_AUTHORIZATION`, matching the `P05-lifecycle` fixtures, whereas
-`lifecycleApplyEvent` throws `AUTHORIZATION_ALREADY_CONSUMED`. This is a WASM/TS
-extension; `contract.v0.json` does not define it.
+`lifecycleApplyEvent` throws `AUTHORIZATION_ALREADY_CONSUMED`.
 
 ## Input limits
 

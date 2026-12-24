@@ -72,7 +72,7 @@ SDK_REPO_DEPENDENT_TESTS = (
 
 # SDK integration test files that read repo-level fixtures as a whole; they run in the normal
 # workspace test step, not in the extracted workspace.
-SDK_REPO_DEPENDENT_TEST_FILES = ("typed_fixture_parity",)
+SDK_REPO_DEPENDENT_TEST_FILES = ("typed_fixture_parity", "shared_parity")
 
 TEST_SUMMARY_RE = re.compile(
     r"test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
@@ -357,7 +357,7 @@ def verify_target(root: Path, target: str) -> dict[str, object]:
             return {
                 "target": target,
                 "closure": list(closure),
-                "mode": f"build + --lib + {','.join(names)} (skipping 2 repo-fixture tests)",
+                "mode": f"build + --lib + {','.join(names)} (skipping repo-dependent tests: {len(SDK_REPO_DEPENDENT_TESTS)} functions, {len(SDK_REPO_DEPENDENT_TEST_FILES)} files)",
                 "passed": lib_p + int_p,
                 "failed": lib_f + int_f,
                 "ignored": lib_ign + int_ign,

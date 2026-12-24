@@ -26,7 +26,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 
 ## Packaging
 
-- Module `github.com/djshellshoxxx/CipherRep/sdk/go/cipherrep`, `go 1.24`, linking the C ABI library through cgo. It includes the header from `sdk/c`.
+- Module `github.com/djshellshoxxx/CipherRep/sdk/go/cipherrep`, `go 1.24`, linking the C ABI library through cgo. It carries a copy of the `sdk/c` header, so `go mod vendor` works. A Go test fails if the copy differs.
 - cgo is required; the module does not build with `CGO_ENABLED=0`. This is a declared limitation.
 - The C library is built from the pinned Rust core and is not downloaded at build time.
 

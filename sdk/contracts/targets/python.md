@@ -26,7 +26,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 
 ## Packaging
 
-- A package directory with a `ctypes` loader ([_ffi.py](../../python/cipherrep/_ffi.py)) that loads the shared library of the C ABI target. No wheel is built.
+- A package directory with a `ctypes` loader ([_ffi.py](../../python/cipherrep/_ffi.py)) that loads the shared library of the C ABI target. [pyproject.toml](../../python/pyproject.toml) builds a local wheel that bundles the library, through an in-tree backend that uses only the standard library. The wheel is UNLICENSED and is not published.
 - The library path comes from the `library_path` argument of `init`, else the `CIPHERREP_FFI_LIB` environment variable, else the workspace `target/` output or the system loader.
 - Standard library only. Nothing is downloaded at install or run time.
 
@@ -79,4 +79,4 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 ## Conformance harness
 
 - [test_sdk.py](../../python/cipherrep/test_sdk.py) (`unittest`) runs the shared fixtures through `conformance_run` against a locally built library, from the source tree.
-- The [MOD-05 harness](../../../tools/check_external_consumers.py) runs a consumer in a fresh directory outside the repository. No installed-wheel harness exists.
+- The [MOD-05 harness](../../../tools/check_external_consumers.py) builds the wheel offline, installs it into a fresh virtual environment outside the repository and runs a consumer there.

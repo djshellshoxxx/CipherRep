@@ -23,7 +23,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test test/sdk.test.mjs",
+    "test": "node --test test/sdk.test.mjs test/parity.test.mjs",
     "build": "python3 ../../tools/build_wasm.py",
     "prepack": "node -e \"for (const f of ['pkg/cipherrep_wasm.js','pkg/cipherrep_wasm.d.ts','pkg/cipherrep_wasm_bg.wasm','pkg/cipherrep_wasm_bg.wasm.d.ts']) if (!require('node:fs').existsSync(f)) { console.error('missing ' + f + '; run npm run build'); process.exit(1); }\""
   },

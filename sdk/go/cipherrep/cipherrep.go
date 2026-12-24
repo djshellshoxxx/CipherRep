@@ -11,6 +11,9 @@
 //   - VerifyPresentation and ValidateCredential always fail closed with
 //     CodeCapabilityUnavailable (blocked by owner decisions D3 and D4).
 //   - Secret zeroization is blocked by D3; no zeroization guarantee is made.
+//
+// Client and Policy are safe for concurrent use. Close waits for calls in
+// progress on that handle; later calls return the closed-handle error.
 package cipherrep
 
 /*
@@ -26,7 +29,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -137,6 +142,25 @@ var (
 	ErrCapabilityUnavailable = errors.New("cipherrep: CAPABILITY_UNAVAILABLE")
 )
 
+// ErrNativeLibrary matches a fault in libcipherrep_ffi or a value from it that
+// this binding does not know. It is not one of the contract error categories.
+var ErrNativeLibrary = errors.New("cipherrep: native library error")
+
+// NativeError reports a fault of the native library, not of the caller's input.
+type NativeError struct {
+	// RC is the negative return code, or the unrecognised numeric value.
+	RC int32
+}
+
+func (e *NativeError) Error() string {
+	return fmt.Sprintf("%s (%d)", ErrNativeLibrary, e.RC)
+}
+
+// Unwrap returns ErrNativeLibrary for errors.Is.
+func (e *NativeError) Unwrap() error {
+	return ErrNativeLibrary
+}
+
 func categorySentinel(cat ErrorCategory) error {
 	switch cat {
 	case CategoryInvalidInput:
@@ -152,7 +176,7 @@ func categorySentinel(cat ErrorCategory) error {
 	case CategoryCapabilityUnavailable:
 		return ErrCapabilityUnavailable
 	default:
-		return ErrInvalidInput
+		return ErrNativeLibrary
 	}
 }
 
@@ -198,6 +222,10 @@ type VerificationResult struct {
 	Status VerifierStatus
 	Reason *ErrorCode
 	Mock   bool
+	// ChecksPassed names the gates this call passed, in check order; empty unless it passed.
+	ChecksPassed []string
+	// PolicyID is the ID of the policy used; nil for version negotiation.
+	PolicyID *string
 }
 
 // AuthorizesClaim returns true only for non-mock cryptographic VALID (always false in v0).
@@ -239,6 +267,33 @@ type VersionClaim struct {
 	Major          int64
 	Minor          int64
 	CriticalFields []string
+}
+
+// VersionDecision is the accept or reject form of a version negotiation.
+// Accepted means the version gate returned CONTINUE; it authorizes nothing.
+type VersionDecision struct {
+	Accepted   bool
+	ReasonCode *ErrorCode
+}
+
+// LifecycleReplayResult is the outcome of LifecycleReplay (never StatusValid).
+// FinalState is nil when Status is StatusInvalid.
+type LifecycleReplayResult struct {
+	Status     VerifierStatus
+	Reason     *ErrorCode
+	FinalState *string
+}
+
+// KnownProfiles lists the noncryptographic conformance profile labels.
+var KnownProfiles = []string{
+	"R0-arithmetic",
+	"P06-version-gate",
+	"P02-policy-binding",
+	"P02-freshness",
+	"P05-lifecycle",
+	"P10-pipeline",
+	"CR-COM-retention",
+	"P11-diversity-confidence",
 }
 
 // PipelineLifecycleTrace is one lifecycle precondition trace checked in stage 4 of EvaluatePipeline.
@@ -405,13 +460,52 @@ type ConformanceResult struct {
 
 // Client is an opaque verifier client handle; callers must invoke Close().
 type Client struct {
+	mu  sync.RWMutex // read-held across every C call that uses ptr
 	ptr *C.cr_client_t
+
+	// Read once by Init and immutable afterwards.
+	supportedMajor int64
+	limits         ResourceLimits
+	capabilities   []string
 }
 
 // Policy is an opaque immutable policy handle; callers must invoke Close().
 type Policy struct {
-	ptr      *C.cr_policy_t
-	policyID string
+	mu  sync.RWMutex // read-held across every C call that uses ptr
+	ptr *C.cr_policy_t
+
+	// Read once by LoadPolicy and immutable afterwards.
+	policyID       string
+	domainID       string
+	audienceID     string
+	allowedSuites  []string
+	threshold      int64
+	minimumCount   int64
+	maxSnapshotAge uint64
+}
+
+// SupportedMajor returns the protocol major version the client was initialised with.
+func (c *Client) SupportedMajor() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.supportedMajor
+}
+
+// Limits returns the client's resource limits.
+func (c *Client) Limits() ResourceLimits {
+	if c == nil {
+		return ResourceLimits{}
+	}
+	return c.limits
+}
+
+// Capabilities returns a copy of the declared capability labels.
+func (c *Client) Capabilities() []string {
+	if c == nil {
+		return nil
+	}
+	return slices.Clone(c.capabilities)
 }
 
 // PolicyID returns the bound policy identifier.
@@ -422,25 +516,81 @@ func (p *Policy) PolicyID() string {
 	return p.policyID
 }
 
-// Close releases the underlying C client handle. Safe to call repeatedly.
-func (c *Client) Close() error {
-	if c == nil || c.ptr == nil {
+// DomainID returns the bound domain identifier.
+func (p *Policy) DomainID() string {
+	if p == nil {
+		return ""
+	}
+	return p.domainID
+}
+
+// AudienceID returns the bound audience identifier.
+func (p *Policy) AudienceID() string {
+	if p == nil {
+		return ""
+	}
+	return p.audienceID
+}
+
+// AllowedSuites returns a copy of the allowed suite labels.
+func (p *Policy) AllowedSuites() []string {
+	if p == nil {
 		return nil
 	}
-	ptr := c.ptr
-	c.ptr = nil
-	C.cr_handle_free(ptr)
+	return slices.Clone(p.allowedSuites)
+}
+
+// Threshold returns the policy's rating threshold.
+func (p *Policy) Threshold() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.threshold
+}
+
+// MinimumCount returns the policy's minimum rating count.
+func (p *Policy) MinimumCount() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.minimumCount
+}
+
+// MaxSnapshotAge returns the policy's maximum snapshot age.
+func (p *Policy) MaxSnapshotAge() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.maxSnapshotAge
+}
+
+// Close releases the underlying C client handle. It waits for calls in progress
+// and is safe to call repeatedly.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ptr != nil {
+		C.cr_handle_free(c.ptr)
+		c.ptr = nil
+	}
 	return nil
 }
 
-// Close releases the underlying C policy handle. Safe to call repeatedly.
+// Close releases the underlying C policy handle. It waits for calls in progress
+// and is safe to call repeatedly.
 func (p *Policy) Close() error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return nil
 	}
-	ptr := p.ptr
-	p.ptr = nil
-	C.cr_policy_free(ptr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ptr != nil {
+		C.cr_policy_free(p.ptr)
+		p.ptr = nil
+	}
 	return nil
 }
 
@@ -525,8 +675,14 @@ func errorFromCode(rc C.int32_t, blockers ...string) error {
 	if rc == C.CR_OK {
 		return nil
 	}
+	if rc < 0 {
+		return &NativeError{RC: int32(rc)}
+	}
 	code := ErrorCode(C.GoString(C.cr_error_code_str(rc)))
 	cat := ErrorCategory(C.GoString(C.cr_error_category(rc)))
+	if !slices.Contains(AllErrorCodes, code) || categorySentinel(cat) == ErrNativeLibrary {
+		return &NativeError{RC: int32(rc)}
+	}
 	return &SDKError{
 		Code:      code,
 		Category:  cat,
@@ -534,16 +690,103 @@ func errorFromCode(rc C.int32_t, blockers ...string) error {
 	}
 }
 
-func statusFromC(st C.int32_t) VerifierStatus {
-	return VerifierStatus(C.GoString(C.cr_status_str(st)))
+// verdictFromC decodes an out struct's status and reason; an unknown value is an
+// error rather than a status or reason outside the contract.
+func verdictFromC(st, reason C.int32_t) (VerifierStatus, *ErrorCode, error) {
+	status := VerifierStatus(C.GoString(C.cr_status_str(st)))
+	switch status {
+	case StatusValid, StatusInvalid, StatusUnsupported, StatusStale, StatusIndeterminate, StatusContinue:
+	default:
+		return "", nil, &NativeError{RC: int32(st)}
+	}
+	if reason == 0 {
+		return status, nil, nil
+	}
+	code := ErrorCode(C.GoString(C.cr_error_code_str(reason)))
+	if !slices.Contains(AllErrorCodes, code) {
+		return "", nil, &NativeError{RC: int32(reason)}
+	}
+	return status, &code, nil
 }
 
-func reasonFromC(r C.int32_t) *ErrorCode {
-	if r == 0 {
-		return nil
+// checkLabels is in ascending CR_CHECK_* bit order, which is the order checks run.
+var checkLabels = []struct {
+	bit   uint32
+	label string
+}{
+	{C.CR_CHECK_VERSION_GATE, "version_gate"},
+	{C.CR_CHECK_POLICY_BINDING, "policy_binding"},
+	{C.CR_CHECK_FRESHNESS, "freshness"},
+	{C.CR_CHECK_LIFECYCLE, "lifecycle"},
+	{C.CR_CHECK_MOCK_R0, "mock_r0_arithmetic"},
+}
+
+func checksFromMask(mask uint32) ([]string, error) {
+	var labels []string
+	for _, c := range checkLabels {
+		if mask&c.bit != 0 {
+			labels = append(labels, c.label)
+			mask &^= c.bit
+		}
 	}
-	code := ErrorCode(C.GoString(C.cr_error_code_str(r)))
-	return &code
+	if mask != 0 {
+		return nil, &NativeError{RC: int32(C.CR_ERR_INTERNAL_PANIC)}
+	}
+	return labels, nil
+}
+
+func newDetail() C.cr_verification_detail_t {
+	return C.cr_verification_detail_t{
+		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_detail_t{})),
+	}
+}
+
+// verificationFromDetail converts a filled detail struct; policy is nil for
+// operations that take none.
+func verificationFromDetail(out *C.cr_verification_detail_t, policy *Policy) (VerificationResult, error) {
+	status, reason, err := verdictFromC(out.status, out.reason)
+	if err != nil {
+		return VerificationResult{}, err
+	}
+	checks, err := checksFromMask(uint32(out.checks_passed))
+	if err != nil {
+		return VerificationResult{}, err
+	}
+	res := VerificationResult{
+		Status:       status,
+		Reason:       reason,
+		Mock:         bool(out.mock),
+		ChecksPassed: checks,
+	}
+	if policy != nil {
+		id := policy.policyID
+		res.PolicyID = &id
+	}
+	return res, nil
+}
+
+// readCString reads one string through the cr_policy_id buffer protocol.
+func readCString(get func(buf *C.char, capacity C.size_t, outLen *C.size_t) C.int32_t) (string, error) {
+	var needed C.size_t
+	rc := get(nil, 0, &needed)
+	if rc != C.CR_ERR_BUFFER_TOO_SMALL {
+		if rc == C.CR_OK {
+			return "", &NativeError{RC: int32(rc)}
+		}
+		return "", errorFromCode(rc)
+	}
+	if needed == 0 || uint64(needed) > math.MaxInt32 {
+		return "", &NativeError{RC: int32(rc)}
+	}
+	buf := make([]byte, int(needed))
+	var written C.size_t
+	if rc := get((*C.char)(unsafe.Pointer(&buf[0])), needed, &written); rc != C.CR_OK {
+		return "", errorFromCode(rc)
+	}
+	if written >= needed {
+		return "", &NativeError{RC: int32(C.CR_ERR_BUFFER_TOO_SMALL)}
+	}
+	return string(buf[:int(written)]), nil
 }
 
 func consumeBuffer(buf C.cr_buffer_t) (*string, error) {
@@ -798,26 +1041,36 @@ func allocInt64Array(values []int64, name string) (*C.int64_t, C.size_t, func(),
 	return (*C.int64_t)(raw), C.size_t(n), func() { C.free(raw) }, nil
 }
 
-func (c *Client) requireHandle() (*C.cr_client_t, error) {
-	if c == nil || c.ptr == nil {
-		return nil, &SDKError{
-			Code:     CodeInvalidInput,
-			Category: CategoryInvalidInput,
-			Message:  "client handle is closed",
+// borrow returns the C handle and keeps Close waiting until release is called.
+// Calls borrow the client before the policy.
+func (c *Client) borrow() (handle *C.cr_client_t, release func(), err error) {
+	if c != nil {
+		c.mu.RLock()
+		if c.ptr != nil {
+			return c.ptr, c.mu.RUnlock, nil
 		}
+		c.mu.RUnlock()
 	}
-	return c.ptr, nil
+	return nil, nil, &SDKError{
+		Code:     CodeInvalidInput,
+		Category: CategoryInvalidInput,
+		Message:  "client handle is closed",
+	}
 }
 
-func (p *Policy) requireHandle() (*C.cr_policy_t, error) {
-	if p == nil || p.ptr == nil {
-		return nil, &SDKError{
-			Code:     CodeInvalidInput,
-			Category: CategoryInvalidInput,
-			Message:  "policy handle is closed",
+func (p *Policy) borrow() (handle *C.cr_policy_t, release func(), err error) {
+	if p != nil {
+		p.mu.RLock()
+		if p.ptr != nil {
+			return p.ptr, p.mu.RUnlock, nil
 		}
+		p.mu.RUnlock()
 	}
-	return p.ptr, nil
+	return nil, nil, &SDKError{
+		Code:     CodeInvalidInput,
+		Category: CategoryInvalidInput,
+		Message:  "policy handle is closed",
+	}
 }
 
 // Init creates a new Client handle from explicit configuration.
@@ -868,15 +1121,46 @@ func Init(cfg ClientConfig) (*Client, error) {
 		}
 		return nil, errorFromCode(rc)
 	}
-	return &Client{ptr: handle}, nil
+	client := &Client{ptr: handle}
+	if err := client.readMetadata(); err != nil {
+		C.cr_handle_free(handle)
+		return nil, err
+	}
+	return client, nil
+}
+
+// readMetadata fills the cached getters of a client not yet shared with callers.
+func (c *Client) readMetadata() error {
+	info := C.cr_client_info_t{
+		struct_size: C.size_t(unsafe.Sizeof(C.cr_client_info_t{})),
+	}
+	if rc := C.cr_client_info(c.ptr, &info); rc != C.CR_OK {
+		return errorFromCode(rc)
+	}
+	c.supportedMajor = int64(info.supported_major)
+	c.limits = ResourceLimits{
+		MaxInputBytes: int64(info.max_input_bytes),
+		MaxListLength: int64(info.max_list_length),
+	}
+	for i := C.size_t(0); i < info.capability_count; i++ {
+		label, err := readCString(func(buf *C.char, n C.size_t, outLen *C.size_t) C.int32_t {
+			return C.cr_client_capability(c.ptr, i, buf, n, outLen)
+		})
+		if err != nil {
+			return err
+		}
+		c.capabilities = append(c.capabilities, label)
+	}
+	return nil
 }
 
 // NegotiateVersion checks an incoming protocol version and critical field list.
 func (c *Client) NegotiateVersion(major, minor int64, criticalFields []string) (VerificationResult, error) {
-	h, err := c.requireHandle()
+	h, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer release()
 	if err := checkSafeIntEncoding(major, "major"); err != nil {
 		return VerificationResult{}, err
 	}
@@ -889,26 +1173,30 @@ func (c *Client) NegotiateVersion(major, minor int64, criticalFields []string) (
 	}
 	defer freeCrit()
 
-	out := C.cr_verification_result_t{
-		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
-	}
-	rc := C.cr_negotiate_version(h, C.int64_t(major), C.int64_t(minor), critPtr, critCount, &out)
+	out := newDetail()
+	rc := C.cr_negotiate_version_ex(h, C.int64_t(major), C.int64_t(minor), critPtr, critCount, &out)
 	if rc != C.CR_OK {
 		return VerificationResult{}, errorFromCode(rc)
 	}
-	return VerificationResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
-		Mock:   bool(out.mock),
-	}, nil
+	return verificationFromDetail(&out, nil)
+}
+
+// NegotiateVersionClaim is NegotiateVersion for a VersionClaim, returned as a VersionDecision.
+func (c *Client) NegotiateVersionClaim(claim VersionClaim) (VersionDecision, error) {
+	res, err := c.NegotiateVersion(claim.Major, claim.Minor, claim.CriticalFields)
+	if err != nil {
+		return VersionDecision{}, err
+	}
+	return VersionDecision{Accepted: res.Status == StatusContinue, ReasonCode: res.Reason}, nil
 }
 
 // LoadPolicy parses and binds a strict UTF-8 I-JSON policy document.
 func (c *Client) LoadPolicy(policyJSON []byte) (*Policy, error) {
-	h, err := c.requireHandle()
+	h, release, err := c.borrow()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if err := checkSliceLenInt32(len(policyJSON), "policy_json"); err != nil {
 		return nil, err
 	}
@@ -921,58 +1209,65 @@ func (c *Client) LoadPolicy(policyJSON []byte) (*Policy, error) {
 	if rc != C.CR_OK {
 		return nil, errorFromCode(rc)
 	}
-	var needed C.size_t
-	idRC := C.cr_policy_id(pol, nil, 0, &needed)
-	if idRC != C.CR_ERR_BUFFER_TOO_SMALL {
+	policy := &Policy{ptr: pol}
+	if err := policy.readMetadata(); err != nil {
 		C.cr_policy_free(pol)
-		if idRC == C.CR_OK {
-			return nil, &SDKError{
-				Code:     CodeInvalidEncoding,
-				Category: CategoryInvalidInput,
-				Message:  "unexpected CR_OK on policy ID size probe",
-			}
+		return nil, err
+	}
+	return policy, nil
+}
+
+// readMetadata fills the cached getters of a policy not yet shared with callers.
+func (p *Policy) readMetadata() error {
+	var err error
+	if p.policyID, err = readCString(func(buf *C.char, n C.size_t, outLen *C.size_t) C.int32_t {
+		return C.cr_policy_id(p.ptr, buf, n, outLen)
+	}); err != nil {
+		return err
+	}
+	if p.domainID, err = readCString(func(buf *C.char, n C.size_t, outLen *C.size_t) C.int32_t {
+		return C.cr_policy_domain_id(p.ptr, buf, n, outLen)
+	}); err != nil {
+		return err
+	}
+	if p.audienceID, err = readCString(func(buf *C.char, n C.size_t, outLen *C.size_t) C.int32_t {
+		return C.cr_policy_audience_id(p.ptr, buf, n, outLen)
+	}); err != nil {
+		return err
+	}
+	info := C.cr_policy_info_t{
+		struct_size: C.size_t(unsafe.Sizeof(C.cr_policy_info_t{})),
+	}
+	if rc := C.cr_policy_info(p.ptr, &info); rc != C.CR_OK {
+		return errorFromCode(rc)
+	}
+	p.threshold = int64(info.threshold)
+	p.minimumCount = int64(info.minimum_count)
+	p.maxSnapshotAge = uint64(info.max_snapshot_age)
+	for i := C.size_t(0); i < info.allowed_suite_count; i++ {
+		suite, err := readCString(func(buf *C.char, n C.size_t, outLen *C.size_t) C.int32_t {
+			return C.cr_policy_allowed_suite(p.ptr, i, buf, n, outLen)
+		})
+		if err != nil {
+			return err
 		}
-		return nil, errorFromCode(idRC)
+		p.allowedSuites = append(p.allowedSuites, suite)
 	}
-	if needed == 0 || uint64(needed) > math.MaxInt32 {
-		C.cr_policy_free(pol)
-		return nil, &SDKError{
-			Code:     CodeInvalidEncoding,
-			Category: CategoryInvalidInput,
-			Message:  "invalid policy ID buffer size",
-		}
-	}
-	buf := make([]byte, int(needed))
-	var written C.size_t
-	idRC2 := C.cr_policy_id(pol, (*C.char)(unsafe.Pointer(&buf[0])), needed, &written)
-	if idRC2 != C.CR_OK {
-		C.cr_policy_free(pol)
-		return nil, errorFromCode(idRC2)
-	}
-	if written > needed {
-		C.cr_policy_free(pol)
-		return nil, &SDKError{
-			Code:     CodeInvalidEncoding,
-			Category: CategoryInvalidInput,
-			Message:  "invalid policy ID written length",
-		}
-	}
-	return &Policy{
-		ptr:      pol,
-		policyID: string(buf[:int(written)]),
-	}, nil
+	return nil
 }
 
 // EvaluatePolicy evaluates noncryptographic MOCK R0 arithmetic over ratings.
 func (c *Client) EvaluatePolicy(policy *Policy, ratings []int64) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	ph, err := policy.requireHandle()
+	defer release()
+	ph, releasePolicy, err := policy.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer releasePolicy()
 	if err := checkSliceLenInt32(len(ratings), "ratings"); err != nil {
 		return VerificationResult{}, err
 	}
@@ -985,30 +1280,26 @@ func (c *Client) EvaluatePolicy(policy *Policy, ratings []int64) (VerificationRe
 		}
 		ratingsPtr = &cRatings[0]
 	}
-	out := C.cr_verification_result_t{
-		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
-	}
-	rc := C.cr_evaluate_policy(ch, ph, ratingsPtr, C.size_t(len(ratings)), &out)
+	out := newDetail()
+	rc := C.cr_evaluate_policy_ex(ch, ph, ratingsPtr, C.size_t(len(ratings)), &out)
 	if rc != C.CR_OK {
 		return VerificationResult{}, errorFromCode(rc)
 	}
-	return VerificationResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
-		Mock:   bool(out.mock),
-	}, nil
+	return verificationFromDetail(&out, policy)
 }
 
 // CheckPolicyBinding checks presentation binding fields against a loaded Policy.
 func (c *Client) CheckPolicyBinding(policy *Policy, presented PresentedBinding) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	ph, err := policy.requireHandle()
+	defer release()
+	ph, releasePolicy, err := policy.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer releasePolicy()
 	cPol, err := cStringChecked(presented.PolicyID, "policy_id")
 	if err != nil {
 		return VerificationResult{}, err
@@ -1037,30 +1328,26 @@ func (c *Client) CheckPolicyBinding(policy *Policy, presented PresentedBinding) 
 		suite_id:    cSuite,
 		audience_id: cAud,
 	}
-	out := C.cr_verification_result_t{
-		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
-	}
-	rc := C.cr_check_policy_binding(ch, ph, &cPres, &out)
+	out := newDetail()
+	rc := C.cr_check_policy_binding_ex(ch, ph, &cPres, &out)
 	if rc != C.CR_OK {
 		return VerificationResult{}, errorFromCode(rc)
 	}
-	return VerificationResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
-		Mock:   bool(out.mock),
-	}, nil
+	return verificationFromDetail(&out, policy)
 }
 
 // CheckFreshness checks presentation freshness and replay against caller-supplied now and seenChallenges.
 func (c *Client) CheckFreshness(policy *Policy, pres FreshnessPresentation, now int64, seenChallenges []string) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	ph, err := policy.requireHandle()
+	defer release()
+	ph, releasePolicy, err := policy.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer releasePolicy()
 	cChallenge, err := cStringChecked(pres.ChallengeID, "challenge_id")
 	if err != nil {
 		return VerificationResult{}, err
@@ -1079,26 +1366,21 @@ func (c *Client) CheckFreshness(policy *Policy, pres FreshnessPresentation, now 
 		snapshot_time: C.int64_t(pres.SnapshotTime),
 		challenge_id:  cChallenge,
 	}
-	out := C.cr_verification_result_t{
-		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
-	}
-	rc := C.cr_check_freshness(ch, ph, &cPres, C.int64_t(now), seenPtr, seenCount, &out)
+	out := newDetail()
+	rc := C.cr_check_freshness_ex(ch, ph, &cPres, C.int64_t(now), seenPtr, seenCount, &out)
 	if rc != C.CR_OK {
 		return VerificationResult{}, errorFromCode(rc)
 	}
-	return VerificationResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
-		Mock:   bool(out.mock),
-	}, nil
+	return verificationFromDetail(&out, policy)
 }
 
 // LifecycleApplyEvent applies one explicit lifecycle event to a state machine instance.
 func (c *Client) LifecycleApplyEvent(ev LifecycleEvent) (LifecycleResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return LifecycleResult{}, err
 	}
+	defer release()
 	cMachine, err := cStringChecked(string(ev.Machine), "machine")
 	if err != nil {
 		return LifecycleResult{}, err
@@ -1146,17 +1428,61 @@ func (c *Client) LifecycleApplyEvent(ev LifecycleEvent) (LifecycleResult, error)
 	}, nil
 }
 
+// LifecycleReplay replays events from a machine's initial state. A refused
+// sequence is a StatusInvalid result, not an error. MachineSnapshot and
+// MachinePresentation return ErrCapabilityUnavailable pending owner decision B15.
+func (c *Client) LifecycleReplay(machine LifecycleMachine, events []string) (LifecycleReplayResult, error) {
+	ch, release, err := c.borrow()
+	if err != nil {
+		return LifecycleReplayResult{}, err
+	}
+	defer release()
+	machineView, freeMachine, err := allocCrStr(string(machine), "machine")
+	if err != nil {
+		return LifecycleReplayResult{}, err
+	}
+	defer freeMachine()
+	eventsPtr, eventsCount, freeEvents, err := allocCrStrArray(events, "events")
+	if err != nil {
+		return LifecycleReplayResult{}, err
+	}
+	defer freeEvents()
+
+	out := C.cr_lifecycle_replay_result_t{
+		struct_size: C.size_t(unsafe.Sizeof(C.cr_lifecycle_replay_result_t{})),
+	}
+	rc := C.cr_lifecycle_replay(ch, machineView, eventsPtr, eventsCount, &out)
+	if rc != C.CR_OK {
+		C.cr_free_buffer(out.final_state)
+		if rc == C.CR_ERR_CAPABILITY_UNAVAILABLE {
+			return LifecycleReplayResult{}, errorFromCode(rc, "B15")
+		}
+		return LifecycleReplayResult{}, errorFromCode(rc)
+	}
+	final, err := consumeBuffer(out.final_state)
+	if err != nil {
+		return LifecycleReplayResult{}, err
+	}
+	status, reason, err := verdictFromC(out.status, out.reason)
+	if err != nil {
+		return LifecycleReplayResult{}, err
+	}
+	return LifecycleReplayResult{Status: status, Reason: reason, FinalState: final}, nil
+}
+
 // EvaluatePipeline runs the full P10 noncryptographic verification pipeline against policy and seenChallenges.
 // All-pass yields StatusContinue (never StatusValid).
 func (c *Client) EvaluatePipeline(policy *Policy, in PipelineInput, seenChallenges []string) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	ph, err := policy.requireHandle()
+	defer release()
+	ph, releasePolicy, err := policy.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer releasePolicy()
 
 	critPtr, critCount, freeCrit, err := allocCrStrArray(in.Version.CriticalFields, "critical_fields")
 	if err != nil {
@@ -1232,29 +1558,24 @@ func (c *Client) EvaluatePipeline(policy *Policy, in PipelineInput, seenChalleng
 		ratings:                ratingsPtr,
 		ratings_len:            ratingsLen,
 	}
-	out := C.cr_verification_result_t{
-		struct_size: C.size_t(unsafe.Sizeof(C.cr_verification_result_t{})),
-	}
-	rc := C.cr_evaluate_pipeline(ch, ph, &cIn, seenPtr, seenCount, &out)
+	out := newDetail()
+	rc := C.cr_evaluate_pipeline_ex(ch, ph, &cIn, seenPtr, seenCount, &out)
 	if rc != C.CR_OK {
 		if rc == C.CR_ERR_CAPABILITY_UNAVAILABLE {
 			return VerificationResult{}, errorFromCode(rc, "B15")
 		}
 		return VerificationResult{}, errorFromCode(rc)
 	}
-	return VerificationResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
-		Mock:   bool(out.mock),
-	}, nil
+	return verificationFromDetail(&out, policy)
 }
 
 // EvaluateRetention evaluates CR-COM-001 message expiry and evidence retention rules (never emits StatusValid).
 func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return RetentionResult{}, err
 	}
+	defer release()
 
 	rcView, freeRC, err := allocCrStr(string(in.RecordClass), "record_class")
 	if err != nil {
@@ -1317,14 +1638,18 @@ func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
 	if err != nil {
 		return RetentionResult{}, err
 	}
+	status, reason, err := verdictFromC(out.status, out.reason)
+	if err != nil {
+		return RetentionResult{}, err
+	}
 	var statePtr *RetentionState
 	if stateStr != nil {
 		st := RetentionState(*stateStr)
 		statePtr = &st
 	}
 	return RetentionResult{
-		Status: statusFromC(out.status),
-		Reason: reasonFromC(out.reason),
+		Status: status,
+		Reason: reason,
 		State:  statePtr,
 		Mock:   bool(out.mock),
 	}, nil
@@ -1332,10 +1657,11 @@ func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
 
 // EvaluateDiversity evaluates P11 candidate diversity metrics (passing is CONTINUE, never VALID).
 func (c *Client) EvaluateDiversity(contributions []DiversityContribution, policy DiversityPolicy) (DiversityResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return DiversityResult{}, err
 	}
+	defer release()
 	n := len(contributions)
 	if err := checkSliceLenInt32(n, "contributions"); err != nil {
 		return DiversityResult{}, err
@@ -1397,9 +1723,13 @@ func (c *Client) EvaluateDiversity(contributions []DiversityContribution, policy
 	if rc := C.cr_evaluate_diversity(ch, &cIn, &out); rc != C.CR_OK {
 		return DiversityResult{}, errorFromCode(rc)
 	}
+	status, reason, err := verdictFromC(out.status, out.reason)
+	if err != nil {
+		return DiversityResult{}, err
+	}
 	return DiversityResult{
-		Status:               statusFromC(out.status),
-		Reason:               reasonFromC(out.reason),
+		Status:               status,
+		Reason:               reason,
 		UniqueCounterparties: uint64(out.unique_counterparties),
 		RepeatCounterparties: uint64(out.repeat_counterparties),
 		SaturatedDepth:       uint64(out.saturated_depth),
@@ -1410,14 +1740,16 @@ func (c *Client) EvaluateDiversity(contributions []DiversityContribution, policy
 
 // VerifyPresentation is BLOCKED by D3 and D4 and always fails closed.
 func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	ph, err := policy.requireHandle()
+	defer release()
+	ph, releasePolicy, err := policy.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer releasePolicy()
 	if err := checkSliceLenInt32(len(in.Presentation), "presentation"); err != nil {
 		return VerificationResult{}, err
 	}
@@ -1470,10 +1802,11 @@ func (c *Client) VerifyPresentation(policy *Policy, in PresentationInput) (Verif
 
 // ValidateCredential is BLOCKED by D3 and D4 and always fails closed.
 func (c *Client) ValidateCredential(in CredentialInput) (VerificationResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	defer release()
 	if err := checkSliceLenInt32(len(in.CredentialBytes), "credential_bytes"); err != nil {
 		return VerificationResult{}, err
 	}
@@ -1500,10 +1833,11 @@ func (c *Client) ValidateCredential(in CredentialInput) (VerificationResult, err
 
 // ConformanceRun executes one noncryptographic fixture document through the Rust C ABI.
 func (c *Client) ConformanceRun(profile string, fixtureJSON []byte) (ConformanceResult, error) {
-	ch, err := c.requireHandle()
+	ch, release, err := c.borrow()
 	if err != nil {
 		return ConformanceResult{}, err
 	}
+	defer release()
 	if err := checkSliceLenInt32(len(fixtureJSON), "fixture_json"); err != nil {
 		return ConformanceResult{}, err
 	}
@@ -1537,14 +1871,18 @@ func (c *Client) ConformanceRun(profile string, fixtureJSON []byte) (Conformance
 	if fstateErr != nil {
 		return ConformanceResult{}, fstateErr
 	}
+	status, reason, err := verdictFromC(out.status, out.reason)
+	if err != nil {
+		return ConformanceResult{}, err
+	}
 	fidStr := ""
 	if fid != nil {
 		fidStr = *fid
 	}
 	return ConformanceResult{
 		FixtureID:  fidStr,
-		Status:     statusFromC(out.status),
-		Reason:     reasonFromC(out.reason),
+		Status:     status,
+		Reason:     reason,
 		FinalState: fstate,
 	}, nil
 }

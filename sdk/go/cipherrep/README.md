@@ -14,6 +14,34 @@ Implements the unblocked noncryptographic operations from
   `ErrCapabilityUnavailable` citing open owner decisions `D3` and `D4`.
 - Secret zeroization is blocked by `D3`; privacy/freshness/revocation claims are blocked by `D5`.
 
+## Results and Metadata
+
+- `VerificationResult.ChecksPassed` names the gates a passing call ran, in check order:
+  `version_gate`, `policy_binding`, `freshness`, `lifecycle`, `mock_r0_arithmetic`. It is
+  empty when the call did not pass. `PolicyID` is nil for version negotiation.
+- Because of the slice field, `VerificationResult` values cannot be compared with `==`.
+- `LifecycleReplay` replays an `authorization` or `contribution` event sequence. A refused
+  sequence is `INVALID` with a reason. `snapshot` and `presentation` return
+  `ErrCapabilityUnavailable` pending `B15`.
+- `NegotiateVersionClaim` returns a `VersionDecision`. `Accepted` means the gate returned
+  `CONTINUE`.
+- `Client` getters: `SupportedMajor`, `Limits`, `Capabilities`. `Policy` getters:
+  `PolicyID`, `DomainID`, `AudienceID`, `AllowedSuites`, `Threshold`, `MinimumCount`,
+  `MaxSnapshotAge`. They are read once at creation and still answer after `Close`.
+- `KnownProfiles` lists the conformance profile labels.
+
+## Errors
+
+A contract error is an `*SDKError` that matches its category sentinel with `errors.Is`.
+A negative return code from the native library, or a code, status, reason or check bit
+this binding does not know, is a `*NativeError` that matches `ErrNativeLibrary` and no
+category sentinel.
+
+## Concurrency
+
+`Client` and `Policy` may be used from several goroutines. `Close` waits for calls in
+progress on that handle; calls made after it return the closed-handle error.
+
 ## Running Tests
 
 Build the C ABI shared library first, then run `go test`:

@@ -47,6 +47,7 @@
       "src/lib.rs",
       "src/conformance.rs",
       "src/error.rs",
+      "src/gates.rs",
       "src/json.rs",
       "src/lifecycle.rs",
       "src/limits.rs",

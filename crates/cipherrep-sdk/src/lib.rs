@@ -18,6 +18,7 @@
 
 pub mod conformance;
 pub mod error;
+mod gates;
 mod json;
 mod lifecycle;
 mod limits;
@@ -35,10 +36,9 @@ use cipherrep_reputation::{
 };
 use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
-    ChallengeStore, Identifier, Instant, LocalVersion, MessageVersion, Presentation,
-    PresentedBinding, VerifierGateInput, VerifierPolicy, check_freshness as core_check_freshness,
-    check_noncrypto_pipeline, check_policy_binding as core_check_policy_binding,
-    check_version_gate,
+    ChallengeStore, Identifier, LocalVersion, MessageVersion, VerifierGateInput,
+    check_freshness as core_check_freshness, check_noncrypto_pipeline,
+    check_policy_binding as core_check_policy_binding, check_version_gate,
 };
 
 use std::cell::Cell;
@@ -56,6 +56,10 @@ pub use crate::types::{
     SnapshotRef, VecReplayStore, VerificationResult, VersionClaim, VersionDecision,
 };
 
+use crate::gates::{
+    Malformed, PolicyIds, decode_binding, decode_freshness, decode_message_version, decode_policy,
+    identifiers,
+};
 use crate::json::{JsonValue, parse_strict};
 use crate::limits::ByteBudget;
 
@@ -218,48 +222,18 @@ pub fn negotiate_version(
     for label in critical {
         budget.charge(label)?;
     }
-    if !is_safe_int(major) || major < 0 || !is_safe_int(minor) || minor < 0 {
+    let Ok((msg_major, msg_minor, crit_ids)) = decode_message_version(major, minor, critical)
+    else {
         return Err(SdkError::new(
             SdkErrorCode::InvalidEncoding,
-            "version major and minor must be non-negative I-JSON safe integers",
+            "version numbers must be non-negative I-JSON safe integers and critical field labels non-empty",
         ));
-    }
-    let msg_major = u64::try_from(major)
-        .map_err(|_| SdkError::new(SdkErrorCode::InvalidEncoding, "major must be non-negative"))?;
-    let msg_minor = u64::try_from(minor)
-        .map_err(|_| SdkError::new(SdkErrorCode::InvalidEncoding, "minor must be non-negative"))?;
-    let known: Vec<Identifier<'_>> = handle
-        .known_critical_fields
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let mut crit_ids = Vec::with_capacity(critical.len());
-    for &c in critical {
-        let Some(id) = Identifier::new(c) else {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidEncoding,
-                "critical field labels must be non-empty strings",
-            ));
-        };
-        crit_ids.push(id);
-    }
+    };
+    let known = identifiers(&handle.known_critical_fields);
     let local = LocalVersion::new(handle.supported_major, &known);
     let message = MessageVersion::new(msg_major, msg_minor, &crit_ids);
     let outcome = check_version_gate(&local, &message);
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["version_gate".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: None,
-        checks_passed,
-        mock: true,
-    })
+    Ok(gates::result(outcome, None, &["version_gate"]))
 }
 
 /// Struct-based convenience wrapper returning [`VersionDecision`] per `contract.v0.json`.
@@ -538,51 +512,24 @@ pub fn check_policy_binding(
 ) -> Result<VerificationResult, SdkError> {
     let mut budget = ByteBudget::new(handle);
     charge_binding(&mut budget, presented)?;
-    let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
-        Identifier::new(&policy.policy_id),
-        Identifier::new(&policy.domain_id),
-        Identifier::new(&policy.audience_id),
-    ) else {
-        return Err(SdkError::new(
+    let ids = loaded_policy_ids(policy)?;
+    let outcome = match decode_binding(presented) {
+        Ok(binding) => core_check_policy_binding(&ids.verifier_policy(), &binding),
+        Err(Malformed) => Outcome::invalid(Reason::InvalidEncoding),
+    };
+    Ok(gates::result(
+        outcome,
+        Some(&policy.policy_id),
+        &["policy_binding"],
+    ))
+}
+
+fn loaded_policy_ids(policy: &PolicyHandle) -> Result<PolicyIds<'_>, SdkError> {
+    decode_policy(policy).map_err(|Malformed| {
+        SdkError::new(
             SdkErrorCode::InvalidInput,
             "loaded policy contains empty identifier",
-        ));
-    };
-    let suites: Vec<Identifier<'_>> = policy
-        .allowed_suites
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let (Some(p_pol), Some(p_dom), Some(p_suite), Some(p_aud)) = (
-        Identifier::new(&presented.policy_id),
-        Identifier::new(&presented.domain_id),
-        Identifier::new(&presented.suite_id),
-        Identifier::new(&presented.audience_id),
-    ) else {
-        return Ok(VerificationResult {
-            status: VerifierStatus::Invalid,
-            reason: Some(SdkErrorCode::InvalidEncoding),
-            policy_id: Some(policy.policy_id.clone()),
-            checks_passed: Vec::new(),
-            mock: true,
-        });
-    };
-    let verifier = VerifierPolicy::new(v_pol, v_dom, v_aud, &suites);
-    let binding = PresentedBinding::new(p_pol, p_dom, p_suite, p_aud);
-    let outcome = core_check_policy_binding(&verifier, &binding);
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["policy_binding".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
+        )
     })
 }
 
@@ -671,53 +618,28 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
     }
     budget.charge(&presentation.challenge_id)?;
 
-    let invalid_enc = || VerificationResult {
-        status: VerifierStatus::Invalid,
-        reason: Some(SdkErrorCode::InvalidEncoding),
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed: Vec::new(),
-        mock: true,
+    let invalid_enc = || {
+        gates::result(
+            Outcome::invalid(Reason::InvalidEncoding),
+            Some(&policy.policy_id),
+            &[],
+        )
     };
 
     if store.has_malformed_entry() {
         return Ok(invalid_enc());
     }
-    if !is_safe_int(now)
-        || !is_safe_int(presentation.issued_at)
-        || !is_safe_int(presentation.expires_at)
-        || !is_safe_int(presentation.snapshot_time)
-    {
-        return Ok(invalid_enc());
-    }
-    let (Some(now_inst), Some(iat), Some(exp), Some(snap), Some(cid)) = (
-        Instant::new(now),
-        Instant::new(presentation.issued_at),
-        Instant::new(presentation.expires_at),
-        Instant::new(presentation.snapshot_time),
-        Identifier::new(&presentation.challenge_id),
-    ) else {
-        return Ok(invalid_enc());
-    };
-    let Some(pres) = Presentation::new(iat, exp, snap, cid) else {
+    let Ok((now, decoded)) = decode_freshness(presentation, now) else {
         return Ok(invalid_enc());
     };
     let bridge = ReplayStoreBridge::new(store);
-    let outcome = core_check_freshness(now_inst, &pres, policy.max_snapshot_age, &bridge);
+    let outcome = core_check_freshness(now, &decoded, policy.max_snapshot_age, &bridge);
     bridge.check_available()?;
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        vec!["freshness".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
-    })
+    Ok(gates::result(
+        outcome,
+        Some(&policy.policy_id),
+        &["freshness"],
+    ))
 }
 
 /// Apply one explicit lifecycle event to a state machine instance (`contract.v0.json#lifecycle_apply_event`).
@@ -969,64 +891,32 @@ fn pipeline_inner<S: ReplayStore + ?Sized>(
         }
     }
 
-    let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
-        Identifier::new(&policy.policy_id),
-        Identifier::new(&policy.domain_id),
-        Identifier::new(&policy.audience_id),
-    ) else {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "loaded policy contains empty identifier",
-        ));
-    };
+    let ids = loaded_policy_ids(policy)?;
 
-    let invalid_enc = || VerificationResult {
-        status: VerifierStatus::Invalid,
-        reason: Some(SdkErrorCode::InvalidEncoding),
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed: Vec::new(),
-        mock: true,
+    let invalid_enc = || {
+        gates::result(
+            Outcome::invalid(Reason::InvalidEncoding),
+            Some(&policy.policy_id),
+            &[],
+        )
     };
 
     // 1. Validate version encoding (P06)
-    if !is_safe_int(input.version.major)
-        || input.version.major < 0
-        || !is_safe_int(input.version.minor)
-        || input.version.minor < 0
-    {
-        return Ok(invalid_enc());
-    }
-    let (Ok(msg_major), Ok(msg_minor)) = (
-        u64::try_from(input.version.major),
-        u64::try_from(input.version.minor),
-    ) else {
+    let labels: Vec<&str> = input
+        .version
+        .critical_fields
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let Ok((msg_major, msg_minor, critical)) =
+        decode_message_version(input.version.major, input.version.minor, &labels)
+    else {
         return Ok(invalid_enc());
     };
-    let known: Vec<Identifier<'_>> = handle
-        .known_critical_fields
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let mut critical = Vec::with_capacity(input.version.critical_fields.len());
-    for field in &input.version.critical_fields {
-        let Some(id) = Identifier::new(field.as_str()) else {
-            return Ok(invalid_enc());
-        };
-        critical.push(id);
-    }
+    let known = identifiers(&handle.known_critical_fields);
 
     // 2. Validate policy binding encoding (P02)
-    let suites: Vec<Identifier<'_>> = policy
-        .allowed_suites
-        .iter()
-        .filter_map(|s| Identifier::new(s.as_str()))
-        .collect();
-    let (Some(p_pol), Some(p_dom), Some(p_suite), Some(p_aud)) = (
-        Identifier::new(&input.presented_binding.policy_id),
-        Identifier::new(&input.presented_binding.domain_id),
-        Identifier::new(&input.presented_binding.suite_id),
-        Identifier::new(&input.presented_binding.audience_id),
-    ) else {
+    let Ok(presented_binding) = decode_binding(&input.presented_binding) else {
         return Ok(invalid_enc());
     };
 
@@ -1034,23 +924,7 @@ fn pipeline_inner<S: ReplayStore + ?Sized>(
     if store.has_malformed_entry() {
         return Ok(invalid_enc());
     }
-    if !is_safe_int(input.now)
-        || !is_safe_int(input.presentation.issued_at)
-        || !is_safe_int(input.presentation.expires_at)
-        || !is_safe_int(input.presentation.snapshot_time)
-    {
-        return Ok(invalid_enc());
-    }
-    let (Some(now), Some(iat), Some(exp), Some(snap), Some(cid)) = (
-        Instant::new(input.now),
-        Instant::new(input.presentation.issued_at),
-        Instant::new(input.presentation.expires_at),
-        Instant::new(input.presentation.snapshot_time),
-        Identifier::new(&input.presentation.challenge_id),
-    ) else {
-        return Ok(invalid_enc());
-    };
-    let Some(presentation) = Presentation::new(iat, exp, snap, cid) else {
+    let Ok((now, presentation)) = decode_freshness(&input.presentation, input.now) else {
         return Ok(invalid_enc());
     };
 
@@ -1105,8 +979,8 @@ fn pipeline_inner<S: ReplayStore + ?Sized>(
     let verifier_input = VerifierGateInput {
         local_version: LocalVersion::new(handle.supported_major, &known),
         message_version: MessageVersion::new(msg_major, msg_minor, &critical),
-        verifier_policy: VerifierPolicy::new(v_pol, v_dom, v_aud, &suites),
-        presented_binding: PresentedBinding::new(p_pol, p_dom, p_suite, p_aud),
+        verifier_policy: ids.verifier_policy(),
+        presented_binding,
         now,
         presentation,
         max_snapshot_age: policy.max_snapshot_age,
@@ -1117,33 +991,16 @@ fn pipeline_inner<S: ReplayStore + ?Sized>(
     });
     bridge.check_available()?;
 
-    let status = VerifierStatus::from_core_status(outcome.status);
-    let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
-    let checks_passed = if matches!(status, VerifierStatus::Continue) {
-        let mut passed = vec![
-            "version_gate".to_owned(),
-            "policy_binding".to_owned(),
-            "freshness".to_owned(),
-        ];
-        if !input.lifecycle_traces.is_empty() {
-            passed.push("lifecycle".to_owned());
-        }
-        if provenance.is_some() {
-            passed.push("native_provenance".to_owned());
-        }
-        passed.push("mock_r0_arithmetic".to_owned());
-        passed
-    } else {
-        Vec::new()
-    };
+    let mut passed = vec!["version_gate", "policy_binding", "freshness"];
+    if !input.lifecycle_traces.is_empty() {
+        passed.push("lifecycle");
+    }
+    if provenance.is_some() {
+        passed.push("native_provenance");
+    }
+    passed.push("mock_r0_arithmetic");
 
-    Ok(VerificationResult {
-        status,
-        reason,
-        policy_id: Some(policy.policy_id.clone()),
-        checks_passed,
-        mock: true,
-    })
+    Ok(gates::result(outcome, Some(&policy.policy_id), &passed))
 }
 
 /// Evaluate CR-COM-001 message expiry and evidence retention rules (`CR-COM-retention`, PROVISIONAL).

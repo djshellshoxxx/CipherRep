@@ -148,7 +148,8 @@ var ErrNativeLibrary = errors.New("cipherrep: native library error")
 
 // NativeError reports a fault of the native library, not of the caller's input.
 type NativeError struct {
-	// RC is the negative return code, or the unrecognised numeric value.
+	// RC is the negative return code, the unrecognised numeric value or check bits,
+	// or 0 when the unknown value is a text label.
 	RC int32
 }
 
@@ -613,17 +614,6 @@ func checkSafeInt(v int64, name string) error {
 	return nil
 }
 
-func checkSafeIntEncoding(v int64, name string) error {
-	if v < MinSafeInt || v > MaxSafeInt {
-		return &SDKError{
-			Code:     CodeInvalidEncoding,
-			Category: CategoryInvalidInput,
-			Message:  name + " outside I-JSON safe integer range",
-		}
-	}
-	return nil
-}
-
 func checkSliceLenInt32(n int, name string) error {
 	if n < 0 || int64(n) > math.MaxInt32 {
 		return &SDKError{
@@ -730,7 +720,7 @@ func checksFromMask(mask uint32) ([]string, error) {
 		}
 	}
 	if mask != 0 {
-		return nil, &NativeError{RC: int32(C.CR_ERR_INTERNAL_PANIC)}
+		return nil, &NativeError{RC: int32(mask)}
 	}
 	return labels, nil
 }
@@ -763,6 +753,14 @@ func verificationFromDetail(out *C.cr_verification_detail_t, policy *Policy) (Ve
 		res.PolicyID = &id
 	}
 	return res, nil
+}
+
+func retentionStateFromLabel(label string) (RetentionState, error) {
+	switch st := RetentionState(label); st {
+	case RetentionStateRetained, RetentionStateExpiredPurgeEligible, RetentionStatePurged:
+		return st, nil
+	}
+	return "", &NativeError{}
 }
 
 // readCString reads one string through the cr_policy_id buffer protocol.
@@ -1161,12 +1159,6 @@ func (c *Client) NegotiateVersion(major, minor int64, criticalFields []string) (
 		return VerificationResult{}, err
 	}
 	defer release()
-	if err := checkSafeIntEncoding(major, "major"); err != nil {
-		return VerificationResult{}, err
-	}
-	if err := checkSafeIntEncoding(minor, "minor"); err != nil {
-		return VerificationResult{}, err
-	}
 	critPtr, critCount, freeCrit, err := allocCStrArray(criticalFields, "critical_fields")
 	if err != nil {
 		return VerificationResult{}, err
@@ -1644,7 +1636,10 @@ func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
 	}
 	var statePtr *RetentionState
 	if stateStr != nil {
-		st := RetentionState(*stateStr)
+		st, err := retentionStateFromLabel(*stateStr)
+		if err != nil {
+			return RetentionResult{}, err
+		}
 		statePtr = &st
 	}
 	return RetentionResult{

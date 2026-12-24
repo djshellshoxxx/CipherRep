@@ -146,6 +146,9 @@ pub struct CrVerificationDetail {
     pub checks_passed: u32,
     /// `1` when produced by noncryptographic mock evaluation, `0` otherwise (`bool` in C11).
     pub mock: u8,
+    /// Zeroed on output. Keeps this struct a different size from [`CrVerificationResult`], so
+    /// the `struct_size` check rejects one passed where the other is expected.
+    pub reserved: [u32; 2],
 }
 
 /// Result of [`cr_lifecycle_replay`].
@@ -858,6 +861,7 @@ unsafe fn write_verification_detail_fields(
         ptr::addr_of_mut!((*out).reason).write(reason);
         ptr::addr_of_mut!((*out).checks_passed).write(checks_passed);
         ptr::addr_of_mut!((*out).mock).write(u8::from(mock));
+        ptr::addr_of_mut!((*out).reserved).write([0; 2]);
     }
 }
 

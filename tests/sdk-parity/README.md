@@ -26,5 +26,4 @@ A runner fails on an unknown op or member, and unless the cases it ran plus thos
 No case exercises these.
 
 - Embedded NUL: the Rust facade and WASM accept it inside strings. Python and Go refuse it with `INVALID_ENCODING`, and the C ABI refuses a policy whose identifiers or suites contain it. This change does not decide whether identifiers may contain NUL.
-- Python and Go check that the `negotiate_version` major and minor are in the I-JSON safe range before the native limits run. A call that breaks both gets `INVALID_ENCODING` there and `INVALID_INPUT` from Rust and WASM.
 - Input that a Rust caller cannot construct (an unknown machine, label or record class, or a wrong type) and that is also over the byte limit: WASM can report it as malformed where the C ABI reports the limit.

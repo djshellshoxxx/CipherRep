@@ -204,7 +204,8 @@ class NativeLibraryError(RuntimeError):
     """The native library failed or returned a value this binding does not know.
 
     This reports a library defect or mismatch, not bad caller input, so it is outside the
-    contract error vocabulary and is not a CipherRepError. `rc` is the unexpected number.
+    contract error vocabulary and is not a CipherRepError. `rc` is the unexpected number,
+    or 0 when the unknown value is a text label.
     """
 
     def __init__(self, rc: int, message: str = "") -> None:
@@ -231,15 +232,10 @@ _STATUS_BY_NUM: dict[int, VerifierStatus] = {
 }
 
 
-def _check_safe_int(
-    value: int,
-    field_name: str,
-    *,
-    code: ErrorCode = ErrorCode.INVALID_INPUT,
-) -> int:
+def _check_safe_int(value: int, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (MIN_SAFE_INT <= value <= MAX_SAFE_INT):
         raise InvalidInputError(
-            code,
+            ErrorCode.INVALID_INPUT,
             ErrorCategory.INVALID_INPUT,
             f"{field_name} must be an integer within the I-JSON safe range",
         )
@@ -627,10 +623,11 @@ class _Handle:
         self._free = free
         self._cond = threading.Condition()
         self._in_flight = 0
+        self._closed = False
 
     def _require_ptr(self) -> ctypes.c_void_p:
         ptr = self._ptr
-        if ptr is None:
+        if ptr is None or self._closed:
             raise InvalidInputError(
                 ErrorCode.INVALID_INPUT,
                 ErrorCategory.INVALID_INPUT,
@@ -655,8 +652,11 @@ class _Handle:
     def close(self) -> None:
         """Refuse new calls, wait for calls in flight, then release the native handle."""
         with self._cond:
-            ptr, self._ptr = self._ptr, None
+            self._closed = True
+            # The pointer stays on the object until the wait is over, so that a close()
+            # interrupted here can be retried.
             self._cond.wait_for(lambda: not self._in_flight)
+            ptr, self._ptr = self._ptr, None
         if ptr is not None:
             self._free(ptr)
 
@@ -783,6 +783,13 @@ def _parse_verification_result(
     )
 
 
+def _decode_retention_state(label: str) -> RetentionState:
+    try:
+        return RetentionState(label)
+    except ValueError:
+        raise NativeLibraryError(0, f"libcipherrep_ffi returned an unknown retention state: {label!r}") from None
+
+
 def init(config: ClientConfig, *, library_path: str | Path | None = None) -> ClientHandle:
     """Create a ClientHandle from explicit configuration."""
     major = _check_safe_int(config.supported_major, "supported_major")
@@ -879,8 +886,9 @@ def negotiate_version(
     """Check an incoming protocol version and critical field list."""
     handle._require_ptr()
     lib = handle._lib
-    c_major = _check_safe_int(major, "major", code=ErrorCode.INVALID_ENCODING)
-    c_minor = _check_safe_int(minor, "minor", code=ErrorCode.INVALID_ENCODING)
+    # Unsafe integers go to the library, which applies its limits before rejecting them.
+    c_major = _coerce_i64_or_unsafe(major, "major")
+    c_minor = _coerce_i64_or_unsafe(minor, "minor")
     crit_arr, crit_len, _refs = _make_checked_c_str_array(critical_fields, "critical_fields")
     out = CrVerificationDetail(struct_size=ctypes.sizeof(CrVerificationDetail))
     with handle._borrow() as c_ptr:
@@ -1166,7 +1174,7 @@ def evaluate_retention(handle: ClientHandle, retention_input: RetentionInput) ->
     try:
         _raise_for_rc(lib, rc)
         state_str = consume_utf8_buffer(lib, out.final_state)
-        state = RetentionState(state_str) if state_str is not None else None
+        state = _decode_retention_state(state_str) if state_str is not None else None
         status = _decode_status(out.status)
         reason = _decode_error_code(lib, out.reason) if out.reason != 0 else None
         return RetentionResult(

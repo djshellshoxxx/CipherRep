@@ -115,7 +115,7 @@ export function runP10Inspection({
     } catch (err) {
       if (!(err instanceof SdkError) || !["INVALID_INPUT", "INVALID_ENCODING"].includes(err.code)) throw err;
       return {
-        envelope: buildMockEnvelope({ status: "INVALID", reason: "INVALID_INPUT", authorizesClaim: false, note: err.message }),
+        envelope: buildMockEnvelope({ status: "INVALID", reason: err.code, authorizesClaim: false, note: err.message }),
         stages: stages.map((stage) => ({ ...stage, badgeText: "SKIPPED" })),
       };
     }
@@ -501,6 +501,7 @@ export function initVerifierPanel(container, announce) {
   }
 
   function resetP10Defaults() {
+    markInvalidFields(configInputs, false);
     localMajorInp.value = "1";
     msgMajorInp.value = "1";
     msgMinorInp.value = "0";

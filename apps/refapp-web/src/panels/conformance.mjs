@@ -139,6 +139,10 @@ function validateEnvelopeObject(obj, pathLabel, violations, allowedKeys = ENVELO
     violations.push(`${pathLabel}.authorizesClaim must be false in refapp-mock-v0.`);
   }
 
+  if (Object.hasOwn(obj, "summary") && !isPlainObject(obj.summary)) {
+    violations.push(`${pathLabel}.summary must be a JSON object.`);
+  }
+
   validateKeys(obj, allowedKeys, pathLabel, violations);
   validateGateFields(obj, pathLabel, violations);
 }
@@ -208,6 +212,20 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
   }
 }
 
+// Same rules as verify-bundle: scenario_count is required and equals the scenarios length,
+// the other counts are optional integers within that length.
+function validateBatchCounts(doc, violations) {
+  const length = doc.scenarios.length;
+  if (doc.scenario_count !== length) {
+    violations.push(`root.scenario_count must equal the scenarios length (${length}).`);
+  }
+  for (const key of ["fixture_backed_count", "gap_count"]) {
+    if (Object.hasOwn(doc, key) && !(Number.isSafeInteger(doc[key]) && doc[key] >= 0 && doc[key] <= length)) {
+      violations.push(`root.${key} must be an integer from 0 to ${length}.`);
+    }
+  }
+}
+
 /**
  * Offline fail-closed validator for refapp-mock-v0 JSON bundles
  * (supports Web Studio exported reports, cipherrep-refapp --json --out batches, and single envelopes).
@@ -255,6 +273,7 @@ export function validateMockBundle(input) {
     if (!Array.isArray(doc.scenarios) || doc.scenarios.length === 0) {
       violations.push("root.scenarios must be a non-empty array when present.");
     } else {
+      validateBatchCounts(doc, violations);
       doc.scenarios.forEach((item, index) => {
         envelopeCount++;
         const itemPath = `root.scenarios[${index}]`;

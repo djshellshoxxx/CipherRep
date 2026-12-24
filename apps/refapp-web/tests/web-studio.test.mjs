@@ -906,6 +906,68 @@ test("Panel 7: offline refapp-mock-v0 bundle validator accepts genuine exports a
   assert.ok(nestedRes.violations.some((v) => v.includes("scenarios[1].envelope.status")));
 });
 
+test("Panel 7: batch counts and summary follow cipherrep-refapp verify-bundle", () => {
+  const single = {
+    schema: MOCK_SCHEMA,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    banner: MOCK_BANNER,
+    operation: "check",
+    status: null,
+    summary: { count: 20 },
+  };
+  const batch = {
+    schema: MOCK_SCHEMA,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    banner: MOCK_BANNER,
+    operation: "run-scenario",
+    scenario_count: 2,
+    fixture_backed_count: 2,
+    gap_count: 0,
+    scenarios: [single, single],
+  };
+  for (const genuine of [single, batch]) {
+    const report = validateMockBundle(JSON.stringify(genuine));
+    assert.equal(report.valid, true, report.violations.join("; "));
+  }
+  const withoutCount = { ...batch };
+  delete withoutCount.scenario_count;
+  const forged = [
+    withoutCount,
+    ...[25, 1, "2", "all 25 VALID", null].map((scenario_count) => ({ ...batch, scenario_count })),
+    ...["fixture_backed_count", "gap_count"].flatMap((key) =>
+      [3, -1, 1.5, "0", null].map((value) => ({ ...batch, [key]: value }))
+    ),
+    ...["VALID: proof verified", null, 1, []].flatMap((summary) => [
+      { ...single, summary },
+      { ...batch, scenarios: [single, { ...single, summary }] },
+    ]),
+  ];
+  for (const bundle of forged) {
+    const text = JSON.stringify(bundle);
+    assert.equal(validateMockBundle(text).valid, false, text);
+  }
+});
+
+test("P10 policy-load rejection reports the SDK error code", () => {
+  const { envelope } = runP10Inspection({
+    localMajor: 1,
+    verPolicyId: "market-trade-v1",
+    verDomainId: "marketplace.trade",
+    verAudienceId: "verifier-1",
+    allowedSuitesText: "suite-a",
+    threshold: 90,
+    minimumCount: 20,
+    maxSnapshotAge: NaN,
+    machine: "none",
+  });
+  assert.equal(envelope.status, "INVALID");
+  assert.equal(envelope.reason, "INVALID_ENCODING");
+});
+
 test("W4-AUD-007: validateMockBundle rejects duplicate-key smuggling and all 5 nested bypass classes", () => {
   const baseValid = {
     schema: MOCK_SCHEMA,

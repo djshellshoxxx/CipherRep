@@ -68,6 +68,19 @@ const BLOCKED_CAPABILITIES: &[&str] = &[
 /// Blockers for cryptographic operations (`verify_presentation`, `validate_credential`).
 pub const CRYPTO_BLOCKERS: &[&str] = &["D3", "D4"];
 
+/// Every member name a policy document may carry. Unknown names are rejected so a
+/// misspelled or unsupported constraint is never silently left unenforced.
+const POLICY_MEMBERS: [&str; 8] = [
+    "policy_id",
+    "domain_id",
+    "audience_id",
+    "allowed_suites",
+    "threshold",
+    "minimum_count",
+    "max_snapshot_age",
+    "protocol_major",
+];
+
 /// Create a verifier client handle from explicit configuration.
 ///
 /// No global state, environment variables, clock, or storage are read implicitly.
@@ -282,11 +295,13 @@ pub fn load_policy_document(
 /// - `protocol_major`: exact non-negative integer; if present and not equal to
 ///   `handle.supported_major()`, returns [`SdkErrorCode::UnsupportedVersion`].
 ///
+/// Any other member is rejected.
+///
 /// # Errors
 /// - [`SdkErrorCode::InvalidEncoding`] on invalid JSON, UTF-8 BOM, duplicate object keys,
 ///   non-object top-level, float/unsafe-integer literals, or wrong field types.
-/// - [`SdkErrorCode::InvalidInput`] on empty IDs, size/list limit overflow, or out-of-range
-///   `threshold` / `minimum_count` / `max_snapshot_age`.
+/// - [`SdkErrorCode::InvalidInput`] on unrecognized members, empty IDs, size/list limit
+///   overflow, or out-of-range `threshold` / `minimum_count` / `max_snapshot_age`.
 /// - [`SdkErrorCode::UnsupportedVersion`] if optional `protocol_major` disagrees with `handle`.
 pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHandle, SdkError> {
     if policy_json.len() > handle.max_input_bytes {
@@ -305,6 +320,12 @@ pub fn load_policy(handle: &ClientHandle, policy_json: &str) -> Result<PolicyHan
         return Err(SdkError::new(
             SdkErrorCode::InvalidEncoding,
             "policy document top-level value must be a JSON object",
+        ));
+    }
+    if !doc.has_only_keys(&POLICY_MEMBERS) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "policy document contains an unrecognized member",
         ));
     }
 

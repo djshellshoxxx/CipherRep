@@ -1038,3 +1038,40 @@ fn evaluate_pipeline_rejects_empty_seen_challenges_and_validates_ratings_before_
     assert_eq!(err_b15.code(), SdkErrorCode::CapabilityUnavailable);
     assert_eq!(err_b15.blockers(), &["B15"]);
 }
+
+#[test]
+fn load_policy_rejects_unrecognized_members() {
+    let handle = init(default_config()).unwrap();
+    let with = |extra: &str| {
+        let base = sample_policy_json().trim_end().trim_end_matches('}');
+        format!("{base}, {extra}}}")
+    };
+    for extra in [
+        r#""accepted_issuers": ["issuer-1"]"#,
+        r#""revocation_policy": "required""#,
+        r#""critical": ["future-ext"]"#,
+        r#""treshold": 100"#,
+    ] {
+        let err = load_policy(&handle, &with(extra)).unwrap_err();
+        assert_eq!(err.code(), SdkErrorCode::InvalidInput, "{extra}");
+    }
+
+    // All eight members, and the seven required ones without protocol_major.
+    assert!(load_policy(&handle, sample_policy_json()).is_ok());
+    let seven = sample_policy_json().replace(",\n        \"protocol_major\": 1", "");
+    assert!(!seven.contains("protocol_major"));
+    assert!(load_policy(&handle, &seven).is_ok());
+
+    // Duplicate keys still fail strict parsing; the member check precedes protocol_major.
+    let dup = with(r#""treshold": 1, "treshold": 2"#);
+    assert_eq!(
+        load_policy(&handle, &dup).unwrap_err().code(),
+        SdkErrorCode::InvalidEncoding
+    );
+    let wrong_major =
+        with(r#""critical": []"#).replace(r#""protocol_major": 1"#, r#""protocol_major": 2"#);
+    assert_eq!(
+        load_policy(&handle, &wrong_major).unwrap_err().code(),
+        SdkErrorCode::InvalidInput
+    );
+}

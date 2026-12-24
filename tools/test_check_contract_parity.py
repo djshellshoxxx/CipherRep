@@ -122,6 +122,31 @@ class ParityFixture(unittest.TestCase):
         self.assertFinding("missing declaration for extraOp")
         self.assertFinding("public name extraOp is not in symbols")
 
+    def append(self, rel, text):
+        p = self.root / rel
+        p.write_text(p.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def test_wasm_const_and_let_function_exports_fail(self):
+        self.append(MJS, "\nexport const sneakyConst = () => 1;\nexport let sneakyLet = function () {};\n")
+        self.assertFinding("public name sneakyConst is not in symbols")
+        self.assertFinding("public name sneakyLet is not in symbols")
+
+    def test_wasm_star_export_fails(self):
+        self.append(MJS, "\nexport * from './extra.mjs';\n")
+        self.assertFinding("`export *` hides the exported names")
+
+    def test_imported_name_in_python_all_fails(self):
+        self.mutate(PY, '    "lifecycle_replay",\n', '    "lifecycle_replay",\n    "sneaky_verify",\n')
+        self.assertFinding("public name sneaky_verify is not in symbols")
+
+    def test_unlisted_inline_rust_module_fails(self):
+        self.append(LIB, "\npub mod extra { pub fn sneaky_verify() {} }\n")
+        self.assertFinding("inline pub mod extra is not listed")
+
+    def test_listed_inline_rust_module_with_new_content_fails(self):
+        self.mutate(LIB, "parse_strict_json};", "parse_strict_json};\n    pub fn sneaky_verify() {}")
+        self.assertFinding("inline pub mod strict_json is not listed")
+
     def test_empty_extraction_fails(self):
         (self.root / "sdk/evm/ICipherRepVerifier.sol").write_text("", encoding="utf-8")
         self.assertFinding("no public names extracted for evm")

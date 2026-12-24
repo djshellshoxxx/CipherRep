@@ -9,6 +9,8 @@ only; it does not compare parameter or result shapes.
 lists the other public names per target. Findings:
   * a declared name is not in the binding's source
   * a public name in the source is in neither list, or a name is in both
+  * lib.rs has an inline `pub mod` that RUST_INLINE_MODS does not list with that body
+  * index.mjs has an `export *`, whose names are not read
   * an operation has no rust symbol
   * a target doc row says "not implemented" for an operation with a symbol, or does not
     say it for an operation without one (the evm stub is not checked for this)
@@ -37,6 +39,10 @@ WASM_JS = "sdk/wasm-ts/src/index.mjs"
 WASM_DTS = "sdk/wasm-ts/src/index.d.ts"
 EVM_SOL = "sdk/evm/ICipherRepVerifier.sol"
 RUNNER = "crates/cipherrep-refapp/src/runner.rs"
+# Inline public modules of lib.rs that are outside the contract, with the whole body each may have.
+RUST_INLINE_MODS = {
+    "strict_json": "pub use crate::json::{JsonValue as StrictJson, parse_strict_json};",
+}
 
 
 def _load_validator():
@@ -62,6 +68,16 @@ def strip_comments(text):
     return re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)
 
 
+def block_body(text, start):
+    """Text between the brace that ends just before start and its match."""
+    depth = 1
+    for i in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if not depth:
+            return text[start:i]
+    return text[start:]
+
+
 def rust_names(root, findings):
     text = read(root, RUST_LIB, findings)
     # Column 0 only: methods are wrappers around these free functions.
@@ -72,6 +88,12 @@ def rust_names(root, findings):
             name = leaf.split(" as ")[-1].split("::")[-1].strip()
             if re.fullmatch(r"[a-z_]\w*", name):
                 names.add(name)
+    code = strip_comments(text)
+    for m in re.finditer(r"^(?:#\[[^\]]*\]\s*)*pub mod (\w+)\s*\{", code, re.M):
+        body = " ".join(block_body(code, m.end()).split())
+        if RUST_INLINE_MODS.get(m[1]) != body:
+            findings.append(f"{RUST_LIB}: inline pub mod {m[1]} is not listed in RUST_INLINE_MODS"
+                            " with this body")
     return names
 
 
@@ -102,7 +124,8 @@ def python_names(root, findings):
             exported = set(ast.literal_eval(node.value))
     for name in sorted(names - exported):
         findings.append(f"{PYTHON_INIT}: public function {name} is not in __all__")
-    return names
+    # An imported or assigned name is public too. Lower case marks a function.
+    return names | {name for name in exported if name[:1].islower()}
 
 
 def go_names(root, findings):
@@ -117,15 +140,20 @@ def go_names(root, findings):
 
 def wasm_names(root, findings):
     declared = r"^export (?:declare )?(?:async )?function (\w+)"
+    # Lower case marks a function value; constants start upper case.
+    variable = r"^export (?:declare )?(?:const|let|var) ([a-z]\w*)"
     js = strip_comments(read(root, WASM_JS, findings))
-    names = set(re.findall(declared, js, re.M))
+    names = set(re.findall(declared, js, re.M)) | set(re.findall(variable, js, re.M))
+    if re.search(r"^export\s*\*", js, re.M):
+        findings.append(f"{WASM_JS}: `export *` hides the exported names; list them")
     for body in re.findall(r"^export \{([^}]*)\}", js, re.M):
         for leaf in body.split(","):
             name = leaf.split(" as ")[-1].strip()
             # Functions are camelCase; classes and constants start upper case.
             if name[:1].islower():
                 names.add(name)
-    types = set(re.findall(declared, strip_comments(read(root, WASM_DTS, findings)), re.M))
+    dts = strip_comments(read(root, WASM_DTS, findings))
+    types = set(re.findall(declared, dts, re.M)) | set(re.findall(variable, dts, re.M))
     for name in sorted(names - types):
         findings.append(f"{WASM_DTS}: missing declaration for {name}")
     for name in sorted(types - names):

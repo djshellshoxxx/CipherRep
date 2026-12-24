@@ -1,0 +1,9 @@
+{
+  "policy_id": "example-policy-v1",
+  "domain_id": "example.trade",
+  "audience_id": "example-verifier",
+  "allowed_suites": ["example-mock-suite"],
+  "threshold": 90,
+  "minimum_count": 3,
+  "max_snapshot_age": 100
+}

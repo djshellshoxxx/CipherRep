@@ -70,6 +70,7 @@ Usability findings of an outside-user test of the SDKs, the CLI and the Studio. 
 | Lane | Scope | Exclusively owned files | Depends on | State |
 |---|---|---|---|---|
 | sdk | First program guide, policy error text, TypeScript load errors and types | `sdk`, `crates/cipherrep-sdk`, `examples/README.md` | round 4 | integrated |
+| inputs | Inputs that silently weakened a check: one-shot iterators, a handle of the other kind, NaN and Infinity | `sdk`, `apps/refapp-web`, after their lanes were integrated | sdk, studio | integrated |
 | cli | Checked output and arguments, example inputs, help text | `crates/cipherrep-refapp` except the Studio export test, `crates/cipherrep-conformance` | round 4 | integrated |
 | studio | Results in view, pending gates as in the CLI, named rating errors | `apps/refapp-web`, `crates/cipherrep-refapp/tests/studio_export.rs` and its sample | round 4 | integrated |
 | security | Privacy leakage matrix, status of old findings | `security` | round 4 | integrated |

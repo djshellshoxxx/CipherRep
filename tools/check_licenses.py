@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """License and notice consistency checker (stdlib only).
 
-Inputs: `cargo metadata --format-version 1 --locked` (or --metadata-json FILE), Cargo.lock,
-THIRD-PARTY-NOTICES.md, tools/license-policy.json.
+Inputs: `cargo metadata --all-features --format-version 1 --locked` (or --metadata-json FILE),
+Cargo.lock, THIRD-PARTY-NOTICES.md, tools/license-policy.json.
 
 Rules:
   - Every external package's SPDX expression must be satisfiable from the allowlist:
@@ -15,7 +15,11 @@ Rules:
     THIRD-PARTY-NOTICES.md (NOT LISTED / STALE NOTICE VERSION fail). Notice rows for
     packages not in Cargo.lock fail (STALE notice row).
 
-Usage: check_licenses.py [--metadata-json FILE] [--lock FILE] [--notices FILE] [--policy FILE]
+With --legacy-slash-or, Cargo's old 'A/B' form is read as 'A OR B' and a NOTE is printed for each
+such package. Without the flag it stays unparseable.
+
+Usage: check_licenses.py [--manifest-path FILE | --metadata-json FILE] [--lock FILE]
+                         [--notices FILE] [--policy FILE] [--legacy-slash-or]
 Exit: 0 pass (owner decisions may be listed); 1 failures; 2 setup error.
 """
 import argparse
@@ -32,6 +36,7 @@ DEFAULT_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 DEFAULT_POLICY = ROOT / "tools" / "license-policy.json"
 TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
 BOOL_OPS = {"AND", "OR"}
+LEGACY_SLASH_RE = re.compile(r"[A-Za-z0-9.+-]+(/[A-Za-z0-9.+-]+)+")
 
 
 class Fatal(Exception):
@@ -164,8 +169,10 @@ def lock_external(lock_doc):
 
 # ---- core check ------------------------------------------------------------------------
 
-def check(meta, lock_doc, notice_rows, policy):
-    """Return (failures, owner_decisions, info). Pure: no I/O."""
+def check(meta, lock_doc, notice_rows, policy, legacy_slash_notes=None):
+    """Return (failures, owner_decisions, info). Pure: no I/O.
+
+    Passing a list as legacy_slash_notes enables the 'A/B' reading and collects one note per use."""
     failures, owner, info = [], [], []
     allow = policy["allowlist"]
     ws = set(meta["workspace_members"])
@@ -192,8 +199,12 @@ def check(meta, lock_doc, notice_rows, policy):
         if not lic:
             failures.append(f"NEEDS-OWNER-REVIEW {name} {version}: missing license")
             continue
+        expr = lic
+        if legacy_slash_notes is not None and LEGACY_SLASH_RE.fullmatch(lic):
+            expr = lic.replace("/", " OR ")
+            legacy_slash_notes.append(f"{name} {version}: legacy {lic!r} read as {expr!r}")
         try:
-            ok, bad = evaluate(lic, allow)
+            ok, bad = evaluate(expr, allow)
         except ValueError as e:
             failures.append(f"NEEDS-OWNER-REVIEW {name} {version}: {lic!r} unparseable ({e})")
             continue
@@ -226,15 +237,17 @@ def check(meta, lock_doc, notice_rows, policy):
 
 # ---- CLI -------------------------------------------------------------------------------
 
-def load_metadata(path):
+def load_metadata(path, manifest_path=None):
     if path:
         try:
             return json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise Fatal(f"cannot read metadata {path}: {e}")
     try:
-        proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"],
-                              cwd=str(ROOT), capture_output=True, text=True, check=False)
+        cmd = ["cargo", "metadata", "--all-features", "--format-version", "1", "--locked"]
+        if manifest_path:
+            cmd += ["--manifest-path", str(manifest_path)]
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
     except OSError as e:
         raise Fatal(f"cannot run cargo: {e}")
     if proc.returncode != 0:
@@ -245,12 +258,14 @@ def load_metadata(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="License and THIRD-PARTY-NOTICES consistency checker.")
     ap.add_argument("--metadata-json", help="cargo metadata JSON (default: cargo metadata --locked)")
+    ap.add_argument("--manifest-path", help="Cargo.toml to resolve (default: the root workspace)")
+    ap.add_argument("--legacy-slash-or", action="store_true", help="read 'A/B' licenses as 'A OR B'")
     ap.add_argument("--lock", default=str(DEFAULT_LOCK))
     ap.add_argument("--notices", default=str(DEFAULT_NOTICES))
     ap.add_argument("--policy", default=str(DEFAULT_POLICY))
     args = ap.parse_args(argv)
     try:
-        meta = load_metadata(args.metadata_json)
+        meta = load_metadata(args.metadata_json, args.manifest_path)
         try:
             lock_doc = tomllib.loads(Path(args.lock).read_text(encoding="utf-8"))
             policy = json.loads(Path(args.policy).read_text(encoding="utf-8"))
@@ -262,7 +277,10 @@ def main(argv=None):
     except Fatal as e:
         print(f"check_licenses.py: {e}", file=sys.stderr)
         return 2
-    failures, owner, info = check(meta, lock_doc, notices, policy)
+    slash_notes = [] if args.legacy_slash_or else None
+    failures, owner, info = check(meta, lock_doc, notices, policy, slash_notes)
+    for line in slash_notes or []:
+        print(f"NOTE {line}")
     for line in info:
         print(f"OK {line}")
     for line in owner:

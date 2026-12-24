@@ -23,8 +23,8 @@ workspace (which intentionally omits all repo files outside the 5 extracted crat
 `cipherrep-sdk` runs:
   - `cargo build --workspace --locked --offline`
   - `cargo test --workspace --locked --offline --lib`
-  - `cargo test -p cipherrep-sdk --locked --offline --test sdk_contract -- --skip ...`
-    (all repo-independent contract tests).
+  - `cargo test -p cipherrep-sdk --locked --offline --test <each file> -- --skip ...`
+    for every `tests/*.rs` except SDK_REPO_DEPENDENT_TEST_FILES, which read repo fixtures.
 
 Exit codes: 0 pass; 1 isolation/dependency/build/test failure; 2 setup/usage error.
 """
@@ -69,6 +69,10 @@ SDK_REPO_DEPENDENT_TESTS = (
     "error_model_matches_contract_v0_json_verbatim",
     "conformance_run_matches_all_166_checked_in_fixtures",
 )
+
+# SDK integration test files that read repo-level fixtures as a whole; they run in the normal
+# workspace test step, not in the extracted workspace.
+SDK_REPO_DEPENDENT_TEST_FILES = ("typed_fixture_parity",)
 
 TEST_SUMMARY_RE = re.compile(
     r"test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
@@ -332,27 +336,28 @@ def verify_target(root: Path, target: str) -> dict[str, object]:
             )
             lib_p, lib_f, lib_ign = _parse_test_counts(lib_proc.stdout + lib_proc.stderr, f"{target} --lib")
 
-            int_cmd = [
-                "cargo",
-                "test",
-                "-p",
-                "cipherrep-sdk",
-                "--locked",
-                "--offline",
-                "--test",
-                "sdk_contract",
-                "--",
-            ]
+            # Every integration test file, so that new ones are picked up.
+            names = sorted(
+                p.stem
+                for p in (crates_dir / target / "tests").glob("*.rs")
+                if p.stem not in SDK_REPO_DEPENDENT_TEST_FILES
+            )
+            if "sdk_contract" not in names:
+                raise IsolationFailure(f"{target}: tests/sdk_contract.rs is missing (fail closed)")
+            int_cmd = ["cargo", "test", "-p", target, "--locked", "--offline"]
+            for name in names:
+                int_cmd.extend(["--test", name])
+            int_cmd.append("--")
             for skipped in SDK_REPO_DEPENDENT_TESTS:
                 int_cmd.extend(["--skip", skipped])
-            int_proc = _run_cargo(int_cmd, iso_root, f"{target} sdk_contract tests")
+            int_proc = _run_cargo(int_cmd, iso_root, f"{target} integration tests")
             int_p, int_f, int_ign = _parse_test_counts(
-                int_proc.stdout + int_proc.stderr, f"{target} sdk_contract"
+                int_proc.stdout + int_proc.stderr, f"{target} integration"
             )
             return {
                 "target": target,
                 "closure": list(closure),
-                "mode": "build + --lib + sdk_contract (skipping 2 repo-fixture tests)",
+                "mode": f"build + --lib + {','.join(names)} (skipping 2 repo-fixture tests)",
                 "passed": lib_p + int_p,
                 "failed": lib_f + int_f,
                 "ignored": lib_ign + int_ign,

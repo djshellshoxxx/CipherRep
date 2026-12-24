@@ -70,11 +70,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
       - name: Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
       - name: Compare
@@ -112,10 +112,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Validate docs
@@ -168,10 +168,10 @@ class ChecksOnTemplates(unittest.TestCase):
         self.assertTrue(any(needle in f for f in found), "no finding mentions %r: %r" % (needle, found))
 
     def test_third_party_action_rejected(self):
-        self.assert_violation(RUST_WF, "actions/cache@v4", "someone/cache@v4", "allowlist")
+        self.assert_violation(RUST_WF, "actions/cache@v6", "someone/cache@v4", "allowlist")
 
     def test_unpinned_or_local_action_rejected(self):
-        self.assert_violation(RUST_WF, "actions/checkout@v4", "./local-action", "allowlist", count=1)
+        self.assert_violation(RUST_WF, "actions/checkout@v7", "./local-action", "allowlist", count=1)
 
     def test_missing_permissions_rejected(self):
         self.assert_violation(RUST_WF, "permissions:\n  contents: read\n\n", "", "permissions")
@@ -222,8 +222,8 @@ class ChecksOnTemplates(unittest.TestCase):
         self.assert_violation(RUST_WF, "  pull_request:\n    paths:", "  release:\n  pull_request:\n    paths:", "trigger")
 
     def test_uses_and_run_together_rejected(self):
-        self.assert_violation(RUST_WF, "      - uses: actions/checkout@v4\n",
-                              "      - uses: actions/checkout@v4\n        run: echo hi\n",
+        self.assert_violation(RUST_WF, "      - uses: actions/checkout@v7\n",
+                              "      - uses: actions/checkout@v7\n        run: echo hi\n",
                               "exactly one", count=1)
 
     def test_duplicate_key_in_workflow_rejected(self):
@@ -255,6 +255,86 @@ class ChecksOnTemplates(unittest.TestCase):
             self.assertTrue(any("docs-validation.yml" in f and "missing" in f for f in found), found)
 
 
+class SafetyRuleTests(unittest.TestCase):
+    CACHE_PATH = "            ~/.cargo/registry\n"
+    TEST_STEP = "      - name: Test\n"
+
+    def assert_finding(self, text, needle):
+        found = findings_for(text)
+        self.assertTrue(any(needle in f for f in found), "no finding mentions %r: %r" % (needle, found))
+
+    def plant(self, old, new):
+        self.assertIn(old, RUST_WF)
+        return RUST_WF.replace(old, new, 1)
+
+    def test_cache_of_build_tree_rejected(self):
+        for entry in ("target", "target/", "crates/x/target/release", "**/target", ".", "./", "~", "~/**",
+                      "${{ github.workspace }}", "$GITHUB_WORKSPACE"):
+            with self.subTest(entry=entry):
+                self.assert_finding(self.plant(self.CACHE_PATH, "            %s\n" % entry), "build tree")
+
+    def test_continue_on_error_rejected(self):
+        self.assert_finding(self.plant(self.TEST_STEP, self.TEST_STEP + "        continue-on-error: true\n"),
+                            "continue-on-error")
+        self.assert_finding(self.plant("  rust:\n", "  rust:\n    continue-on-error: true\n"), "continue-on-error")
+
+    def test_conditions_rejected_except_cache_hit(self):
+        self.assert_finding(self.plant("  rust:\n", "  rust:\n    if: false\n"), "job-level if")
+        for cond in ("false", "steps.a.outputs.cache-hit != 'true' && false", "steps.a.outputs.cache-hit == 'true'"):
+            with self.subTest(cond=cond):
+                text = self.plant(self.TEST_STEP, self.TEST_STEP + "        if: %s\n" % cond)
+                self.assert_finding(text, "cache-hit check")
+        ok = self.plant(self.TEST_STEP, self.TEST_STEP + "        if: steps.a.outputs.cache-hit != 'true'\n")
+        self.assertEqual(findings_for(ok), [])
+
+    def test_build_tree_artifact_rejected(self):
+        upload = ("      - uses: actions/upload-artifact@v7\n        with:\n          path: %s\n"
+                  "  cross-eval:\n")
+        for path, clean in (("target/release/cipherrep-conformance", True), ("target/release", False),
+                            ("target", False), (".", False)):
+            with self.subTest(path=path):
+                found = findings_for(self.plant("  cross-eval:\n", upload % path))
+                self.assertEqual(found == [], clean, found)
+
+    def test_bindgen_version_mismatch_rejected(self):
+        version = cw.bindgen_version()
+        self.assertIsNotNone(version)
+        step = ('      - uses: actions/cache@v6\n        with:\n          path: ~/.wasm-bindgen\n'
+                '          key: "wasm-bindgen-cli-%s"\n'
+                '      - run: cargo install wasm-bindgen-cli --version %s --locked\n  cross-eval:\n')
+        self.assertEqual(findings_for(self.plant("  cross-eval:\n", step % (version, version))), [])
+        self.assert_finding(self.plant("  cross-eval:\n", step % ("0.0.1", version)), "cache key")
+        self.assert_finding(self.plant("  cross-eval:\n", step % (version, "0.0.1")), "install must use")
+
+
+class RepoCheckTests(unittest.TestCase):
+    def make_root(self, root, pin="0.2.0"):
+        files = {
+            "tools/build_wasm.py": 'BINDGEN_VERSION = "0.2.0"\n',
+            "tools/test_example.py": "",
+            "apps/demo/tests/demo.test.mjs": "",
+            "crates/cipherrep-wasm/Cargo.toml": 'wasm-bindgen = "=%s"\n' % pin,
+        }
+        for rel, text in files.items():
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def test_unreferenced_test_files_and_pin_drift(self):
+        step = ("      - run: |\n          python3 tools/test_example.py\n"
+                "          node --test apps/demo/tests/demo.test.mjs\n"
+                "          cargo install wasm-bindgen-cli --version 0.2.0\n")
+        with tempfile.TemporaryDirectory() as root:
+            self.make_root(root)
+            self.assertEqual(cw.check_repo(root, [DOCS_WF + step]), [])
+            found = cw.check_repo(root, [DOCS_WF + step.replace("python3 tools", "# tools")])
+            self.assertEqual(found, ["tools/test_example.py: test file is not run by any workflow step"])
+            self.make_root(root, pin="0.3.0")
+            found = cw.check_repo(root, [DOCS_WF + step])
+            self.assertTrue(any("does not match" in f for f in found), found)
+
+
 class RealAndCliTests(unittest.TestCase):
     def test_real_workflows_pass(self):
         self.assertEqual(cw.check_dir(os.path.join(ROOT, ".github", "workflows")), [])
@@ -272,6 +352,9 @@ class RealAndCliTests(unittest.TestCase):
         self.assertIn("tools/check_isolated_modules.py", rust_runs)
         self.assertIn("tools/test_check_isolated_modules.py", rust_runs)
         self.assertIn("tools/test_fuzz_differential.py", rust_runs)
+        self.assertIn("tools/test_check_licenses.py", rust_runs)
+        self.assertIn("tools/check_experimental.py", rust_runs)
+        self.assertIn("cargo doc --workspace --no-deps --locked", rust_runs)
         cross_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["cross-eval"]["steps"])
         self.assertIn("tools/fuzz_differential.py --cases 300", cross_runs)
         native_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["native-sdks"]["steps"])
@@ -282,7 +365,7 @@ class RealAndCliTests(unittest.TestCase):
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:
-            for d, rust in ((good, RUST_WF), (bad, RUST_WF.replace("actions/cache@v4", "x/cache@v4"))):
+            for d, rust in ((good, RUST_WF), (bad, RUST_WF.replace("actions/cache@v6", "x/cache@v4"))):
                 with open(os.path.join(d, "rust-ci.yml"), "w", encoding="utf-8") as f:
                     f.write(rust)
                 with open(os.path.join(d, "docs-validation.yml"), "w", encoding="utf-8") as f:

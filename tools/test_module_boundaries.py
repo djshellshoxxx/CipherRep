@@ -462,6 +462,62 @@ class SourceScanS1AndS2Tests(unittest.TestCase):
         rc_ok, out_ok = self._run_ws(ws_ok)
         self.assertEqual(rc_ok, 0, out_ok)
 
+    def _scan_reputation(self, src):
+        ws = self._make_ws_tree()
+        (ws / "crates" / "cipherrep-reputation" / "src" / "lib.rs").write_text(src, encoding="utf-8")
+        return self._run_ws(ws)
+
+    def test_cfg_test_on_non_item_does_not_exempt_following_code(self):
+        leak = 'pub fn p() { let _ = std::fs::read("a"); }\n'
+        heads = {
+            "last field": "pub struct S { a: u8, #[cfg(test)] b: u8 }\n",
+            "field": "pub struct S { #[cfg(test)] b: Option<u8>, a: u8 }\n",
+            "keyword-named field": "pub struct S { #[cfg(test)] union: u8 }\n",
+            "variant": "pub enum E { A, #[cfg(test)] B }\n",
+            "tuple variant": "pub enum E { #[cfg(test)] B(u8), A }\n",
+            "match arm": "pub fn m(x: u8) -> u8 { match x { #[cfg(test)] 1 => 2, _ => 0 } }\n",
+            "last generic parameter": "pub fn g<#[cfg(test)] T>() {}\n",
+        }
+        for label, head in heads.items():
+            with self.subTest(label=label):
+                rc, out = self._scan_reputation(head + leak)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("std::fs", out)
+
+    def test_cfg_test_items_with_commas_stay_exempt(self):
+        body = '{ let _ = std::fs::read("a"); }\n'
+        for head in (
+            "#[cfg(test)]\nfn f<A, B>() ",
+            "#[cfg(test)]\npub(crate) fn f<A>() -> u8 where A: Copy, A: Clone ",
+            "#[cfg(test)]\nimpl<A, B> S<A, B> ",
+        ):
+            with self.subTest(head=head):
+                rc, out = self._scan_reputation(head + body)
+                self.assertEqual(rc, 0, out)
+
+    def test_s2_self_imports_of_io_and_time_are_caught(self):
+        cases = (
+            "use std::io::{self, Write};\n",
+            "use std::{io::{self}};\n",
+            "use std::time::{self};\n",
+            "use std::{fmt, time::{self as clock}};\n",
+        )
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                rc, out = self._scan_reputation(src)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL S2", out)
+        rc, out = self._scan_reputation("use std::io::{Error, fmt_adapter::{self}};\n")
+        self.assertEqual(rc, 0, out)
+
+    def test_s2_catches_every_path_probe(self):
+        for method in ("is_file", "is_dir", "is_symlink", "read_link"):
+            with self.subTest(method=method):
+                rc, out = self._scan_reputation(
+                    'use std::path::Path;\npub fn f() { let _ = Path::new("a").%s(); }\n' % method)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("filesystem probe", out)
+
     def test_w4_aud_009_raw_identifiers_are_caught_in_s1_and_s2(self):
         s2_cases = [
             "pub fn f() { let _ = std::r#fs::read_to_string(\"a\"); }\n",

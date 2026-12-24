@@ -57,24 +57,37 @@ function translate(action) {
   }
 }
 
-// The members Rust may find absent (crates/cipherrep-wasm). An absent one skips its check.
-const OPTIONAL = ['knownCriticalFields', 'lifecycleTraces', 'readAt', 'ttl'];
+// The members Rust may find missing, by operation and by the member that holds them ('' is the
+// request itself).
+const OPTIONAL = {
+  init: new Map([['', 'knownCriticalFields']]),
+  evaluatePipeline: new Map([['input', 'lifecycleTraces']]),
+  evaluateRetention: new Map([['', 'readAt'], ['policy', 'ttl']]),
+};
 
-// JSON leaves out functions and members that are not own, and writes NaN, Infinity and an invalid
-// date as null, which reads as absent. An optional member is therefore copied in, and a value that
-// JSON cannot carry is sent as false: no request member is a boolean, so Rust refuses it.
-function keepMeaning(key, value) {
-  const plain = value instanceof Number ? value.valueOf() : value;
-  if (typeof plain === 'function' || typeof plain === 'symbol') return OPTIONAL.includes(key) ? false : undefined;
-  if (typeof plain === 'number') return Number.isFinite(plain) ? plain : false;
-  if (plain === null) return this[key] === null ? null : false;
-  if (typeof plain !== 'object' || Array.isArray(plain)) return plain;
-  const left = OPTIONAL.filter((name) => name in plain && !Object.prototype.propertyIsEnumerable.call(plain, name));
-  return left.length ? { ...plain, ...Object.fromEntries(left.map((name) => [name, plain[name]])) } : plain;
+// Rust reads a missing or null optional member as "not given" and skips its check. JSON drops a
+// function and a member that is not own, and writes NaN and an invalid date as null. So these
+// members are copied in, and a value that JSON would lose is sent as false, which Rust refuses.
+function withOptional(object, name) {
+  if (object === null || typeof object !== 'object' || Array.isArray(object)) return object;
+  const value = object[name];
+  if (value === undefined) return object;
+  const lost = value !== null && (JSON.stringify(value) ?? 'null') === 'null';
+  return { ...object, [name]: lost ? false : value };
 }
 
-function encode(value) {
-  try { return JSON.stringify(value, keepMeaning) ?? 'null'; }
+function encode(request, operation) {
+  const places = OPTIONAL[operation];
+  let top;
+  // JSON.stringify calls this with the request first, and after any toJSON method.
+  function carry(key, value) {
+    const first = top === undefined;
+    const name = first || this === top ? places.get(key) : undefined;
+    const sent = name === undefined ? value : withOptional(value, name);
+    if (first) top = sent;
+    return sent;
+  }
+  try { return JSON.stringify(request, places && carry) ?? 'null'; }
   catch { throw sdkError('INVALID_INPUT', 'request cannot be represented by the binding transport'); }
 }
 
@@ -129,7 +142,7 @@ export class PolicyHandle {
 
 export function init(config) {
   const binding = requireRuntime();
-  return new ClientHandle(TOKEN, translate(() => new binding.WasmClient(encode(config))));
+  return new ClientHandle(TOKEN, translate(() => new binding.WasmClient(encode(config, 'init'))));
 }
 
 export function handleRelease(handle) {
@@ -141,13 +154,13 @@ export function handleRelease(handle) {
 
 function call(handle, operation, input) {
   const client = handleState(CLIENTS, handle);
-  return result(() => client.call(operation, encode(input)));
+  return result(() => client.call(operation, encode(input, operation)));
 }
 
 function policyCall(handle, policy, operation, input) {
   const client = handleState(CLIENTS, handle);
   const loadedPolicy = handleState(POLICIES, policy);
-  return result(() => client.policy_call(loadedPolicy, operation, encode(input)));
+  return result(() => client.policy_call(loadedPolicy, operation, encode(input, operation)));
 }
 
 function bytes(input, maxBytes) {

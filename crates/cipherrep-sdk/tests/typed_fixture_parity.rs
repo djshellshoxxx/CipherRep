@@ -19,13 +19,21 @@ use cipherrep_sdk::{
     FreshnessPresentation, LifecycleMachine, PipelineInput, PipelineLifecycleTrace, PolicyHandle,
     PresentedBindingInput, Provenance, RecordClass, ResourceLimits, RetentionAction,
     RetentionInput, SdkError, SdkErrorCode, VecReplayStore, VerificationResult, VersionClaim,
-    check_freshness, check_policy_binding, evaluate_diversity, evaluate_pipeline,
+    check_freshness, check_policy_binding, evaluate_diversity, evaluate_pipeline, evaluate_policy,
     evaluate_retention, init, lifecycle_replay, load_policy, negotiate_version,
 };
 use serde_json::{Value, json};
 
 /// Fixtures with no typed equivalent.
 const NOT_EXPRESSIBLE: &[&str] = &[
+    "arithmetic-minimum-count-zero",
+    "arithmetic-rating-boolean",
+    "arithmetic-rating-not-integer",
+    "arithmetic-rating-null",
+    "arithmetic-rating-string-element",
+    "arithmetic-ratings-not-list",
+    "arithmetic-threshold-out-of-range",
+    "arithmetic-unknown-member",
     "div-encoding-contributions-not-list",
     "div-encoding-unknown-provenance",
     "fresh-negative-max-age",
@@ -148,6 +156,20 @@ fn presentation(v: &Value) -> Option<FreshnessPresentation> {
 
 fn machine(v: &Value) -> Option<LifecycleMachine> {
     LifecycleMachine::from_label(v.as_str()?)
+}
+
+fn run_arithmetic(input: &Value) -> Option<Verdict> {
+    let handle = client(1, Vec::new())?;
+    keys(input, &["ratings", "threshold", "minimum_count"])?;
+    let policy = policy(
+        &handle,
+        &json!({}),
+        &input["threshold"],
+        &input["minimum_count"],
+        &json!(0),
+    )?;
+    let ratings = ints(&input["ratings"])?;
+    Some(gate(&evaluate_policy(&handle, &policy, &ratings).unwrap()))
 }
 
 fn run_version(input: &Value) -> Option<Verdict> {
@@ -403,15 +425,31 @@ fn typed_operations_agree_with_the_checked_in_fixtures() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let mut skipped = Vec::new();
     let mut compared = 0_usize;
-    for (dir, run) in [
-        ("version-gate", run_version as fn(&Value) -> Option<Verdict>),
+    let suites = [
+        (
+            "arithmetic",
+            run_arithmetic as fn(&Value) -> Option<Verdict>,
+        ),
+        ("version-gate", run_version),
         ("policy", run_binding),
         ("freshness", run_freshness),
         ("lifecycle", run_lifecycle),
         ("pipeline", run_pipeline),
         ("retention", run_retention),
         ("diversity", run_diversity),
-    ] {
+    ];
+    // A new fixture directory must be added above; `schema` holds no fixtures.
+    let mut present: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_dir() && entry.file_name() != "schema")
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    present.sort();
+    let mut covered: Vec<&str> = suites.iter().map(|(dir, _)| *dir).collect();
+    covered.sort_unstable();
+    assert_eq!(present, covered, "fixture directories");
+    for (dir, run) in suites {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             let fixture: Value =
@@ -441,5 +479,7 @@ fn typed_operations_agree_with_the_checked_in_fixtures() {
         }
     }
     skipped.sort();
-    assert_eq!(skipped, NOT_EXPRESSIBLE, "{compared} fixtures compared");
+    let mut listed = NOT_EXPRESSIBLE.to_vec();
+    listed.sort_unstable();
+    assert_eq!(skipped, listed, "{compared} fixtures compared");
 }

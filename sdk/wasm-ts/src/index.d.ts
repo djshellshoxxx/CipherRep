@@ -2,6 +2,9 @@
  * TypeScript declarations for @cipherrep/sdk-v0 (PROVISIONAL / NONCRYPTOGRAPHIC).
  * Contract source: sdk/contracts/contract.v0.json
  * Target mapping:  sdk/contracts/targets/wasm-typescript.md
+ *
+ * An operation input object with a member not declared here is malformed input,
+ * reported the same way as a wrong field type. Client configuration is exempt.
  */
 
 export const MAX_SAFE_INT: number;

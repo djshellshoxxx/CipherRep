@@ -69,6 +69,16 @@ fn check_list(
     }
 }
 
+/// A member the operation does not define is malformed input, reported the same
+/// way as a wrong field type. Typed callers of the facade cannot send one, and a
+/// misspelled member would otherwise leave a gate unapplied.
+fn only(v: &Value, allowed: &[&str]) -> BindingResult<()> {
+    match v.as_object() {
+        Some(members) if members.keys().any(|k| !allowed.contains(&k.as_str())) => Err(encoding()),
+        _ => Ok(()),
+    }
+}
+
 fn decode(input: &str) -> BindingResult<Value> {
     serde_json::from_str(input).map_err(|_| encoding())
 }
@@ -85,10 +95,9 @@ fn string(v: &Value, name: &str) -> BindingResult<String> {
     text(field(v, name)?)
 }
 
+/// The I-JSON safe range is left to the facade, which applies its limits first.
 fn integer(v: &Value) -> BindingResult<i64> {
-    v.as_i64()
-        .filter(|n| sdk::is_safe_int(*n))
-        .ok_or_else(encoding)
+    v.as_i64().ok_or_else(encoding)
 }
 
 fn number(v: &Value, name: &str) -> BindingResult<i64> {
@@ -112,6 +121,7 @@ fn integers(v: &Value) -> BindingResult<Vec<i64>> {
 }
 
 fn binding(v: &Value) -> BindingResult<PresentedBindingInput> {
+    only(v, &["policyId", "domainId", "suiteId", "audienceId"])?;
     Ok(PresentedBindingInput {
         policy_id: string(v, "policyId")?,
         domain_id: string(v, "domainId")?,
@@ -121,6 +131,7 @@ fn binding(v: &Value) -> BindingResult<PresentedBindingInput> {
 }
 
 fn freshness(v: &Value) -> BindingResult<FreshnessPresentation> {
+    only(v, &["issuedAt", "expiresAt", "snapshotTime", "challengeId"])?;
     Ok(FreshnessPresentation {
         issued_at: number(v, "issuedAt")?,
         expires_at: number(v, "expiresAt")?,
@@ -130,6 +141,7 @@ fn freshness(v: &Value) -> BindingResult<FreshnessPresentation> {
 }
 
 fn version(v: &Value) -> BindingResult<sdk::VersionClaim> {
+    only(v, &["major", "minor", "criticalFields"])?;
     Ok(sdk::VersionClaim {
         major: number(v, "major")?,
         minor: number(v, "minor")?,
@@ -142,9 +154,21 @@ fn machine(v: &Value) -> BindingResult<LifecycleMachine> {
 }
 
 fn pipeline(v: &Value) -> BindingResult<PipelineInput> {
+    only(
+        v,
+        &[
+            "version",
+            "presentedBinding",
+            "presentation",
+            "now",
+            "lifecycleTraces",
+            "ratings",
+        ],
+    )?;
     let mut traces = Vec::new();
     if let Some(items) = v.get("lifecycleTraces") {
         for trace in items.as_array().ok_or_else(encoding)? {
+            only(trace, &["machine", "events"])?;
             traces.push(PipelineLifecycleTrace {
                 machine: machine(field(trace, "machine")?)?,
                 events: strings(field(trace, "events")?)?,
@@ -162,7 +186,19 @@ fn pipeline(v: &Value) -> BindingResult<PipelineInput> {
 }
 
 fn retention(v: &Value) -> BindingResult<RetentionInput> {
+    only(
+        v,
+        &[
+            "recordClass",
+            "policy",
+            "sentAt",
+            "readAt",
+            "now",
+            "requestedAction",
+        ],
+    )?;
     let p = field(v, "policy")?;
+    only(p, &["mode", "ttl"])?;
     let policy = match string(p, "mode")?.as_str() {
         // As in the C ABI, an absent, null or zero ttl is the only one that
         // does not contradict no_expiry.
@@ -195,11 +231,13 @@ fn retention(v: &Value) -> BindingResult<RetentionInput> {
 }
 
 fn diversity(v: &Value) -> BindingResult<(Vec<DiversityContribution>, DiversityPolicy)> {
+    only(v, &["contributions", "policy"])?;
     let rows = field(v, "contributions")?
         .as_array()
         .ok_or_else(encoding)?
         .iter()
         .map(|row| {
+            only(row, &["counterpartyId", "rating", "provenance"])?;
             Ok(DiversityContribution {
                 counterparty_id: string(row, "counterpartyId")?,
                 rating: number(row, "rating")?,
@@ -209,6 +247,17 @@ fn diversity(v: &Value) -> BindingResult<(Vec<DiversityContribution>, DiversityP
         })
         .collect::<BindingResult<Vec<_>>>()?;
     let p = field(v, "policy")?;
+    only(
+        p,
+        &[
+            "minUniqueCounterparties",
+            "repeatK",
+            "minRepeatCounterparties",
+            "perCounterpartyCap",
+            "minSaturatedDepth",
+            "minTotalRatings",
+        ],
+    )?;
     Ok((
         rows,
         DiversityPolicy {
@@ -259,12 +308,51 @@ fn invalid_verification(policy: &PolicyHandle) -> Value {
     })
 }
 
+/// Empty entries are passed through: the facade reports them after its limits.
 fn replay(v: &Value) -> BindingResult<VecReplayStore> {
-    let seen = strings(field(v, "seenChallenges")?)?;
-    if seen.iter().any(String::is_empty) {
-        return Err(encoding());
+    Ok(VecReplayStore(strings(field(v, "seenChallenges")?)?))
+}
+
+/// The facade's pipeline list limits, applied before any item is decoded.
+fn check_pipeline_lists(client: &ClientHandle, v: &Value) -> BindingResult<()> {
+    check_list(
+        client,
+        v.get("seenChallenges"),
+        "seen_challenges length exceeds configured max_list_length",
+    )?;
+    let Some(input) = v.get("input") else {
+        return Ok(());
+    };
+    check_list(
+        client,
+        input.get("version").and_then(|c| c.get("criticalFields")),
+        "version critical_fields exceeds configured max_list_length",
+    )?;
+    check_list(
+        client,
+        input.get("ratings"),
+        "ratings length exceeds configured max_list_length",
+    )?;
+    let traces = input.get("lifecycleTraces");
+    check_list(
+        client,
+        traces,
+        "lifecycle_traces length exceeds configured max_list_length",
+    )?;
+    let events = traces
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("events").and_then(Value::as_array))
+        .map(Vec::len)
+        .fold(0_usize, usize::saturating_add);
+    if events > client.max_list_length() {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "lifecycle event count exceeds configured max_list_length",
+        ));
     }
-    Ok(VecReplayStore(seen))
+    Ok(())
 }
 
 /// A Rust-owned verifier handle. Generated `free()` drops the SDK handle.
@@ -401,6 +489,11 @@ impl WasmClient {
         };
         match operation {
             "negotiateVersion" => {
+                check_list(
+                    &self.inner,
+                    v.get("criticalFields"),
+                    "critical field list exceeds configured max_list_length",
+                )?;
                 let claim = version(&v)?;
                 let critical: Vec<&str> =
                     claim.critical_fields.iter().map(String::as_str).collect();
@@ -408,6 +501,7 @@ impl WasmClient {
                     .map(verification)
             }
             "lifecycleApplyEvent" => {
+                only(&v, &["machine", "currentState", "event"])?;
                 let event = LifecycleEventInput {
                     machine: machine(field(&v, "machine")?)?,
                     current_state: string(&v, "currentState")?,
@@ -438,6 +532,7 @@ impl WasmClient {
                     v.get("events"),
                     "lifecycle event list exceeds configured max_list_length",
                 )?;
+                only(&v, &["machine", "events"])?;
                 let machine = machine(field(&v, "machine")?)?;
                 let events = strings(field(&v, "events")?)?;
                 let events: Vec<&str> = events.iter().map(String::as_str).collect();
@@ -536,7 +631,13 @@ impl WasmClient {
                 sdk::check_policy_binding(&self.inner, policy, &presented).map(verification)
             }
             "checkFreshness" => {
+                check_list(
+                    &self.inner,
+                    v.get("seenChallenges"),
+                    "seen_challenges length exceeds configured max_list_length",
+                )?;
                 let Ok((presentation, now, seen)) = (|| -> BindingResult<_> {
+                    only(&v, &["presentation", "now", "seenChallenges"])?;
                     Ok((
                         freshness(field(&v, "presentation")?)?,
                         number(&v, "now")?,
@@ -549,10 +650,11 @@ impl WasmClient {
                     .map(verification)
             }
             "evaluatePipeline" => {
-                let Ok((input, seen)) =
-                    (|| -> BindingResult<_> { Ok((pipeline(field(&v, "input")?)?, replay(&v)?)) })(
-                    )
-                else {
+                check_pipeline_lists(&self.inner, &v)?;
+                let Ok((input, seen)) = (|| -> BindingResult<_> {
+                    only(&v, &["input", "seenChallenges"])?;
+                    Ok((pipeline(field(&v, "input")?)?, replay(&v)?))
+                })() else {
                     return Ok(invalid_verification(policy));
                 };
                 sdk::evaluate_pipeline(&self.inner, policy, &input, &seen).map(verification)

@@ -147,8 +147,15 @@ export function negotiateVersion(handle, major, minor, criticalFields = []) {
   return call(handle, 'negotiateVersion', { major, minor, criticalFields });
 }
 
+const CLAIM_MEMBERS = Object.freeze(['major', 'minor', 'criticalFields']);
+
 export function negotiateVersionClaim(handle, claim) {
   if (!claim || typeof claim !== 'object') throw sdkError('INVALID_INPUT', 'claim must be an object');
+  // Rust never sees the claim object, so a misspelled member is rejected here.
+  // A member set to undefined is absent, as in the JSON transport of other inputs.
+  if (Object.keys(claim).some((key) => !CLAIM_MEMBERS.includes(key) && claim[key] !== undefined)) {
+    throw sdkError('INVALID_ENCODING', 'version claim has an unknown member');
+  }
   const decision = negotiateVersion(handle, claim.major, claim.minor, claim.criticalFields);
   return Object.freeze({ accepted: decision.status === 'CONTINUE', reasonCode: decision.reason });
 }

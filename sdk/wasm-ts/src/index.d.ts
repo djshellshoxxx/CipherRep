@@ -314,8 +314,7 @@ export function lifecycleApplyEvent(
   event: LifecycleEvent
 ): LifecycleResult;
 /**
- * Replay events from the machine's initial state (PROVISIONAL). A WASM/TS
- * extension over the Rust facade, not an operation in contract.v0.json.
+ * Replay events from the machine's initial state (PROVISIONAL).
  * An empty list reports the initial state. A second consume reports
  * DUPLICATE_AUTHORIZATION. snapshot and presentation throw
  * CipherRepError("CAPABILITY_UNAVAILABLE") with blockedBy ["B15"].

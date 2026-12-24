@@ -11,7 +11,7 @@ python3 tools/build_wasm.py
 node apps/refapp-web/server.mjs
 ```
 
-The server binds to `127.0.0.1` on port `4173` by default. Set `PORT=<port>` to override it. The server allowlists the public SDK wrapper, its transport module, and the generated JavaScript and WebAssembly files. The Content Security Policy allows same-origin assets and WebAssembly compilation while blocking JavaScript string evaluation.
+The server binds to `127.0.0.1` on port `4173` by default. Set `PORT=<port>` to override it. It answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` with that port. The server allowlists the public SDK wrapper, its transport module, and the generated JavaScript and WebAssembly files. The Content Security Policy allows same-origin assets and WebAssembly compilation while blocking JavaScript string evaluation.
 
 Run the Node suite and the live Chromium suite. Set `CHROME_BIN` to the Chrome or Chromium executable if it differs from `google-chrome`.
 
@@ -22,11 +22,11 @@ CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
 
 ## Architecture & Canonical SDK Integration
 
-- [`src/sdk-bridge.mjs`](src/sdk-bridge.mjs) adapts the public [Rust/WASM SDK](../../sdk/wasm-ts/src/index.mjs) for display. The app mounts interactive workbenches after the module loads. If it cannot load, the app displays `CAPABILITY_UNAVAILABLE` and keeps the static workbench descriptions accessible.
+- [`src/sdk-bridge.mjs`](src/sdk-bridge.mjs) adapts the public [Rust/WASM SDK](../../sdk/wasm-ts/src/index.mjs) for display. The app mounts interactive workbenches after the module loads. If it cannot load, the app displays `CAPABILITY_UNAVAILABLE` with a retry button, keeps the static workbench descriptions accessible and still mounts the offline bundle validator, which needs no WebAssembly.
 - All operations delegate to the canonical SDK (`init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness`, `lifecycleApplyEvent`, `lifecycleReplay`, `verifyPresentation`, `validateCredential`, `evaluatePipeline`, `evaluateRetention`, `evaluateDiversity`, `conformanceRun`, `handleRelease`).
 - `verify_presentation` and `validate_credential` fail closed (`blockedBy: ["D3", "D4"]`) and never return `VALID`.
 - Every evaluation envelope carries `"mode": "MOCK"`, `"crypto": "none"`, `"suite_id": null`, `"schema": "refapp-mock-v0"`, and the persistent MOCK banner (`MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.`).
-- Passing R0 arithmetic reports `arithmetic_gate: "PASS"` (never `status: "VALID"`). Lifecycle outcomes report under `lifecycle_gate` (never `status`). Full P10 pipeline passes emit `status: "CONTINUE"` with `gate_pending: ["D3", "D4"]`.
+- Passing R0 arithmetic reports `arithmetic_gate: "PASS"` (never `status: "VALID"`). Lifecycle outcomes report under `lifecycle_gate` (never `status`). Full P10 pipeline passes emit `pipeline_gate: "CONTINUE"` with `status: null` and `gate_pending: ["D3", "D4"]`.
 
 ## Workbenches
 
@@ -45,7 +45,7 @@ CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
   - `Alt+1`..`Alt+7`: Jump directly to Workbench Panels 1–7.
   - `ArrowLeft` / `ArrowRight` / `Home` / `End` (on tablist): Move between tabs.
   - `Escape`: Close any open `<details>` disclosure (Exit Boundary details or Guided First Run JSON disclosures) and return focus cleanly.
-  - Skip-to-main link, visible `:focus-visible` outlines, `@media (prefers-reduced-motion: reduce)` support, `44px` minimum interactive target height, and an `aria-live="polite"` status announcer.
+  - Skip-to-main link, visible `:focus-visible` outlines, `@media (prefers-reduced-motion: reduce)` support, `44px` minimum interactive target height, an `aria-live="polite"` status announcer, keyboard focus kept on controls that re-render, and a visible selection border in forced-colors mode.
 - **Non-JS Fallback**: Semantic `<nav>`, `<a href="#panel-...">` links, and a `<noscript>` banner preserve access to all seven sections and documentation summaries when JavaScript is disabled.
 
 ## Circuit Drift Labs Branding & Privacy / Exit Boundary

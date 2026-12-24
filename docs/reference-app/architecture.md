@@ -1,6 +1,8 @@
 # Reference app architecture (PROPOSED)
 
-> **MATURITY: PLAN-ONLY.** This document proposes how a CLI and library reference application could sit on the existing Rust crates and SDK contract operations. Nothing here is implemented. Every component is PROPOSED. Every output of a mock component is labelled **MOCK**. No cryptography is selected or implemented here.
+> **MATURITY: PLAN-ONLY.** This document proposes how a CLI and library reference application could sit on the existing Rust crates and SDK contract operations. This is the original plan text. Every component described here is PROPOSED. Every output of a mock component is labelled **MOCK**. No cryptography is selected or implemented here.
+
+**Current state:** the noncryptographic web studio in [apps/refapp-web](../../apps/refapp-web/README.md) now exists and runs on the `cipherrep-wasm` binding, within the scope accepted in [ADR-0011](../adr/0011-rust-wasm-binding.md). The repository also holds the [cipherrep-refapp](../../crates/cipherrep-refapp) CLI crate and C, Python and Go bindings. Where the text below says no application or binding exists, it is historical.
 
 ## 1. Purpose and boundary
 
@@ -24,9 +26,9 @@ It would not create, sign, encrypt, prove or verify anything cryptographic. It i
 | `tools/check_fixtures.py`, `tools/check_fixtures.mjs` | Yes | `tools/` | Python and Node fixture evaluators. |
 | `tools/compare_evaluators.py` | Yes | `tools/` | Compares Python and Node (and optionally Rust) evaluator results. |
 | `sdk/contracts/contract.v0.json` | Yes (CONTRACT-ONLY) | `sdk/contracts/` | Operation list used as the app's API naming. |
-| Binding code for any SDK target | **No** | none | Not available. The app must not invent a binding. |
+| Binding code for any SDK target | Historical: none when planned. Now C, Python, Go and WASM | [sdk](../../sdk/README.md), [ADR-0011](../adr/0011-rust-wasm-binding.md) | The web studio uses the WASM binding. The app must not invent a binding. |
 
-The layer map is PROVISIONAL and is written in [crates/README.md](../../crates/README.md) and [crates/layers.json](../../crates/layers.json). The layer map cites `docs/adr/0010-rust-workspace-crate-layout.md`, which is **not present** on this branch (`docs/adr/` holds 0001 to 0009). This plan does not rely on ADR-0010 content. It relies only on the PROVISIONAL map.
+The layer map is PROVISIONAL and is written in [crates/README.md](../../crates/README.md) and [crates/layers.json](../../crates/layers.json). The layer map cites [ADR-0010](../adr/0010-rust-workspace-crate-layout.md), which is **PROPOSED** and not accepted. This plan does not rely on ADR-0010 content. It relies only on the PROVISIONAL map.
 
 ## 3. Proposed layering
 
@@ -75,7 +77,7 @@ Operation names come from `sdk/contracts/contract.v0.json`. "Status" is the cont
 | `verify_presentation` | blocked: D3, D4 | policy, freshness and replay checks exist; no cryptographic check | Only the noncryptographic gates can run. A full VALID is not reachable. |
 | `validate_credential` | blocked: D3, D4 | none | Signature, encoding and revocation checks are not designed. |
 | `lifecycle_apply_event` | unblocked | `cipherrep-lifecycle` `transition` and `replay` | Exists. |
-| `handle_release` | unblocked | none (no FFI on this branch) | Relevant only to C ABI targets. Not needed for the CLI. |
+| `handle_release` | unblocked | historical: none when planned; `cipherrep-ffi` exists now | Relevant only to C ABI targets. Not needed for the CLI. |
 | `conformance_run` | unblocked | `cipherrep-conformance` and `tools/compare_evaluators.py` | Exists as tooling. |
 
 ## 5. Mock components

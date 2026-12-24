@@ -23,7 +23,7 @@
     "deterministic": false
   },
   "test": {
-    "command": "node --test sdk/wasm-ts/test/sdk.test.mjs"
+    "command": "node --test sdk/wasm-ts/test/sdk.test.mjs sdk/wasm-ts/test/parity.test.mjs"
   },
   "package": {
     "publish": false,

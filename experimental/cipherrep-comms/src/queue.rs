@@ -32,14 +32,35 @@
 //!
 //! The queue only sees what passes through it, so this relies on the following:
 //!
-//! - One queue carries the ratchet messages of one session in one direction, in sending order.
-//! - Envelopes returned by [`OfflineQueue::pop_next_deliverable`] reach the peer. Envelopes the
-//!   queue refuses do not.
+//! - One queue carries the ratchet messages of one session in one direction, offered in sending
+//!   order. A message that was refused can be offered again later and takes its place in that order.
+//! - Envelopes returned by [`OfflineQueue::pop_next_deliverable`] reach the peer in the order they
+//!   were popped, unless they are handed back. Envelopes the queue refuses do not reach it.
 //! - Messages of the session that were never offered to the queue reached the peer, and were sent
 //!   while the queue was empty.
 //!
-//! [`StaticPskMessage`] envelopes do not depend on each other and are not affected.
+//! [`StaticPskMessage`] envelopes do not depend on each other and are not affected, except that the
+//! peer rejects one that arrives after a later message of the same sending session.
+//!
+//! ## When a send fails
+//!
+//! Hand the envelope back with [`OfflineQueue::requeue_front`]. The queue counts an envelope as
+//! arrived from the moment it is popped, and handing it back is what corrects that.
+//!
+//! - Hand it back before popping or queueing anything else. The queue is then in the same state as
+//!   if the envelope had never been popped, and there is room for it. Otherwise the freed slot, bytes,
+//!   or [`MessageId`] may be taken, and the anchor rule above has worked with a position the peer had
+//!   not reached.
+//! - After popping several envelopes, hand back all that failed, the last one first, before reading
+//!   [`OfflineQueue::session_reset_required`] or queueing more. Until then the queue takes the others
+//!   for delivered, which can look like a gap the peer cannot skip.
+//! - If it is unknown whether the envelope arrived, hand it back as well. The peer rejects a second
+//!   copy with [`CommsError::ReplayDetected`]. The queue then assumes the worse case, so it may
+//!   require an anchor or a reset although the peer could follow.
+//! - An envelope that is not handed back must have arrived. If the caller gives up on one, the peer
+//!   may be unable to follow without a signal from the queue.
 
+use core::cmp::Ordering;
 use core::fmt;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -63,6 +84,9 @@ pub const DEFAULT_MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 /// Half of [`MAX_SKIPPED_KEYS`]: a refused message has already used up its position, so the rest is
 /// left for the message that follows a refusal.
 pub const MAX_EXPIRING_RATCHET_GAP: usize = MAX_SKIPPED_KEYS / 2;
+/// Bounds for the number of popped ratchet envelopes a queue remembers so that they can be handed
+/// back. Within these bounds it is the envelope capacity of the queue.
+const REMEMBERED_POPS: (usize, usize) = (DEFAULT_MAX_QUEUE_LEN, 65_536);
 
 /// Ciphertext-only encrypted wire payload stored inside [`OfflineQueue`].
 ///
@@ -140,6 +164,21 @@ impl QueuedPayload {
         match self {
             Self::Ratchet(msg) => msg.header.padding_block_size,
             Self::StaticPsk(msg) => msg.padding_block_size,
+        }
+    }
+
+    /// Order in which one session sent both messages, or `None` if they are from different sessions.
+    fn sending_order(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Ratchet(a), Self::Ratchet(b)) => Some(
+                ChainPoint::of(&a.header)
+                    .at
+                    .cmp(&ChainPoint::of(&b.header).at),
+            ),
+            (Self::StaticPsk(a), Self::StaticPsk(b)) if a.session_salt == b.session_salt => {
+                Some(a.counter.cmp(&b.counter))
+            }
+            _ => None,
         }
     }
 
@@ -297,6 +336,17 @@ struct ChainPosition {
     counter: u64,
 }
 
+impl ChainPosition {
+    /// Position after `message` arrived. A receiver that cannot reach it rejects it and stays.
+    fn after(self, message: ChainPoint) -> Self {
+        if message.reachable_from(self) {
+            self.max(message.successor().at)
+        } else {
+            self
+        }
+    }
+}
+
 /// Header fields that decide whether a receiver can reach a ratchet message.
 #[derive(Clone, Copy)]
 struct ChainPoint {
@@ -361,17 +411,95 @@ impl ChainPoint {
 }
 
 /// What the queue knows about the ratchet session whose messages it carries.
-#[derive(Clone, Copy)]
 struct RatchetTracker {
-    /// Where the peer is once everything popped so far has arrived.
+    /// Where the peer is without the envelopes in `popped`.
+    settled: ChainPosition,
+    /// Popped envelopes in delivery order, oldest first. They count as arrived unless handed back.
+    popped: VecDeque<ChainPoint>,
+    /// Set once an envelope dropped out of `popped` because there were too many.
+    forgot_popped: bool,
+    /// Where the peer is once everything in `popped` has arrived.
     peer: ChainPosition,
     /// The message the sender produces next if it stays in its current epoch.
     next: ChainPoint,
-    /// Set once the peer cannot follow the session any more; never cleared for this session.
+    /// Set once the peer cannot follow the session any more. Only an envelope that is handed back
+    /// can show that this was wrong.
     reset_required: bool,
 }
 
+impl RatchetTracker {
+    fn starting_with(message: ChainPoint) -> Self {
+        Self {
+            settled: message.all_before(),
+            popped: VecDeque::new(),
+            forgot_popped: false,
+            peer: message.all_before(),
+            next: message,
+            reset_required: false,
+        }
+    }
+
+    /// Records that the sender produced `message`.
+    fn observe(&mut self, message: ChainPoint) {
+        if message.at < self.next.at {
+            return;
+        }
+        // Anything between the last message seen here and this one was sent another way.
+        let sent_before = message.all_before();
+        if sent_before > self.next.at && !self.reset_required {
+            self.settled = self.settled.max(sent_before);
+            self.peer = self.peer.max(sent_before);
+        }
+        self.next = message.successor();
+    }
+
+    /// Records that `message` was popped, keeping the last `limit` of them.
+    fn hand_out(&mut self, message: ChainPoint, limit: usize) {
+        self.peer = self.peer.after(message);
+        self.popped.push_back(message);
+        if self.popped.len() > limit
+            && let Some(oldest) = self.popped.pop_front()
+        {
+            self.settled = self.settled.after(oldest);
+            self.forgot_popped = true;
+        }
+    }
+
+    /// Records that a popped message did not arrive. Returns `false` if it is not known as popped.
+    fn take_back(&mut self, at: ChainPosition) -> bool {
+        let Some(index) = self.popped.iter().rposition(|popped| popped.at == at) else {
+            return false;
+        };
+        self.popped.remove(index);
+        self.locate_peer();
+        true
+    }
+
+    /// Records that a message did not arrive that is not in `popped`. If it may have dropped out of
+    /// there, how far the peer got is unknown, so this assumes the worst.
+    fn take_back_unknown(&mut self) {
+        if !self.forgot_popped {
+            return;
+        }
+        self.settled = ChainPosition {
+            epoch: 0,
+            counter: 0,
+        };
+        self.locate_peer();
+    }
+
+    fn locate_peer(&mut self) {
+        self.peer = self
+            .popped
+            .iter()
+            .fold(self.settled, |position, &message| position.after(message));
+    }
+}
+
 /// Bounded, deduplicated, ciphertext-only FIFO queue for offline peer delivery.
+///
+/// Messages of one session leave in the order they were sent, also if one of them is handed back or
+/// offered again later.
 ///
 /// Guarantees:
 /// - Never holds plaintext bytes or decryption keys.
@@ -425,12 +553,89 @@ impl OfflineQueue {
     ///
     /// Ratchet envelopes are also refused with [`CommsError::RatchetAnchorRequired`] or
     /// [`CommsError::SessionResetRequired`] as described in the [module documentation](self).
+    ///
+    /// Use [`OfflineQueue::requeue_front`] for a popped envelope that did not arrive. Queueing a
+    /// popped ratchet message again here also counts as a report that it did not arrive.
     pub fn enqueue(&mut self, envelope: QueuedEnvelope) -> Result<(), CommsError> {
         envelope.retention.validate()?;
         envelope.payload.validate_envelope_metadata()?;
-        if let Some(header) = envelope.payload.ratchet_header() {
-            self.track_ratchet_message(ChainPoint::of(header))?;
+        let handed_back = match envelope.payload.ratchet_header() {
+            Some(header) => self.track_ratchet_message(ChainPoint::of(header))?,
+            None => false,
+        };
+        // A message that is offered again goes before the later ones of its session.
+        let index = self
+            .entries
+            .iter()
+            .position(|queued| {
+                queued.payload.sending_order(&envelope.payload) == Some(Ordering::Greater)
+            })
+            .unwrap_or(self.entries.len());
+        let result = self.insert(index, envelope, handed_back);
+        if handed_back {
+            self.check_ratchet_continuity();
         }
+        result
+    }
+
+    /// Hands back an envelope returned by [`OfflineQueue::pop_next_deliverable`] that did not reach
+    /// the peer, so that it is delivered again before everything sent after it.
+    ///
+    /// The envelope goes to the front of the queue, or directly behind earlier messages of the same
+    /// session that were handed back as well. The limits of [`OfflineQueue::enqueue`] apply: the
+    /// envelope is refused and wiped with [`CommsError::DuplicateMessageId`] if its ID is queued
+    /// again, and with [`CommsError::QueueFull`] if its slot or bytes were used since the pop. Neither
+    /// can happen if nothing was queued in between. An envelope that expired in the meantime is
+    /// accepted and pruned like any other.
+    ///
+    /// Ratchet envelopes are never refused with [`CommsError::RatchetAnchorRequired`] or
+    /// [`CommsError::SessionResetRequired`] here. [`OfflineQueue::session_reset_required`] is
+    /// evaluated again, also if the envelope is refused. A ratchet envelope that cannot come from
+    /// the session in this queue, for example after [`OfflineQueue::discard_ratchet_session`], is
+    /// refused with [`CommsError::EpochMismatch`].
+    ///
+    /// The queue remembers as many popped ratchet envelopes as it can hold, but at least 1,024 and at
+    /// most 65,536. If an older one is handed back, the queue cannot tell how far the peer got and may
+    /// require a reset that was avoidable.
+    pub fn requeue_front(&mut self, envelope: QueuedEnvelope) -> Result<(), CommsError> {
+        envelope.retention.validate()?;
+        envelope.payload.validate_envelope_metadata()?;
+        if let Some(header) = envelope.payload.ratchet_header() {
+            let at = ChainPoint::of(header).at;
+            let tracker = self
+                .ratchet
+                .as_mut()
+                .filter(|tracker| at < tracker.next.at)
+                .ok_or(CommsError::EpochMismatch)?;
+            if !tracker.take_back(at) {
+                if self.active_ids.contains(&envelope.id) {
+                    return Err(CommsError::DuplicateMessageId);
+                }
+                tracker.take_back_unknown();
+            }
+        }
+        let index = self
+            .entries
+            .iter()
+            .rposition(|queued| {
+                matches!(
+                    queued.payload.sending_order(&envelope.payload),
+                    Some(Ordering::Less | Ordering::Equal)
+                )
+            })
+            .map_or(0, |earlier| earlier + 1);
+        let result = self.insert(index, envelope, true);
+        self.check_ratchet_continuity();
+        result
+    }
+
+    /// Checks the limits that apply to every envelope and queues it at `index`.
+    fn insert(
+        &mut self,
+        index: usize,
+        envelope: QueuedEnvelope,
+        handed_back: bool,
+    ) -> Result<(), CommsError> {
         if envelope.retention != envelope.payload.retention() {
             return Err(CommsError::InvalidRetentionPolicy);
         }
@@ -450,7 +655,10 @@ impl OfflineQueue {
         if next_total_bytes > self.max_total_bytes {
             return Err(CommsError::QueueFull);
         }
-        if let Some(header) = envelope.payload.ratchet_header()
+        // A message with later ones behind it closes a gap, so it never needs an anchor.
+        if !handed_back
+            && index == self.entries.len()
+            && let Some(header) = envelope.payload.ratchet_header()
             && matches!(envelope.retention, RetentionPolicy::AfterSend { .. })
             && self.needs_anchor_before(ChainPoint::of(header))
         {
@@ -458,81 +666,80 @@ impl OfflineQueue {
         }
         self.active_ids.insert(envelope.id);
         self.current_total_bytes = next_total_bytes;
-        self.entries.push_back(envelope);
+        self.entries.insert(index, envelope);
         Ok(())
     }
 
-    /// Records that the sender produced `message`, whether or not it ends up queued.
-    fn track_ratchet_message(&mut self, message: ChainPoint) -> Result<(), CommsError> {
-        let mut tracker = self.ratchet.unwrap_or(RatchetTracker {
-            peer: message.all_before(),
-            next: message,
-            reset_required: false,
-        });
+    /// Records that the sender produced `message`, whether or not it ends up queued. Returns `true`
+    /// if it was popped before, which means that it did not arrive.
+    fn track_ratchet_message(&mut self, message: ChainPoint) -> Result<bool, CommsError> {
+        let furthest_queued = self
+            .queued_ratchet_points(|_| true)
+            .map(|point| point.successor().at)
+            .max();
+        let tracker = self
+            .ratchet
+            .get_or_insert_with(|| RatchetTracker::starting_with(message));
+        if tracker.take_back(message.at) {
+            return Ok(true);
+        }
+        tracker.observe(message);
+        let furthest = furthest_queued.map_or(tracker.peer, |queued| queued.max(tracker.peer));
+        tracker.reset_required |= !message.reachable_from(furthest);
         if tracker.reset_required {
             return Err(CommsError::SessionResetRequired);
         }
-        if message.at >= tracker.next.at {
-            // Anything between the last message seen here and this one was sent another way.
-            let sent_before = message.all_before();
-            if sent_before > tracker.next.at {
-                tracker.peer = tracker.peer.max(sent_before);
-            }
-            tracker.next = message.successor();
-        }
-        let last_queued = self
-            .queued_ratchet_points()
-            .last()
-            .map_or(tracker.peer, |point| point.successor().at);
-        tracker.reset_required = !message.reachable_from(last_queued.max(tracker.peer));
-        self.ratchet = Some(tracker);
-        if tracker.reset_required {
-            return Err(CommsError::SessionResetRequired);
-        }
-        Ok(())
+        Ok(false)
     }
 
-    fn queued_ratchet_points(&self) -> impl DoubleEndedIterator<Item = ChainPoint> {
+    /// Queued ratchet messages with a matching retention policy, in the order they are delivered.
+    fn queued_ratchet_points(
+        &self,
+        matches: impl Fn(RetentionPolicy) -> bool,
+    ) -> impl Iterator<Item = ChainPoint> {
         self.entries
             .iter()
+            .filter(move |env| matches(env.retention))
             .filter_map(|env| env.payload.ratchet_header())
             .map(ChainPoint::of)
     }
 
-    /// Where the peer ends up if every queued envelope that can expire does.
-    fn position_without_expiring(&self, tracker: &RatchetTracker) -> ChainPosition {
-        self.entries
-            .iter()
-            .rev()
-            .filter(|env| !matches!(env.retention, RetentionPolicy::AfterSend { .. }))
-            .find_map(|env| env.payload.ratchet_header())
-            .map_or(tracker.peer, |header| {
-                ChainPoint::of(header).successor().at.max(tracker.peer)
-            })
+    /// Queued ratchet messages that stay queued until they are delivered.
+    fn lasting_ratchet_points(&self) -> impl Iterator<Item = ChainPoint> {
+        self.queued_ratchet_points(|retention| {
+            !matches!(retention, RetentionPolicy::AfterSend { .. })
+        })
     }
 
     fn needs_anchor_before(&self, message: ChainPoint) -> bool {
         // A skipped epoch (`None`) cannot be repaired by an anchor, so refusing would not help.
         self.ratchet.as_ref().is_some_and(|tracker| {
+            let last_anchor = self
+                .lasting_ratchet_points()
+                .map(|point| point.successor().at)
+                .fold(tracker.peer, ChainPosition::max);
             message
-                .skipped_from(self.position_without_expiring(tracker))
+                .skipped_from(last_anchor)
                 .is_some_and(|skipped| skipped >= MAX_EXPIRING_RATCHET_GAP as u64)
         })
     }
 
-    /// Re-evaluates the session after envelopes were dropped: the peer must still be able to go
-    /// from its position through every queued message to the next one the sender produces.
+    /// Re-evaluates the session after envelopes were dropped or handed back: the peer must still be
+    /// able to go from its position through every queued message to the next one the sender produces.
     fn check_ratchet_continuity(&mut self) {
-        let Some(mut tracker) = self.ratchet else {
+        let Some(tracker) = &self.ratchet else {
             return;
         };
         let mut position = tracker.peer;
-        for point in self.queued_ratchet_points() {
-            tracker.reset_required |= !point.reachable_from(position);
+        let mut reachable = true;
+        for point in self.queued_ratchet_points(|_| true) {
+            reachable &= point.reachable_from(position);
             position = position.max(point.successor().at);
         }
-        tracker.reset_required |= !tracker.next.reachable_from(position);
-        self.ratchet = Some(tracker);
+        reachable &= tracker.next.reachable_from(position);
+        if let Some(tracker) = &mut self.ratchet {
+            tracker.reset_required = !reachable;
+        }
     }
 
     /// Returns `true` if the next [`RetentionPolicy::AfterSend`] ratchet message would be refused
@@ -542,6 +749,7 @@ impl OfflineQueue {
     #[must_use]
     pub fn ratchet_anchor_required(&self) -> bool {
         self.ratchet
+            .as_ref()
             .is_some_and(|tracker| self.needs_anchor_before(tracker.next))
     }
 
@@ -557,24 +765,32 @@ impl OfflineQueue {
     /// them were sent another way.
     #[must_use]
     pub fn peer_reaches_current_epoch(&self, send_epoch: u64) -> bool {
-        self.ratchet
-            .is_some_and(|tracker| self.position_without_expiring(&tracker).epoch == send_epoch)
+        self.ratchet.as_ref().is_some_and(|tracker| {
+            let position = self
+                .lasting_ratchet_points()
+                .fold(tracker.peer, ChainPosition::after);
+            position.epoch == send_epoch
+        })
     }
 
     /// Returns `true` if the peer can no longer decrypt new messages of this ratchet session,
     /// because too many messages or a whole DH epoch were lost.
     ///
-    /// The state is final for the session: a new one has to be established. Envelopes that are
-    /// already queued stay queued.
+    /// The state is final for the session: a new one has to be established. The only exception are
+    /// popped envelopes that did not arrive: hand them back with [`OfflineQueue::requeue_front`]
+    /// before relying on this. Envelopes that are already queued stay queued.
     #[must_use]
     pub fn session_reset_required(&self) -> bool {
-        self.ratchet.is_some_and(|tracker| tracker.reset_required)
+        self.ratchet
+            .as_ref()
+            .is_some_and(|tracker| tracker.reset_required)
     }
 
     /// Drops and wipes all queued ratchet envelopes and forgets the session they belong to, so the
     /// queue can carry a new one. Returns the number of dropped envelopes.
     ///
-    /// Static PSK envelopes stay queued.
+    /// Static PSK envelopes stay queued. Do not hand back popped envelopes of the old session after
+    /// this.
     pub fn discard_ratchet_session(&mut self) -> usize {
         self.ratchet = None;
         self.drop_envelopes(|env| env.payload.ratchet_header().is_some())
@@ -656,6 +872,9 @@ impl OfflineQueue {
     /// Pops and returns the next non-expired envelope in FIFO order at timestamp `now`,
     /// automatically skipping and wiping any expired queued envelopes at the head of the queue.
     ///
+    /// From here on the envelope counts as arrived. If it does not reach the peer, hand it back with
+    /// [`OfflineQueue::requeue_front`]; the [module documentation](self) describes this.
+    ///
     /// Check [`OfflineQueue::session_reset_required`] afterwards if the queue carries ratchet
     /// messages.
     pub fn pop_next_deliverable(&mut self, now: u64) -> Option<QueuedEnvelope> {
@@ -674,7 +893,11 @@ impl OfflineQueue {
         let env = self.entries.pop_front()?;
         self.release(&env);
         if let (Some(tracker), Some(header)) = (&mut self.ratchet, env.payload.ratchet_header()) {
-            tracker.peer = tracker.peer.max(ChainPoint::of(header).successor().at);
+            let (least, most) = REMEMBERED_POPS;
+            tracker.hand_out(
+                ChainPoint::of(header),
+                self.max_queue_len.clamp(least, most),
+            );
         }
         Some(env)
     }
@@ -785,5 +1008,48 @@ mod tests {
         assert_eq!(env.payload.ciphertext_len(), 48);
         env.wipe_ciphertext();
         assert_eq!(env.payload.ciphertext_len(), 0);
+    }
+
+    fn numbered(n: u64) -> QueuedEnvelope {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&n.to_be_bytes());
+        QueuedEnvelope {
+            id: MessageId(id),
+            payload: QueuedPayload::Ratchet(RatchetMessage {
+                header: RatchetHeader {
+                    protocol_version: PROTOCOL_VERSION,
+                    suite: CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+                    sender_id: b"alice".to_vec(),
+                    dh_public: [0x11u8; 32],
+                    epoch: 1,
+                    prev_chain_len: 0,
+                    counter: n,
+                    retention: RetentionPolicy::NoExpiry,
+                    sent_at: 1_000,
+                    padding_block_size: None,
+                },
+                ciphertext: vec![0u8; 16],
+            }),
+            retention: RetentionPolicy::NoExpiry,
+            sent_at: 1_000,
+        }
+    }
+
+    #[test]
+    fn popped_positions_are_remembered_up_to_a_limit() -> Result<(), CommsError> {
+        let limit = DEFAULT_MAX_QUEUE_LEN as u64;
+        let skippable = MAX_SKIPPED_KEYS as u64;
+        for popped in [limit, limit + skippable, limit + skippable + 1] {
+            let mut queue = OfflineQueue::new(1);
+            for n in 0..popped {
+                queue.enqueue(numbered(n))?;
+                assert!(queue.pop_next_deliverable(1_000).is_some());
+            }
+            // Once the queue has forgotten the oldest one, it has to assume that all the ones it
+            // forgot did not arrive. That matters if the peer cannot skip that many.
+            queue.requeue_front(numbered(0))?;
+            assert_eq!(queue.session_reset_required(), popped > limit + skippable);
+        }
+        Ok(())
     }
 }

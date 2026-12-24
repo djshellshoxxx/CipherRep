@@ -1945,6 +1945,53 @@ fn deliver_all(alice: &mut QueuedSender, bob: &mut FsSession, now: u64) -> usize
 }
 
 #[test]
+fn queueing_an_undelivered_envelope_again_does_not_end_the_session() -> Result<(), CommsError> {
+    for backlog in [65usize, 66, 67, 100, 500] {
+        let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x91)?;
+        let mut alice = QueuedSender::new(alice, a_rng);
+        for _ in 0..backlog {
+            alice.send(KEEP, 1_000)?;
+        }
+        let failed = alice
+            .queue
+            .pop_next_deliverable(1_000)
+            .ok_or(CommsError::MessageNotFound)?;
+        alice.queue.enqueue(failed)?;
+        assert_eq!(alice.send(KEEP, 1_000), Ok(()), "backlog {backlog}");
+        assert!(!alice.queue.session_reset_required());
+        assert!(!alice.queue.ratchet_anchor_required());
+        assert_eq!(alice.queue.len(), backlog + 1);
+        assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn retrying_a_refused_message_later_does_not_end_the_session() -> Result<(), CommsError> {
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x92)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    alice.send(KEEP, 1_000)?;
+    let refused = alice.encrypt(KEEP, 1_000)?;
+    assert_eq!(
+        alice
+            .queue
+            .enqueue_ratchet(MessageId([0; 16]), refused.clone(), 1_000),
+        Err(CommsError::DuplicateMessageId)
+    );
+    for _ in 0..70 {
+        alice.send(KEEP, 1_000)?;
+    }
+    alice
+        .queue
+        .enqueue_ratchet(MessageId([0xFC; 16]), refused, 1_000)?;
+    alice.send(KEEP, 1_000)?;
+    assert!(!alice.queue.session_reset_required());
+    assert!(!alice.queue.ratchet_anchor_required());
+    assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+    Ok(())
+}
+
+#[test]
 fn an_epoch_without_messages_is_not_reported_as_reached() -> Result<(), CommsError> {
     // The initiator steps before its first message, or twice in a row. In both cases the peer misses
     // an epoch and the session is over, so the check has to say so before the step.
@@ -1978,5 +2025,387 @@ fn an_epoch_without_messages_is_not_reported_as_reached() -> Result<(), CommsErr
     }
     alice.send(KEEP, 1_000)?;
     assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+    Ok(())
+}
+
+fn pop(alice: &mut QueuedSender, now: u64) -> Result<QueuedEnvelope, CommsError> {
+    alice
+        .queue
+        .pop_next_deliverable(now)
+        .ok_or(CommsError::MessageNotFound)
+}
+
+#[test]
+fn requeue_front_restores_the_state_before_the_pop() -> Result<(), CommsError> {
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x95)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    alice.queue = OfflineQueue::new(80);
+    for _ in 0..80 {
+        alice.send(KEEP, 1_000)?;
+    }
+    let bytes = alice.queue.current_total_bytes();
+    for _ in 0..3 {
+        let failed = pop(&mut alice, 1_000)?;
+        let id = failed.id;
+        assert!(!alice.queue.contains(&id));
+        alice.queue.requeue_front(failed)?;
+        assert!(alice.queue.contains(&id));
+        assert_eq!(alice.queue.len(), 80);
+        assert_eq!(alice.queue.current_total_bytes(), bytes);
+    }
+
+    // Several failures at once keep the sending order, whatever order they are handed back in.
+    let mut failed = Vec::new();
+    for _ in 0..70 {
+        failed.push(pop(&mut alice, 1_000)?);
+    }
+    failed.rotate_left(33);
+    failed.swap(3, 60);
+    for envelope in failed {
+        alice.queue.requeue_front(envelope)?;
+    }
+    assert!(!alice.queue.session_reset_required());
+    assert_eq!(alice.queue.current_total_bytes(), bytes);
+    assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+    assert_eq!(alice.queue.current_total_bytes(), 0);
+    alice.send(KEEP, 1_000)?;
+    assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+    Ok(())
+}
+
+#[test]
+fn requeue_front_applies_the_queue_limits() -> Result<(), CommsError> {
+    let (alice, _bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x96)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+
+    // Envelope count.
+    alice.queue = OfflineQueue::new(1);
+    alice.send(KEEP, 1_000)?;
+    let failed = pop(&mut alice, 1_000)?;
+    let bytes = failed.payload.ciphertext_len() + b"alice".len();
+    alice.send(KEEP, 1_000)?;
+    assert_eq!(
+        alice.queue.requeue_front(failed),
+        Err(CommsError::QueueFull)
+    );
+
+    // Bytes.
+    alice.queue = OfflineQueue::with_limits(4, 2 * bytes - 1);
+    alice.send(KEEP, 1_000)?;
+    let failed = pop(&mut alice, 1_000)?;
+    alice.send(KEEP, 1_000)?;
+    assert_eq!(
+        alice.queue.requeue_front(failed),
+        Err(CommsError::QueueFull)
+    );
+    assert_eq!(alice.queue.current_total_bytes(), bytes);
+
+    // An ID that was used again since the pop, and an envelope that is handed back twice.
+    alice.queue = OfflineQueue::default();
+    alice.send(KEEP, 1_000)?;
+    let failed = pop(&mut alice, 1_000)?;
+    let id = failed.id;
+    let QueuedPayload::Ratchet(message) = &failed.payload else {
+        return Err(CommsError::UnsupportedSuite);
+    };
+    let copy = message.clone();
+    let other = alice.encrypt(KEEP, 1_000)?;
+    alice.queue.enqueue_ratchet(id, other, 1_000)?;
+    assert_eq!(
+        alice.queue.requeue_front(failed),
+        Err(CommsError::DuplicateMessageId)
+    );
+    assert!(alice.queue.contains(&id));
+    assert_eq!(
+        alice.queue.requeue_front(QueuedEnvelope {
+            id,
+            payload: QueuedPayload::Ratchet(copy.clone()),
+            retention: KEEP,
+            sent_at: 1_000,
+        }),
+        Err(CommsError::DuplicateMessageId)
+    );
+    assert_eq!(alice.queue.len(), 1);
+    assert_eq!(alice.queue.current_total_bytes(), bytes);
+    assert!(!alice.queue.session_reset_required());
+
+    // The old session is gone, so its envelopes cannot come back.
+    assert_eq!(alice.queue.discard_ratchet_session(), 1);
+    assert_eq!(
+        alice.queue.requeue_front(QueuedEnvelope {
+            id,
+            payload: QueuedPayload::Ratchet(copy),
+            retention: KEEP,
+            sent_at: 1_000,
+        }),
+        Err(CommsError::EpochMismatch)
+    );
+    assert!(alice.queue.is_empty());
+    Ok(())
+}
+
+#[test]
+fn requeue_front_keeps_static_psk_messages_in_sending_order() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x97; 32]);
+    let policy = SuitePolicy::with_non_forward_secret_opt_in(vec![
+        CommSuite::StaticPskXChaCha20Poly1305V0Exp,
+    ])?;
+    let mut session = |local: &[u8]| {
+        StaticPskSession::new(
+            &policy,
+            b"conv".to_vec(),
+            local.to_vec(),
+            SecretKey::from_bytes([0x98; 32]),
+            &mut rng,
+        )
+    };
+    let (mut alice, mut bob) = (session(b"alice")?, session(b"bob")?);
+    let mut queue = OfflineQueue::default();
+    for n in 0..4u8 {
+        let message = alice.encrypt(&[n], KEEP, 1_000, None)?;
+        queue.enqueue_static_psk(MessageId([n; 16]), message, 1_000)?;
+    }
+    let failed: Vec<_> = (0..3)
+        .filter_map(|_| queue.pop_next_deliverable(1_000))
+        .collect();
+    for envelope in failed {
+        queue.requeue_front(envelope)?;
+    }
+    for n in 0..4u8 {
+        let envelope = queue
+            .pop_next_deliverable(1_000)
+            .ok_or(CommsError::MessageNotFound)?;
+        let QueuedPayload::StaticPsk(message) = &envelope.payload else {
+            return Err(CommsError::UnsupportedSuite);
+        };
+        assert_eq!(bob.decrypt(message)?.as_slice(), &[n]);
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_signals_a_reset_when_handed_back_envelopes_are_lost_after_all() -> Result<(), CommsError> {
+    // `arrives` says whether the peer got the last one, which it cannot decrypt without the others.
+    for arrives in [false, true] {
+        let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x99)?;
+        let mut alice = QueuedSender::new(alice, a_rng);
+        let mut popped = Vec::new();
+        for _ in 0..MAX_SKIPPED_KEYS + 6 {
+            alice.send(TTL, 1_000)?;
+            popped.push(pop(&mut alice, 1_000)?);
+        }
+        if arrives {
+            let last = popped.pop().ok_or(CommsError::MessageNotFound)?;
+            assert_eq!(
+                receive(&mut bob, &last),
+                Err(CommsError::TooManySkippedMessages)
+            );
+        }
+        for envelope in popped.into_iter().rev() {
+            alice.queue.requeue_front(envelope)?;
+            // The envelopes can still be delivered.
+            assert!(!alice.queue.session_reset_required());
+        }
+        alice.queue.prune_expired(1_010);
+        assert!(alice.queue.session_reset_required());
+        let live = alice.encrypt(KEEP, 1_010)?;
+        assert_eq!(bob.decrypt(&live), Err(CommsError::TooManySkippedMessages));
+    }
+
+    // An anchor that is refused when it comes back is lost, and the queue has to notice.
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x9A)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    alice.queue = OfflineQueue::new(MAX_EXPIRING_RATCHET_GAP);
+    for _ in 1..MAX_EXPIRING_RATCHET_GAP {
+        alice.send(TTL, 1_000)?;
+    }
+    alice.send(KEEP, 1_000)?;
+    alice.queue.prune_expired(1_010);
+    let anchor = pop(&mut alice, 1_010)?;
+    for _ in 0..MAX_EXPIRING_RATCHET_GAP {
+        alice.send(TTL, 1_010)?;
+    }
+    assert_eq!(
+        alice.queue.requeue_front(anchor),
+        Err(CommsError::QueueFull)
+    );
+    assert!(!alice.queue.session_reset_required());
+    assert_eq!(alice.send(KEEP, 1_010), Err(CommsError::QueueFull));
+    alice.queue.prune_expired(1_020);
+    assert!(alice.queue.session_reset_required());
+    let live = alice.encrypt(KEEP, 1_020)?;
+    assert_eq!(bob.decrypt(&live), Err(CommsError::TooManySkippedMessages));
+    Ok(())
+}
+
+/// Bob, and what is needed to compare him with the queue.
+struct Receiver {
+    session: FsSession,
+    rng: DeterministicTestRng,
+}
+
+impl Receiver {
+    /// Delivers an envelope. The peer may reject it only if it had already passed its position, or if
+    /// the queue was wrong about an earlier one (`excused`).
+    fn take(&mut self, envelope: &QueuedEnvelope, excused: bool) {
+        let QueuedPayload::Ratchet(message) = &envelope.payload else {
+            return;
+        };
+        let at = (message.header.epoch, message.header.counter);
+        let passed = at < (self.session.recv_epoch(), self.session.recv_counter());
+        let received = self.session.decrypt(message);
+        assert!(
+            received.is_ok() || passed || excused,
+            "{at:?}: {received:?}"
+        );
+    }
+}
+
+/// Like `queue_reset_signal_matches_a_real_receiver`, but sends fail and are handed back in any order,
+/// and refused messages are offered again later.
+#[test]
+fn queue_verdict_matches_a_real_receiver_when_sends_fail() -> Result<(), CommsError> {
+    use rand_core::RngCore;
+
+    let (mut resets, mut survivors, mut handed_back, mut retried) = (0, 0, 0, 0);
+    for seed in 0..120u8 {
+        let (session, bob, a_rng, b_rng) = establish_fs_pair(SNAPSHOT_SUITE, seed)?;
+        let mut alice = QueuedSender::new(session, a_rng);
+        let mut bob = Receiver {
+            session: bob,
+            rng: b_rng,
+        };
+        let mut dice = DeterministicTestRng::from_seed([seed ^ 0x5A; 32]);
+        let mut roll = |sides: u32| dice.next_u32() % sides;
+        // A third of the callers follow the documented rules, the others ignore them.
+        let careful = seed.is_multiple_of(3);
+        if !careful && roll(2) == 0 {
+            alice.queue = OfflineQueue::new(1 + roll(40) as usize);
+        }
+        let anchor_every = [12, 60, 400].get(roll(3) as usize).copied().unwrap_or(12);
+        // How often the sender is online, and how often a careless one steps without checking.
+        let online = 1 + roll(16);
+        let careless_step = 1 + roll(4);
+        let mut refused: Vec<(MessageId, RatchetMessage)> = Vec::new();
+        let mut now = 1_000u64;
+        for _ in 0..40 + roll(360) {
+            match roll(100) {
+                action @ 0..=59 => {
+                    if action < 4 && (alice.may_step() || (!careful && roll(careless_step) == 0)) {
+                        alice.session.ratchet_dh_step(&mut alice.rng)?;
+                        assert!(!alice.may_step());
+                    }
+                    let must_keep = careful && alice.queue.ratchet_anchor_required();
+                    let retention = if must_keep || roll(anchor_every) == 0 {
+                        KEEP
+                    } else {
+                        RetentionPolicy::AfterSend {
+                            ttl_secs: 1 + u64::from(roll(60)),
+                        }
+                    };
+                    let message = alice.encrypt(retention, now)?;
+                    let mut id = [0u8; 16];
+                    alice.rng.fill_bytes(&mut id);
+                    let id = MessageId(id);
+                    match alice.queue.enqueue_ratchet(id, message.clone(), now) {
+                        Ok(()) => {}
+                        Err(CommsError::SessionResetRequired) if !careful => {}
+                        Err(CommsError::QueueFull | CommsError::RatchetAnchorRequired)
+                            if !careful =>
+                        {
+                            refused.push((id, message));
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+                60..=69 if !refused.is_empty() => {
+                    let pick = roll(u32::try_from(refused.len()).unwrap_or(1)) as usize;
+                    let (id, message) = refused.swap_remove(pick);
+                    let sent_at = message.header.sent_at;
+                    match alice.queue.enqueue_ratchet(id, message.clone(), sent_at) {
+                        Ok(()) => retried += 1,
+                        Err(CommsError::QueueFull | CommsError::RatchetAnchorRequired) => {
+                            refused.push((id, message));
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+                60..=73 => now += u64::from(roll(8)),
+                74..=79 => {
+                    alice.queue.prune_expired(now);
+                }
+                80..=95 if roll(16) < online => {
+                    // Several envelopes are on their way at once and some of them fail.
+                    let batch = if careful { 1 } else { 1 + roll(90) };
+                    let failing = roll(4) * 100 / 3;
+                    let mut failed = Vec::new();
+                    let mut gap = false;
+                    for _ in 0..batch {
+                        let Some(envelope) = alice.queue.pop_next_deliverable(now) else {
+                            break;
+                        };
+                        if roll(100) < failing {
+                            failed.push(envelope);
+                        } else {
+                            gap |= !failed.is_empty() || alice.queue.session_reset_required();
+                            bob.take(&envelope, gap);
+                        }
+                    }
+                    while !failed.is_empty() {
+                        let pick = roll(u32::try_from(failed.len()).unwrap_or(1)) as usize;
+                        let envelope = failed.swap_remove(pick);
+                        // Nothing was queued since the pop, so neither way may refuse it.
+                        if roll(3) == 0 {
+                            alice.queue.enqueue(envelope)?;
+                        } else {
+                            alice.queue.requeue_front(envelope)?;
+                        }
+                        handed_back += 1;
+                    }
+                }
+                _ => {
+                    // Bob has caught up and replies, which starts a new epoch on both sides.
+                    if alice.queue.is_empty()
+                        && refused.is_empty()
+                        && !alice.queue.session_reset_required()
+                        && bob.session.recv_epoch() == alice.session.send_epoch()
+                    {
+                        let reply = bob.session.encrypt(b"r", KEEP, now, None, &mut bob.rng)?;
+                        alice.session.decrypt(&reply)?;
+                    }
+                }
+            }
+            if alice.queue.session_reset_required() {
+                break;
+            }
+        }
+
+        let signalled = alice.queue.session_reset_required();
+        assert!(!(careful && signalled), "seed {seed}");
+        while let Some(envelope) = alice.queue.pop_next_deliverable(now) {
+            bob.take(&envelope, alice.queue.session_reset_required());
+        }
+        // The next message shows the truth: the peer can decrypt it exactly if the queue accepts it.
+        let live = alice.encrypt(KEEP, now)?;
+        let offered = alice
+            .queue
+            .enqueue_ratchet(MessageId([0xFF; 16]), live.clone(), now);
+        let received = bob.session.decrypt(&live);
+        assert_eq!(
+            offered.is_ok(),
+            received.is_ok(),
+            "seed {seed}: {offered:?}, {received:?}"
+        );
+        assert!(!signalled || received.is_err(), "seed {seed}");
+        if received.is_err() {
+            resets += 1;
+        } else {
+            survivors += 1;
+        }
+    }
+    println!(
+        "{resets} resets, {survivors} survivors, {handed_back} handed back, {retried} retried"
+    );
+    assert!(resets >= 20 && survivors >= 50 && handed_back >= 1_000 && retried >= 100);
     Ok(())
 }

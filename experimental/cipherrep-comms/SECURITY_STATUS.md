@@ -93,7 +93,8 @@ step without having sent anything since the previous one, or if an initiator ste
 message. `OfflineQueue::peer_reaches_current_epoch` returns `false` in these cases; the ratchet itself
 does not refuse the step. The ratchet has no message that repairs a session. Section 4 describes how
 `OfflineQueue` avoids and reports the case where expired messages cause it. Messages lost on the
-network after they left the queue are not detected.
+network after they left the queue are not detected unless the caller hands them back with
+`OfflineQueue::requeue_front`.
 
 ## 4. Authenticated Retention & Local-Only Erasure Limits
 
@@ -161,8 +162,14 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   expiring envelopes, so that a message that does not expire while queued can follow. If the peer can
   no longer follow, `session_reset_required` returns `true` and ratchet messages are refused with
   `SessionResetRequired` until `discard_ratchet_session` is called for a new session. This assumes one
-  queue per session and direction, that popped envelopes arrive, and that messages sent around the
-  queue arrive as well.
+  queue per session and direction, that popped envelopes arrive or are handed back, and that messages
+  sent around the queue arrive as well.
+- A popped envelope that did not arrive goes back with `requeue_front`, under the same count, byte,
+  and duplicate ID limits. The queue then corrects its record of what the peer received. If this
+  happens before anything else is popped or queued, the queue is in the same state as before the pop.
+  If the caller drops a failed envelope instead, the peer may be unable to follow without a signal.
+  The queue remembers as many popped ratchet envelopes as it can hold (at least 1,024 and at most
+  65,536); an older one that comes back can cause a reset that was avoidable.
 - Local purging, restart purge-on-restore, and pre-send queue pruning **cannot** guarantee:
   - deletion on remote peer devices or intermediaries;
   - removal from OS swap/pagefiles, hibernation images, or kernel crash/core dumps;

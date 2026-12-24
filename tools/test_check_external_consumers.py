@@ -245,6 +245,20 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("go pkg-config build", proc.stderr)
 
+    def test_go_consumer_needs_only_the_shared_library(self) -> None:
+        lib_dir = self._make_temp_repo().parent / "shared-only"
+        lib_dir.mkdir()
+        lib = lib_dir / self.ffi_lib.name
+        args = ("--skip-build", "--ffi-lib", str(lib), "--consumers", "go")
+
+        missing = self._run_cli(*args)
+        self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+
+        shutil.copy2(self.ffi_lib, lib)
+        proc = self._run_cli(*args)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PASS [go]", proc.stdout)
+
     def test_python_package_without_its_marker_fails(self) -> None:
         repo = self._make_temp_repo()
         (repo / "sdk/python/cipherrep/py.typed").unlink()

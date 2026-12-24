@@ -3,9 +3,9 @@
 
 Checks the language-neutral SDK contract under sdk/contracts/:
   * contract.v0.json validates against contract.v0.schema.json with a stdlib subset of
-    JSON Schema. Supported
-    keywords: type, required, properties, additionalProperties(false), items, enum,
-    const, pattern, minLength, minItems, additionalProperties(schema), $ref into #/$defs. Duplicate JSON keys fail.
+    JSON Schema. Supported keywords: type, required, properties, additionalProperties
+    (false or a schema), items, enum, const, pattern, minLength, minItems, $ref into
+    #/$defs. Duplicate JSON keys fail.
   * every error code referenced by an operation exists in the errorModel, and every
     errorModel code is either in the reason list of spec/verifier-outcomes.md or is
     flagged "proposed": true. Explicit spec status mappings are cross-checked.

@@ -73,3 +73,20 @@ Usability findings of an outside-user test of the SDKs, the CLI and the Studio. 
 | cli | Checked output and arguments, example inputs, help text | `crates/cipherrep-refapp`, `crates/cipherrep-conformance` | round 4 | integrated |
 | studio | Results in view, pending gates as in the CLI, named rating errors | `apps/refapp-web` | round 4 | integrated |
 | security | Privacy leakage matrix, status of old findings | `security` | round 4 | integrated |
+
+## Core protocol round 1 (stacked on pull request 29)
+
+A second session works on the core protocol, stacked on the pull request 29 head so the two changes do not conflict. It edits no file that pull request 29 changed, except for the additive registration points listed below. The SDK bindings, WASM, the Web Studio and the reference apps are out of scope.
+
+- **Integration branch:** `agy/core-protocol-r1`
+- **Base:** `nodata/inspiring-fermi-kt1x6t` at `7910f36ac0b8fb5937dd25cea98694963cab0afc` (on top of `main` at `b1cc63b8a0892f511010bd99cdc1186bd406a958`)
+- **Baseline at the base:** `cargo test --workspace --locked` 225 passed, 0 failed. The Python, Node and Rust evaluators each check 177 fixtures with 0 findings.
+- **Merge order:** pull request 29 first. Then this branch, rebased onto `main` and revalidated.
+
+| Lane | Scope | Exclusively owned files | Depends on | State |
+|---|---|---|---|---|
+| trace | Machine-readable requirements, trust assumptions and traceability registries, with a checker | `spec/schemas/registry/{requirements,trust-assumptions,traceability}.v0.json`, the matching `spec/schemas/meta/*.schema.json`, `tools/check_traceability.py`, `tools/test_check_traceability.py`, `docs/engineering/traceability.md` | none | claimed |
+| scope | PROVISIONAL claim-scope integrity profile (ADR-0008 item 3) | `crates/cipherrep-reputation/src/scope.rs`, `spec/claim-scope-integrity.md`, `spec/schemas/profiles/P13-claim-scope.input.schema.json`, `tests/fixtures/claim-scope`. Additive profile registration in `crates/cipherrep-conformance`, `tools/check_fixtures.*`, `tools/compare_evaluators.py`, `tools/fuzz_differential.py`, `tools/selftest_evaluators.py`, `spec/schemas/registry/outcomes.v0.json` | none | claimed |
+| attest | Isolated experiment: signed attestations, identity binding, replay and substitution, rotation, revocation lists, selective disclosure | `experimental/cipherrep-attest` | none | claimed |
+| translog | Isolated DR-0002 experiment: append-only Merkle log, signed tree heads, omission detection | `experimental/cipherrep-translog` | none | claimed |
+| integrator | CI wiring, notices, plan and decision records | `.github/workflows`, `THIRD-PARTY-NOTICES.md`, `PLAN.md`, `crates/README.md`, `docs/owner-decisions.md`, this file | all lanes | claimed |

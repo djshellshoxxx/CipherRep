@@ -7,6 +7,24 @@
  * Noncryptographic: cr_verify_presentation and cr_validate_credential always
  * fail closed with CR_ERR_CAPABILITY_UNAVAILABLE pending owner decisions D3 and D4.
  * Secret zeroization hooks are blocked by D3; no zeroization guarantee is stated.
+ *
+ * ABI compatibility rule (PROVISIONAL): cr_abi_version() changes only when an existing
+ * function signature, struct layout, constant value or ownership rule changes. Adding
+ * functions, structs, constants or codes keeps it. Existing structs never grow; new
+ * fields come with a new struct and a new function. A matching version therefore does
+ * not show that a library has every function declared here: an older library lacks later
+ * additions, and a missing symbol fails when the consumer links or loads.
+ *
+ * Thread safety: operations take handles as const pointers and only read them, so calls
+ * may run concurrently on one client or one policy. Each call needs its own out-parameters.
+ * cr_handle_free() and cr_policy_free() must not overlap any call that uses the same
+ * handle, and the handle must not be used afterwards. The library does not check this.
+ *
+ * Resource limits: each caller string costs its byte length, minimum 1, against
+ * max_input_bytes, summed over the strings of one call (NUL terminators are not counted).
+ * The policy document, the fixture document and the conformance profile name are each
+ * bounded on their own. Lists are bounded by max_list_length. Exceeding a limit returns
+ * CR_ERR_INVALID_INPUT.
  */
 
 #ifndef CIPHERREP_H
@@ -62,6 +80,14 @@ extern "C" {
 /** Gate/fixture-only pass: later checks pending; NEVER authorizes a claim. */
 #define CR_STATUS_CONTINUE                    6
 
+/* ---- Passed-check bits (uint32_t), in pipeline order ------------------ */
+
+#define CR_CHECK_VERSION_GATE               0x01u /* "version_gate" */
+#define CR_CHECK_POLICY_BINDING             0x02u /* "policy_binding" */
+#define CR_CHECK_FRESHNESS                  0x04u /* "freshness" */
+#define CR_CHECK_LIFECYCLE                  0x08u /* "lifecycle" */
+#define CR_CHECK_MOCK_R0                    0x10u /* "mock_r0_arithmetic" */
+
 /* ---- Retention expiry policy modes (int32_t) -------------------------- */
 
 #define CR_EXPIRY_NO_EXPIRY                   0
@@ -114,6 +140,15 @@ typedef struct cr_verification_result {
     bool mock;          /**< true for noncryptographic mock evaluation */
 } cr_verification_result_t;
 
+/** cr_verification_result_t plus the checks passed by the call; filled by the *_ex functions. */
+typedef struct cr_verification_detail {
+    size_t struct_size;     /**< Must equal sizeof(cr_verification_detail_t). */
+    int32_t status;         /**< CR_STATUS_* */
+    int32_t reason;         /**< 0 if absent, else CR_ERR_* */
+    uint32_t checks_passed; /**< CR_CHECK_* bits; 0 unless the call passed. */
+    bool mock;              /**< true for noncryptographic mock evaluation */
+} cr_verification_detail_t;
+
 typedef struct cr_presented_binding {
     size_t struct_size; /**< Must equal sizeof(cr_presented_binding_t). */
     const char *policy_id;
@@ -142,6 +177,29 @@ typedef struct cr_lifecycle_result {
     cr_buffer_t next_state; /**< Library-allocated; release with cr_free_buffer(). */
     bool idempotent_replay;
 } cr_lifecycle_result_t;
+
+typedef struct cr_lifecycle_replay_result {
+    size_t struct_size;      /**< Must equal sizeof(cr_lifecycle_replay_result_t). */
+    int32_t status;          /**< CR_STATUS_CONTINUE or CR_STATUS_INVALID (never CR_STATUS_VALID) */
+    int32_t reason;          /**< 0 if absent, else CR_ERR_* */
+    cr_buffer_t final_state; /**< Library-allocated (NULL if absent); release with cr_free_buffer(). */
+} cr_lifecycle_replay_result_t;
+
+typedef struct cr_client_info {
+    size_t struct_size; /**< Must equal sizeof(cr_client_info_t). */
+    uint64_t supported_major;
+    uint64_t max_input_bytes;
+    uint64_t max_list_length;
+    size_t capability_count; /**< Valid indexes for cr_client_capability(). */
+} cr_client_info_t;
+
+typedef struct cr_policy_info {
+    size_t struct_size; /**< Must equal sizeof(cr_policy_info_t). */
+    int64_t threshold;
+    int64_t minimum_count;
+    uint64_t max_snapshot_age;
+    size_t allowed_suite_count; /**< Valid indexes for cr_policy_allowed_suite(). */
+} cr_policy_info_t;
 
 typedef struct cr_lifecycle_trace {
     size_t struct_size;     /**< Must equal sizeof(cr_lifecycle_trace_t). */
@@ -275,6 +333,50 @@ int32_t cr_policy_id(
     size_t *out_len
 );
 
+/** Bound domain ID, with the buffer protocol of cr_policy_id(). */
+int32_t cr_policy_domain_id(
+    const cr_policy_t *policy,
+    char *out_buf,
+    size_t out_cap,
+    size_t *out_len
+);
+
+/** Bound audience ID, with the buffer protocol of cr_policy_id(). */
+int32_t cr_policy_audience_id(
+    const cr_policy_t *policy,
+    char *out_buf,
+    size_t out_cap,
+    size_t *out_len
+);
+
+/**
+ * Allowed suite label at index, with the buffer protocol of cr_policy_id().
+ * index >= allowed_suite_count returns CR_ERR_INVALID_INPUT and sets *out_len = 0.
+ */
+int32_t cr_policy_allowed_suite(
+    const cr_policy_t *policy,
+    size_t index,
+    char *out_buf,
+    size_t out_cap,
+    size_t *out_len
+);
+
+int32_t cr_policy_info(const cr_policy_t *policy, cr_policy_info_t *out_info);
+
+int32_t cr_client_info(const cr_client_t *handle, cr_client_info_t *out_info);
+
+/**
+ * Declared capability label at index, with the buffer protocol of cr_policy_id().
+ * index >= capability_count returns CR_ERR_INVALID_INPUT and sets *out_len = 0.
+ */
+int32_t cr_client_capability(
+    const cr_client_t *handle,
+    size_t index,
+    char *out_buf,
+    size_t out_cap,
+    size_t *out_len
+);
+
 void cr_policy_free(cr_policy_t *policy);
 
 int32_t cr_negotiate_version(
@@ -294,6 +396,10 @@ int32_t cr_evaluate_policy(
     cr_verification_result_t *out_result
 );
 
+/**
+ * A NULL or over-limit field is returned as CR_ERR_INVALID_INPUT. A field that is not
+ * valid UTF-8 returns CR_OK with INVALID / CR_ERR_INVALID_ENCODING.
+ */
 int32_t cr_check_policy_binding(
     const cr_client_t *handle,
     const cr_policy_t *policy,
@@ -301,6 +407,10 @@ int32_t cr_check_policy_binding(
     cr_verification_result_t *out_result
 );
 
+/**
+ * A NULL or over-limit challenge_id is returned as CR_ERR_INVALID_INPUT. A challenge_id
+ * that is not valid UTF-8 returns CR_OK with INVALID / CR_ERR_INVALID_ENCODING.
+ */
 int32_t cr_check_freshness(
     const cr_client_t *handle,
     const cr_policy_t *policy,
@@ -328,6 +438,68 @@ int32_t cr_evaluate_pipeline(
     const cr_str_t *seen_challenges,
     size_t seen_count,
     cr_verification_result_t *out_result
+);
+
+/*
+ * The *_ex functions take the same inputs and return the same codes as the functions
+ * they are named after, and also report the passed checks.
+ */
+int32_t cr_negotiate_version_ex(
+    const cr_client_t *handle,
+    int64_t major,
+    int64_t minor,
+    const char *const *critical_fields,
+    size_t critical_count,
+    cr_verification_detail_t *out_result
+);
+
+int32_t cr_evaluate_policy_ex(
+    const cr_client_t *handle,
+    const cr_policy_t *policy,
+    const int64_t *ratings,
+    size_t ratings_len,
+    cr_verification_detail_t *out_result
+);
+
+int32_t cr_check_policy_binding_ex(
+    const cr_client_t *handle,
+    const cr_policy_t *policy,
+    const cr_presented_binding_t *presented,
+    cr_verification_detail_t *out_result
+);
+
+int32_t cr_check_freshness_ex(
+    const cr_client_t *handle,
+    const cr_policy_t *policy,
+    const cr_freshness_presentation_t *presentation,
+    int64_t now,
+    const char *const *seen_challenges,
+    size_t seen_count,
+    cr_verification_detail_t *out_result
+);
+
+int32_t cr_evaluate_pipeline_ex(
+    const cr_client_t *handle,
+    const cr_policy_t *policy,
+    const cr_pipeline_input_t *input,
+    const cr_str_t *seen_challenges,
+    size_t seen_count,
+    cr_verification_detail_t *out_result
+);
+
+/**
+ * Replay events from a machine's initial state. A refused sequence returns CR_OK with
+ * INVALID and a reason (a second consume is CR_ERR_DUPLICATE_AUTHORIZATION). An unknown
+ * machine returns CR_ERR_INVALID_INPUT; "snapshot" and "presentation" return
+ * CR_ERR_CAPABILITY_UNAVAILABLE pending owner decision B15.
+ * On success, out_result->final_state MUST be released with cr_free_buffer().
+ */
+int32_t cr_lifecycle_replay(
+    const cr_client_t *handle,
+    cr_str_t machine,
+    const cr_str_t *events,
+    size_t events_count,
+    cr_lifecycle_replay_result_t *out_result
 );
 
 /**

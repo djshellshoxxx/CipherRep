@@ -13,6 +13,26 @@ Target mapping: [targets/c-abi.md](../contracts/targets/c-abi.md).
 - `cr_verify_presentation` and `cr_validate_credential` always fail closed with
   `CR_ERR_CAPABILITY_UNAVAILABLE` pending open owner decisions `D3` and `D4`.
 - Secret zeroization hooks are blocked by `D3`; no zeroization guarantee is stated.
+- `cr_lifecycle_replay` replays the authorization and contribution machines. Snapshot and
+  presentation return `CR_ERR_CAPABILITY_UNAVAILABLE` pending `B15`.
+- The `*_ex` functions report passed checks as `CR_CHECK_*` bits. `cr_client_info`,
+  `cr_client_capability`, `cr_policy_info` and the `cr_policy_*` string getters read handle
+  configuration.
+
+## ABI compatibility (PROVISIONAL)
+
+- `cr_abi_version()` changes only when an existing function signature, struct layout,
+  constant value or ownership rule changes.
+- Added functions, structs, constants and codes keep it. Existing structs never grow; new
+  fields come with a new struct and a new function.
+- A matching version does not show that a library has every function in the header. An older
+  library lacks later additions, so build and ship the header and library together, or
+  resolve each symbol you need and fail if one is missing.
+
+## Threads
+
+Calls that take a handle may run concurrently on one client or policy. `cr_handle_free` and
+`cr_policy_free` must not overlap any call using that handle; the caller enforces this.
 
 ## Build & Test
 

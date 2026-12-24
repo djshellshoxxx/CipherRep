@@ -11,7 +11,10 @@ pragma solidity ^0.8.20;
 interface ICipherRepVerifier {
     /// @notice Primary verifier outcome statuses (spec/verifier-outcomes.md).
     /// @dev UNSUPPORTED, STALE, and INDETERMINATE MUST NOT be collapsed into a single boolean or revert.
+    ///      UNSPECIFIED is the zero value of an unset outcome. It is never a verdict and MUST be treated
+    ///      as non-authorising. The remaining values match the C ABI CR_STATUS_* numbers 1 to 5.
     enum VerifierStatus {
+        UNSPECIFIED,
         VALID,
         INVALID,
         UNSUPPORTED,

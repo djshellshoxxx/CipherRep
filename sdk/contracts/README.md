@@ -12,6 +12,7 @@ Files:
 - `targets/*.md` tables: one row per operation; the row status and blockers must match the contract (after `targetOverrides`).
 - `tests/test_validate_sdk_contracts.py`: regression tests for the validator (mutation tests on a copy). Run with `python3 -I sdk/contracts/tests/test_validate_sdk_contracts.py`.
 - `../../tools/validate_sdk_contracts.py`: checks the contract, error references, blocked items and target coverage.
+- `../../tools/check_contract_parity.py`: compares `symbols` and `helperSymbols` with the public names in each binding's source, in both directions, and the refapp contract version label with `contractVersion`.
 
 ## Architecture
 
@@ -81,6 +82,10 @@ Contract 0.2.0 adds operations and optional fields only. Three original operatio
 | `evaluate_policy` | `PolicyInput` in, `EvaluationResult` out | A client handle, a policy handle and integer ratings in. A `VerificationResult`-like value out, which can be `VALID` with `mock: true`. |
 | `negotiate_version` | `VersionDecision` out | A `VerificationResult`-like value with status `CONTINUE` or `UNSUPPORTED`. Rust, Python, Go and TypeScript also offer a helper that returns a `VersionDecision`. |
 | `conformance_run` | `ConformanceRequest` in, a list of results out | A profile label and one fixture document in, one `ConformanceResult` out. Its status can be `CONTINUE`. |
+
+## Binding symbols
+
+`symbols` maps each operation to the names that implement it per target. `helperSymbols` lists the other public names of a target, such as metadata getters and release functions. `lifecycle_replay` is implemented by the Rust, C, Python, Go and WASM/TypeScript targets. `evaluate_pipeline_with_provenance` is an additive Rust-only helper. The parity check compares names, not parameter or result shapes.
 
 ## Per-target overrides
 

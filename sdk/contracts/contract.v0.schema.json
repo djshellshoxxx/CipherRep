@@ -13,6 +13,8 @@
     "sourceSpecs",
     "targets",
     "operations",
+    "symbols",
+    "helperSymbols",
     "types",
     "errorModel",
     "versioning",
@@ -61,6 +63,31 @@
       "minItems": 1,
       "items": {
         "$ref": "#/$defs/operation"
+      }
+    },
+    "symbols": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "helperSymbols": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "types": {

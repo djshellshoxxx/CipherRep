@@ -528,6 +528,327 @@
       }
     }
   ],
+  "symbols": {
+    "init": {
+      "rust": [
+        "init"
+      ],
+      "c-abi": [
+        "cr_init"
+      ],
+      "python": [
+        "init"
+      ],
+      "go": [
+        "Init"
+      ],
+      "wasm-typescript": [
+        "init"
+      ]
+    },
+    "negotiate_version": {
+      "rust": [
+        "negotiate_version"
+      ],
+      "c-abi": [
+        "cr_negotiate_version",
+        "cr_negotiate_version_ex"
+      ],
+      "python": [
+        "negotiate_version"
+      ],
+      "go": [
+        "NegotiateVersion"
+      ],
+      "wasm-typescript": [
+        "negotiateVersion"
+      ]
+    },
+    "load_policy": {
+      "rust": [
+        "load_policy"
+      ],
+      "c-abi": [
+        "cr_policy_load"
+      ],
+      "python": [
+        "load_policy"
+      ],
+      "go": [
+        "LoadPolicy"
+      ],
+      "wasm-typescript": [
+        "loadPolicy"
+      ]
+    },
+    "evaluate_policy": {
+      "rust": [
+        "evaluate_policy"
+      ],
+      "c-abi": [
+        "cr_evaluate_policy",
+        "cr_evaluate_policy_ex"
+      ],
+      "python": [
+        "evaluate_policy"
+      ],
+      "go": [
+        "EvaluatePolicy"
+      ],
+      "wasm-typescript": [
+        "evaluatePolicy"
+      ]
+    },
+    "verify_presentation": {
+      "rust": [
+        "verify_presentation"
+      ],
+      "c-abi": [
+        "cr_verify_presentation"
+      ],
+      "python": [
+        "verify_presentation"
+      ],
+      "go": [
+        "VerifyPresentation"
+      ],
+      "wasm-typescript": [
+        "verifyPresentation"
+      ],
+      "evm": [
+        "verifyPresentation"
+      ]
+    },
+    "validate_credential": {
+      "rust": [
+        "validate_credential"
+      ],
+      "c-abi": [
+        "cr_validate_credential"
+      ],
+      "python": [
+        "validate_credential"
+      ],
+      "go": [
+        "ValidateCredential"
+      ],
+      "wasm-typescript": [
+        "validateCredential"
+      ],
+      "evm": [
+        "validateCredential"
+      ]
+    },
+    "lifecycle_apply_event": {
+      "rust": [
+        "lifecycle_apply_event"
+      ],
+      "c-abi": [
+        "cr_lifecycle_apply_event"
+      ],
+      "python": [
+        "lifecycle_apply_event"
+      ],
+      "go": [
+        "LifecycleApplyEvent"
+      ],
+      "wasm-typescript": [
+        "lifecycleApplyEvent"
+      ]
+    },
+    "handle_release": {
+      "rust": [
+        "handle_release"
+      ],
+      "c-abi": [
+        "cr_handle_free"
+      ],
+      "python": [
+        "handle_release"
+      ],
+      "go": [
+        "HandleRelease"
+      ],
+      "wasm-typescript": [
+        "handleRelease"
+      ]
+    },
+    "conformance_run": {
+      "rust": [
+        "conformance_run"
+      ],
+      "c-abi": [
+        "cr_conformance_run"
+      ],
+      "python": [
+        "conformance_run"
+      ],
+      "go": [
+        "ConformanceRun"
+      ],
+      "wasm-typescript": [
+        "conformanceRun"
+      ]
+    },
+    "check_policy_binding": {
+      "rust": [
+        "check_policy_binding"
+      ],
+      "c-abi": [
+        "cr_check_policy_binding",
+        "cr_check_policy_binding_ex"
+      ],
+      "python": [
+        "check_policy_binding"
+      ],
+      "go": [
+        "CheckPolicyBinding"
+      ],
+      "wasm-typescript": [
+        "checkPolicyBinding"
+      ]
+    },
+    "check_freshness": {
+      "rust": [
+        "check_freshness"
+      ],
+      "c-abi": [
+        "cr_check_freshness",
+        "cr_check_freshness_ex"
+      ],
+      "python": [
+        "check_freshness"
+      ],
+      "go": [
+        "CheckFreshness"
+      ],
+      "wasm-typescript": [
+        "checkFreshness"
+      ]
+    },
+    "evaluate_pipeline": {
+      "rust": [
+        "evaluate_pipeline"
+      ],
+      "c-abi": [
+        "cr_evaluate_pipeline",
+        "cr_evaluate_pipeline_ex"
+      ],
+      "python": [
+        "evaluate_pipeline"
+      ],
+      "go": [
+        "EvaluatePipeline"
+      ],
+      "wasm-typescript": [
+        "evaluatePipeline"
+      ]
+    },
+    "evaluate_retention": {
+      "rust": [
+        "evaluate_retention"
+      ],
+      "c-abi": [
+        "cr_evaluate_retention"
+      ],
+      "python": [
+        "evaluate_retention"
+      ],
+      "go": [
+        "EvaluateRetention"
+      ],
+      "wasm-typescript": [
+        "evaluateRetention"
+      ]
+    },
+    "evaluate_diversity": {
+      "rust": [
+        "evaluate_diversity"
+      ],
+      "c-abi": [
+        "cr_evaluate_diversity"
+      ],
+      "python": [
+        "evaluate_diversity"
+      ],
+      "go": [
+        "EvaluateDiversity"
+      ],
+      "wasm-typescript": [
+        "evaluateDiversity"
+      ]
+    },
+    "lifecycle_replay": {
+      "rust": [
+        "lifecycle_replay"
+      ],
+      "c-abi": [
+        "cr_lifecycle_replay"
+      ],
+      "python": [
+        "lifecycle_replay"
+      ],
+      "go": [
+        "LifecycleReplay"
+      ],
+      "wasm-typescript": [
+        "lifecycleReplay"
+      ]
+    }
+  },
+  "helperSymbols": {
+    "rust": [
+      "policy_release",
+      "negotiate_version_claim",
+      "load_policy_document",
+      "conformance_run_bytes",
+      "evaluate_pipeline_with_provenance",
+      "is_safe_int"
+    ],
+    "c-abi": [
+      "cr_abi_version",
+      "cr_policy_id",
+      "cr_policy_domain_id",
+      "cr_policy_audience_id",
+      "cr_policy_allowed_suite",
+      "cr_policy_info",
+      "cr_client_info",
+      "cr_client_capability",
+      "cr_policy_free",
+      "cr_error_code_str",
+      "cr_error_category",
+      "cr_status_str",
+      "cr_free_buffer"
+    ],
+    "python": [
+      "negotiate_version_claim"
+    ],
+    "go": [
+      "NegotiateVersionClaim",
+      "Error",
+      "Unwrap",
+      "AuthorizesClaim",
+      "String",
+      "GoString",
+      "Close",
+      "SupportedMajor",
+      "Limits",
+      "Capabilities",
+      "PolicyID",
+      "DomainID",
+      "AudienceID",
+      "AllowedSuites",
+      "Threshold",
+      "MinimumCount",
+      "MaxSnapshotAge"
+    ],
+    "wasm-typescript": [
+      "loadWasm",
+      "wasmBackend",
+      "negotiateVersionClaim",
+      "parseStrictIJson"
+    ]
+  },
   "types": {
     "InitConfig": {
       "description": "Explicit verifier configuration. No defaults are read from environment or globals.",

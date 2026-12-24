@@ -18,8 +18,10 @@ import argparse
 import gzip
 import hashlib
 import io
+import os
 import sys
 import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -113,14 +115,24 @@ def write_bundle(root: Path, out_dir: Path) -> Path:
     name, files = bundle_files(root)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{name}.tar.gz"
-    with out.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-            for rel in sorted(files):
-                # TarInfo defaults to mtime 0, uid/gid 0 and empty owner names.
-                info = tarfile.TarInfo(f"{name}/{rel}")
-                info.size = len(files[rel])
-                info.mode = 0o644
-                tar.addfile(info, io.BytesIO(files[rel]))
+    # Write a temporary sibling and rename it: an existing symlink at `out` is
+    # replaced, not written through, and a failed write leaves `out` as it was.
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{name}-", suffix=".tmp", dir=out_dir)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+                    for rel in sorted(files):
+                        # TarInfo defaults to mtime 0, uid/gid 0 and empty owner names.
+                        info = tarfile.TarInfo(f"{name}/{rel}")
+                        info.size = len(files[rel])
+                        info.mode = 0o644
+                        tar.addfile(info, io.BytesIO(files[rel]))
+        tmp.chmod(0o644)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out
 
 

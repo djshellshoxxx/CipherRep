@@ -272,7 +272,12 @@ export class PolicyHandle {
 
 /** Load the locally built Rust/WASM module explicitly before init. No JS fallback. */
 export function loadWasm(options?: {
-  moduleOrPath?: BufferSource | WebAssembly.Module | Response | RequestInfo | URL | Promise<Response | BufferSource | WebAssembly.Module>;
+  /**
+   * The WASM bytes (ArrayBuffer or a view), a URL string, or a URL, Request, Response,
+   * WebAssembly.Module or a Promise of one of these. The object member covers the types that
+   * exist only with the DOM library.
+   */
+  moduleOrPath?: ArrayBuffer | ArrayBufferView | string | object;
 }): Promise<void>;
 /** Reports rust-wasm only after successful module instantiation. */
 export function wasmBackend(): "rust-wasm" | "unavailable";

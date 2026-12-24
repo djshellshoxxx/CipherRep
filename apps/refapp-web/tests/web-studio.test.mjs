@@ -1346,3 +1346,55 @@ test("apps-6: the fixture catalog shows files added to and removed from a profil
     assert.equal(await listed(), false);
   });
 });
+
+// WCAG 2.x relative luminance and contrast ratio of two #rrggbb colours.
+function contrast(a, b) {
+  const luminance = (hex) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test("theme tokens keep 4.5:1 for text and 3:1 for control borders in all three themes", async () => {
+  const brand = await readFile(join(APP_DIR, "branding", "cdl-theme.css"), "utf8");
+  const studio = await readFile(join(APP_DIR, "styles.css"), "utf8");
+  const tokens = (css, selector) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, selector);
+    const block = css.slice(start, css.indexOf("}", start));
+    return Object.fromEntries([...block.matchAll(/(--[a-z-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)].map((m) => [m[1], m[2]]));
+  };
+  const dark = { ...tokens(brand, ":root"), ...tokens(studio, ":root") };
+  const themes = {
+    dark,
+    light: { ...dark, ...tokens(studio, '[data-theme="light"]') },
+    "high-contrast": { ...dark, ...tokens(studio, '[data-theme="high-contrast"]') },
+  };
+  const textPairs = [
+    ["--studio-on-primary", "--cdl-primary"],
+    ...["--cdl-text", "--cdl-muted", "--cdl-secondary"].flatMap((fg) => [[fg, "--cdl-bg"], [fg, "--cdl-panel"]]),
+    ["--cdl-text", "--studio-input-bg"],
+    ["--studio-danger", "--studio-danger-bg"],
+    ["--cdl-success", "--studio-success-bg"],
+    ["--cdl-warning", "--studio-warning-bg"],
+    ["--cdl-secondary", "--studio-info-bg"],
+    ["--studio-gap", "--studio-gap-bg"],
+  ];
+  for (const [name, theme] of Object.entries(themes)) {
+    for (const [fg, bg] of textPairs) {
+      assert.ok(contrast(theme[fg], theme[bg]) >= 4.5, `${name}: ${fg} on ${bg}`);
+    }
+    for (const bg of ["--cdl-bg", "--cdl-panel", "--studio-input-bg"]) {
+      assert.ok(contrast(theme["--studio-control-border"], theme[bg]) >= 3, `${name}: control border on ${bg}`);
+    }
+  }
+  for (const selector of [".theme-switcher", ".nav-tab", ".btn", ".field-input,\n.field-range"]) {
+    const start = studio.indexOf(`\n${selector} {`);
+    assert.ok(studio.slice(start, studio.indexOf("}", start)).includes("var(--studio-control-border)"), selector);
+  }
+});

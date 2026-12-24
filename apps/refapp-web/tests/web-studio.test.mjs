@@ -1278,3 +1278,71 @@ test("apps-1: the bundle validator rejects unknown keys and nested overclaims", 
     assert.equal(validateMockBundle(JSON.stringify(bundle)).valid, false, JSON.stringify(bundle));
   }
 });
+
+function rawHostGet(port, path, headers, setHost = true) {
+  return new Promise((resolvePromise, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, headers, setHost }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolvePromise({ statusCode: res.statusCode, type: res.headers["content-type"], body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function withStudioServer(fn) {
+  const server = createStudioServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    await fn(server.address().port);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+}
+
+test("apps-5: only loopback Host names with the bound port are answered", async () => {
+  await withStudioServer(async (port) => {
+    for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `LocalHost:${port}`, `[::1]:${port}`]) {
+      assert.equal((await rawHostGet(port, "/api/fixtures", { Host: host })).statusCode, 200, host);
+    }
+    for (const host of [`attacker.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, `localhost.attacker.example:${port}`]) {
+      for (const path of ["/", "/api/fixtures", "/api/fixture/arithmetic/arithmetic-spec-pass-1800-of-20.json", "/src/app.mjs", "/sdk/wasm-ts/src/index.mjs"]) {
+        assert.equal((await rawHostGet(port, path, { Host: host })).statusCode, 403, `${host} ${path}`);
+      }
+    }
+    assert.equal((await rawHostGet(port, "/", {}, false)).statusCode, 400, "HTTP/1.1 without Host");
+  });
+});
+
+test("error pages carry the CDL identity for navigation and stay plain text for other callers", async () => {
+  await withStudioServer(async (port) => {
+    const host = `127.0.0.1:${port}`;
+    const page = await rawHostGet(port, "/nope.html", { Host: host, Accept: "text/html,*/*" });
+    assert.equal(page.statusCode, 403);
+    assert.match(page.type, /^text\/html/);
+    for (const part of ["<svg ", "https://djshellshoxxx.github.io/circuitdriftlabs/\"", "https://djshellshoxxx.github.io/circuitdriftlabs/#projects\"", "/branding/cdl-theme.css"]) {
+      assert.ok(page.body.includes(part), part);
+    }
+    const api = await rawHostGet(port, "/api/fixture/arithmetic/missing.json", { Host: host, Accept: "*/*" });
+    assert.equal(api.statusCode, 404);
+    assert.match(api.type, /^text\/plain/);
+    assert.equal(api.body, "Not Found");
+  });
+});
+
+test("apps-6: the fixture catalog shows files added to and removed from a profile directory", async () => {
+  const name = `zz-catalog-${process.pid}.json`;
+  const file = join(REPO_ROOT, "tests", "fixtures", "arithmetic", name);
+  await withStudioServer(async (port) => {
+    const listed = async () => JSON.parse((await rawHttpGet(port, "/api/fixtures")).body).fixtures.some((f) => f.path === `arithmetic/${name}`);
+    assert.equal(await listed(), false);
+    try {
+      await writeFile(file, "{}");
+      assert.equal(await listed(), true);
+    } finally {
+      await unlink(file);
+    }
+    assert.equal(await listed(), false);
+  });
+});

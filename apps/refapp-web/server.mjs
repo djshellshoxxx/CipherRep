@@ -3,11 +3,11 @@
  * Local zero-dependency static server for CipherRep Reference Studio.
  * Binds strictly to 127.0.0.1, enforces strict CSP & security headers,
  * serves the Rust/WASM SDK via an exact allowlist,
- * and rejects path traversal attempts.
+ * answers only loopback Host names, and rejects path traversal attempts.
  */
 
 import http from "node:http";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,14 +26,6 @@ const SDK_PUBLIC_ROUTES = new Set([
   "/sdk/wasm-ts/pkg/cipherrep_wasm.js",
   "/sdk/wasm-ts/pkg/cipherrep_wasm_bg.wasm",
 ]);
-
-let catalogCache = null;
-let catalogInFlight = null;
-
-export function invalidateFixturesCache() {
-  catalogCache = null;
-  catalogInFlight = null;
-}
 
 function isUnderSchemaDir(canonicalPath) {
   return canonicalPath === SCHEMA_DIR || canonicalPath.startsWith(SCHEMA_DIR + sep);
@@ -81,10 +73,57 @@ function setSecurityHeaders(res) {
   res.setHeader("Cache-Control", "no-store");
 }
 
+// Inline, so the mark still shows when the Host check also rejects asset requests.
+const CDL_MARK = readFileSync(resolve(BRANDING_ROOT, "cdl-mark.svg"), "utf8").replace(
+  "<svg ",
+  '<svg width="32" height="32" aria-hidden="true" '
+);
+
+// `message` is always one of the fixed strings in this file, never request data.
+function errorPage(statusCode, message) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${statusCode} — CipherRep Reference Studio — Circuit Drift Labs</title>
+  <link rel="stylesheet" href="/branding/cdl-theme.css">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="studio-main">
+    <h1>${statusCode}</h1>
+    <p>${message}</p>
+    <p><a href="/">Back to CipherRep Reference Studio</a></p>
+  </main>
+  <footer class="cdl-brand" aria-label="Circuit Drift Labs identity and project navigation">
+    <a href="https://djshellshoxxx.github.io/circuitdriftlabs/" target="_blank" rel="noopener noreferrer">
+      ${CDL_MARK}
+      <span>Circuit Drift Labs</span>
+    </a>
+    <a href="https://djshellshoxxx.github.io/circuitdriftlabs/#projects" target="_blank" rel="noopener noreferrer">All projects</a>
+    <span class="cdl-exit-note">Exit boundary: these two links leave this local session.</span>
+  </footer>
+</body>
+</html>
+`;
+}
+
+// A browser navigation asks for text/html; script and API callers keep the plain-text error.
 function sendError(res, statusCode, message) {
+  const html = String(res.req.headers.accept || "").includes("text/html");
   setSecurityHeaders(res);
-  res.writeHead(statusCode, { "Content-Type": "text/plain; charset=utf-8" });
-  res.end(message);
+  res.writeHead(statusCode, { "Content-Type": `text/${html ? "html" : "plain"}; charset=utf-8` });
+  res.end(html ? errorPage(statusCode, message) : message);
+}
+
+// Only the loopback names with the bound port, so a rebound DNS name cannot read the studio.
+function isLoopbackHost(req) {
+  const host = String(req.headers.host || "").toLowerCase();
+  const port = req.socket.localPort;
+  return ["127.0.0.1", "localhost", "[::1]"].some(
+    (name) => host === `${name}:${port}` || (port === 80 && host === name)
+  );
 }
 
 function sendJson(res, method, statusCode, payload) {
@@ -101,7 +140,8 @@ function sendJson(res, method, statusCode, payload) {
   }
 }
 
-async function buildFixturesCatalog() {
+// Read on every request, so files added or removed in a profile directory show up at once.
+async function listFixturesCatalog() {
   const rootEntries = await readdir(FIXTURES_ROOT, { withFileTypes: true });
   const fixtures = [];
   for (const dirEntry of rootEntries) {
@@ -188,25 +228,6 @@ async function buildFixturesCatalog() {
     a < b ? -1 : a > b ? 1 : 0
   );
   return { count: fixtures.length, profiles, fixtures };
-}
-
-async function listFixturesCatalog() {
-  const rootStat = await stat(FIXTURES_ROOT);
-  const mtimeMs = rootStat.mtimeMs;
-  if (catalogCache && catalogCache.mtimeMs === mtimeMs) {
-    return catalogCache.catalog;
-  }
-  if (!catalogInFlight) {
-    catalogInFlight = buildFixturesCatalog()
-      .then((catalog) => {
-        catalogCache = { mtimeMs, catalog };
-        return catalog;
-      })
-      .finally(() => {
-        catalogInFlight = null;
-      });
-  }
-  return catalogInFlight;
 }
 
 async function serveFixtureFile(res, method, rest) {
@@ -332,6 +353,11 @@ async function serveFile(res, method, filePath) {
 
 export function createStudioServer() {
   return http.createServer(async (req, res) => {
+    if (!isLoopbackHost(req)) {
+      sendError(res, 403, "Forbidden: unrecognized Host header");
+      return;
+    }
+
     const method = req.method || "GET";
     if (method !== "GET" && method !== "HEAD") {
       sendError(res, 405, "Method Not Allowed");

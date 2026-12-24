@@ -952,6 +952,22 @@ test("Panel 7: batch counts and summary follow cipherrep-refapp verify-bundle", 
   }
 });
 
+test("P10 policy-load rejection reports the SDK error code", () => {
+  const { envelope } = runP10Inspection({
+    localMajor: 1,
+    verPolicyId: "market-trade-v1",
+    verDomainId: "marketplace.trade",
+    verAudienceId: "verifier-1",
+    allowedSuitesText: "suite-a",
+    threshold: 90,
+    minimumCount: 20,
+    maxSnapshotAge: NaN,
+    machine: "none",
+  });
+  assert.equal(envelope.status, "INVALID");
+  assert.equal(envelope.reason, "INVALID_ENCODING");
+});
+
 test("W4-AUD-007: validateMockBundle rejects duplicate-key smuggling and all 5 nested bypass classes", () => {
   const baseValid = {
     schema: MOCK_SCHEMA,

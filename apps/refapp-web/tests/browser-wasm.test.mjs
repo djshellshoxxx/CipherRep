@@ -249,9 +249,10 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   }
   for (const invalid of pipelineRuns.slice(3)) {
     assert.equal(invalid.status, "INVALID");
-    assert.equal(invalid.reason, "INVALID_INPUT");
     assert.equal(invalid.authorizesClaim, false);
   }
+  // The reason is the SDK's error code: non-integers are an encoding error, a zero count an input error.
+  assert.deepEqual(pipelineRuns.slice(3).map((run) => run.reason), ["INVALID_ENCODING", "INVALID_INPUT", "INVALID_ENCODING"]);
 
   // Undecided lifecycle machines show the B15 block, with no state claim and no events to apply.
   const lifecycleViews = await evaluate(`(() => {
@@ -304,6 +305,9 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
       envelope: JSON.parse(verifier.querySelector('.json-preview').textContent),
       invalid: policy.getAttribute('aria-invalid'),
     };
+    // A gate preset refills the fields, so their invalid marks go too.
+    Array.from(verifier.querySelectorAll('button')).find((b) => b.textContent.startsWith('DS-005:')).click();
+    const afterPreset = { value: policy.value, invalid: verifier.querySelectorAll('[aria-invalid="true"]').length };
     policy.value = previous;
     // A rejection that comes back as an envelope marks the empty field too.
     const now = document.querySelector('#vf-now');
@@ -312,7 +316,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
     const emptyNow = now.getAttribute('aria-invalid');
     now.value = '1500';
     document.querySelector('#vf-p10-run-btn').click();
-    return { reputation, emptyPolicy, emptyNow, restoredNow: now.getAttribute('aria-invalid') };
+    return { reputation, emptyPolicy, afterPreset, emptyNow, restoredNow: now.getAttribute('aria-invalid') };
   })()`);
   const [emptyThreshold, highThreshold, zeroCount, restored] = badInput.reputation;
   for (const [view, field] of [[emptyThreshold, "rep-threshold-input"], [highThreshold, "rep-threshold-input"], [zeroCount, "rep-mincount-input"]]) {
@@ -328,6 +332,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   assert.equal(badInput.emptyPolicy.envelope.status, "INVALID");
   assert.equal(badInput.emptyPolicy.envelope.reason, "INVALID_INPUT");
   assert.equal(badInput.emptyPolicy.invalid, "true");
+  assert.deepEqual(badInput.afterPreset, { value: "market-trade-v1", invalid: 0 });
   assert.equal(badInput.emptyNow, "true");
   assert.equal(badInput.restoredNow, null);
 

@@ -1259,3 +1259,22 @@ test("WS-07: diversity presets match their P11 fixtures and envelopes stay mock-
     handle_release(handle);
   }
 });
+
+test("apps-1: the bundle validator rejects unknown keys and nested overclaims", () => {
+  const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER };
+  const forged = [
+    { ...header, verified: true, result: "VALID", signature: "ok" },
+    { ...header, verifier_result: "VALID" },
+    { ...header, authorizesClaim: true },
+    { ...header, summary: { status: ["VALID"], mode: "PRODUCTION" } },
+    { ...header, summary: { status: "ACCEPTED" } },
+    { ...header, summary: { mode: "PRODUCTION" } },
+    { ...header, summary: { authorizesClaim: true } },
+    { ...header, summary: { status: "ACTIVE" } },
+    { ...header, scenario_count: 1, scenarios: [{ id: "x", verified: true, envelope: { ...header } }] },
+    { ...header, results: [{ verified: true }] },
+  ];
+  for (const bundle of forged) {
+    assert.equal(validateMockBundle(JSON.stringify(bundle)).valid, false, JSON.stringify(bundle));
+  }
+});

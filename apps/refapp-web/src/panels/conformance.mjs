@@ -34,6 +34,29 @@ const ALLOWED_NON_PASSING_STATUSES = new Set([
   "INDETERMINATE",
 ]);
 
+// Closed key sets. The first group of each mirrors crates/cipherrep-refapp/src/envelope.rs;
+// the rest are keys that only the studio emits.
+const ENVELOPE_KEYS = new Set([
+  "schema", "mode", "crypto", "suite_id", "banner", "operation", "scenario_id", "fixture_id", "profile",
+  "status", "reason", "arithmetic_gate", "lifecycle_gate", "pipeline_gate", "diversity_gate", "final_state",
+  "gap", "blocking_decisions", "gate_pending", "checks_passed", "provisional_notice", "disclosures", "summary",
+  "gate", "policy_gate", "freshness_gate", "policyId", "checksPassed", "authorizesClaim", "accepted",
+  "reasonCode", "nextState", "idempotentReplay", "sdk_error_alias", "rejected_at_state", "rejected_event",
+  "blocked", "blockedBy", "note", "suggested_status", "suggested_reason", "sdk_gate_result", "contract",
+  "recordClass", "requestedAction", "state", "now", "messages", "evidenceRecords", "invariant",
+  "uniqueCounterparties", "repeatCounterparties", "saturatedDepth", "totalRatings", "fixtureSet", "target",
+  "results",
+]);
+const BATCH_KEYS = new Set([
+  "schema", "mode", "crypto", "suite_id", "banner", "operation", "scenario_count", "fixture_backed_count",
+  "gap_count", "scenarios",
+]);
+const WRAPPER_KEYS = new Set(["id", "title", "category", "scenario", "fixture_id", "gap", "blockedBy", "envelope"]);
+// Local message states of the CR-COM-001 sandbox, allowed only on its message rows.
+const SANDBOX_MESSAGE_STATUSES = new Set([
+  "ACTIVE", "ACTIVE_NO_EXPIRY", "AWAITING_READ", "EXPIRED_PURGED", "INVALID_ENCODING", "UNSUPPORTED_SCHEDULE",
+]);
+
 const GATE_ENUMS = Object.freeze({
   arithmetic_gate: new Set(["PASS", "FAIL"]),
   diversity_gate: new Set(["CONTINUE", "INVALID"]),
@@ -61,7 +84,13 @@ function validateGateFields(obj, pathLabel, violations) {
   }
 }
 
-function validateEnvelopeObject(obj, pathLabel, violations) {
+function validateKeys(obj, allowed, pathLabel, violations) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) violations.push(`${pathLabel}.${key} is not a refapp-mock-v0 key.`);
+  }
+}
+
+function validateEnvelopeObject(obj, pathLabel, violations, allowedKeys = ENVELOPE_KEYS) {
   if (!isPlainObject(obj)) {
     violations.push(`${pathLabel} must be a JSON object.`);
     return;
@@ -106,6 +135,11 @@ function validateEnvelopeObject(obj, pathLabel, violations) {
     }
   }
 
+  if (Object.hasOwn(obj, "authorizesClaim") && obj.authorizesClaim !== false) {
+    violations.push(`${pathLabel}.authorizesClaim must be false in refapp-mock-v0.`);
+  }
+
+  validateKeys(obj, allowedKeys, pathLabel, violations);
   validateGateFields(obj, pathLabel, violations);
 }
 
@@ -134,8 +168,8 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
         `${pathLabel}.status must NEVER be "${node.status}" in refapp-mock-v0.`
       );
     } else if (
-      (pathLabel.endsWith(".sdk_gate_result") || /\.results\[\d+\]$/.test(pathLabel)) &&
-      (typeof node.status !== "string" || !ALLOWED_NON_PASSING_STATUSES.has(node.status))
+      !ALLOWED_NON_PASSING_STATUSES.has(node.status) &&
+      !(/\.messages\[\d+\]$/.test(pathLabel) && SANDBOX_MESSAGE_STATUSES.has(node.status))
     ) {
       violations.push(
         `${pathLabel}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE (got ${JSON.stringify(node.status)}).`
@@ -143,8 +177,11 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
     }
   }
 
-  if (Object.hasOwn(node, "mode") && node.mode === "REAL") {
-    violations.push(`${pathLabel}.mode must NEVER be "REAL" in refapp-mock-v0.`);
+  if (Object.hasOwn(node, "mode") && node.mode !== "MOCK") {
+    violations.push(`${pathLabel}.mode must equal "MOCK" in refapp-mock-v0.`);
+  }
+  if (Object.hasOwn(node, "authorizesClaim") && node.authorizesClaim !== false) {
+    violations.push(`${pathLabel}.authorizesClaim must be false in refapp-mock-v0.`);
   }
   if (Object.hasOwn(node, "crypto") && node.crypto !== "none") {
     violations.push(`${pathLabel}.crypto must equal "none" in refapp-mock-v0.`);
@@ -212,7 +249,7 @@ export function validateMockBundle(input) {
 
   const violations = [];
   let envelopeCount = 1;
-  validateEnvelopeObject(doc, "root", violations);
+  validateEnvelopeObject(doc, "root", violations, Object.hasOwn(doc, "scenarios") ? BATCH_KEYS : ENVELOPE_KEYS);
 
   if (Object.hasOwn(doc, "scenarios") && doc.scenarios !== undefined) {
     if (!Array.isArray(doc.scenarios) || doc.scenarios.length === 0) {
@@ -232,6 +269,8 @@ export function validateMockBundle(input) {
         }
         if (hasSchema || !hasEnvelope) {
           validateEnvelopeObject(item, itemPath, violations);
+        } else {
+          validateKeys(item, WRAPPER_KEYS, itemPath, violations);
         }
         if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
           violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);
@@ -282,6 +321,8 @@ export function validateMockBundle(input) {
         }
         if (Object.hasOwn(item, "schema")) {
           validateEnvelopeObject(item, itemPath, violations);
+        } else {
+          validateKeys(item, new Set([...ENVELOPE_KEYS, ...WRAPPER_KEYS]), itemPath, violations);
         }
         if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
           violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);

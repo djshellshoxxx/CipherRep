@@ -25,6 +25,29 @@ static void test_version_and_tables(void) {
     assert(strcmp(cr_status_str(999), "UNKNOWN") == 0);
 }
 
+static void test_evaluate_diversity(const cr_client_t *client) {
+    const cr_str_t native = {(const uint8_t *)"native", 6};
+    const cr_str_t id = {(const uint8_t *)"cp-a", 4};
+    const cr_diversity_contribution_t rows[] = {
+        {sizeof(cr_diversity_contribution_t), id, 90, native},
+    };
+    const cr_diversity_input_t input = {
+        .struct_size = sizeof(cr_diversity_input_t),
+        .contributions = rows,
+        .contributions_count = 1,
+        .min_unique_counterparties = 1,
+        .repeat_k = 2,
+        .min_repeat_counterparties = 0,
+        .per_counterparty_cap = 1,
+        .min_saturated_depth = 1,
+        .min_total_ratings = 1,
+    };
+    cr_diversity_result_t res = {.struct_size = sizeof(cr_diversity_result_t)};
+    assert(cr_evaluate_diversity(client, &input, &res) == CR_OK);
+    assert(res.status == CR_STATUS_CONTINUE && res.reason == 0 && res.mock);
+    assert(res.unique_counterparties == 1 && res.total_ratings == 1);
+}
+
 static void test_all_operations(void) {
     const char *known[] = {"policy-id", "audience"};
     const char *caps[] = {"clock", "storage"};
@@ -368,6 +391,7 @@ static void test_all_operations(void) {
     cr_buffer_t empty = {.data = NULL, .len = 0};
     cr_free_buffer(empty);
     cr_policy_free(NULL);
+    test_evaluate_diversity(client);
     cr_handle_free(NULL);
 
     cr_policy_free(policy);

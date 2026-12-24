@@ -9,6 +9,7 @@ Target mapping: [targets/c-abi.md](../contracts/targets/c-abi.md).
 - Exports `cr_abi_version()` (`0x00000001`), handle/policy management, version negotiation,
   mock R0 policy evaluation, policy binding, freshness/replay, lifecycle events, conformance
   execution, error/status string queries, and `cr_free_buffer()`.
+- `cr_evaluate_diversity` evaluates the provisional P11 candidate metrics. A pass is `CONTINUE`.
 - `cr_verify_presentation` and `cr_validate_credential` always fail closed with
   `CR_ERR_CAPABILITY_UNAVAILABLE` pending open owner decisions `D3` and `D4`.
 - Secret zeroization hooks are blocked by `D3`; no zeroization guarantee is stated.

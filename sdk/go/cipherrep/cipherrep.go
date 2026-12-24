@@ -320,6 +320,60 @@ func (r RetentionResult) AuthorizesClaim() bool {
 	return false
 }
 
+// Provenance is the issuance provenance of a rating; only native is eligible (P11, PROVISIONAL).
+type Provenance string
+
+const (
+	ProvenanceNative   Provenance = "native"
+	ProvenanceImported Provenance = "imported"
+	ProvenanceLegacy   Provenance = "legacy"
+	ProvenanceExternal Provenance = "external"
+	ProvenanceWrapped  Provenance = "wrapped"
+)
+
+// DiversityContribution is one rating row. Formatting redacts CounterpartyID.
+type DiversityContribution struct {
+	CounterpartyID string
+	Rating         int64
+	Provenance     Provenance
+}
+
+// String redacts the counterparty identifier.
+func (d DiversityContribution) String() string {
+	return fmt.Sprintf("{CounterpartyID:[REDACTED; %d bytes] Rating:%d Provenance:%s}", len(d.CounterpartyID), d.Rating, d.Provenance)
+}
+
+// GoString redacts the counterparty identifier under %#v.
+func (d DiversityContribution) GoString() string {
+	return d.String()
+}
+
+// DiversityPolicy holds candidate diversity thresholds (P11, PROVISIONAL).
+type DiversityPolicy struct {
+	MinUniqueCounterparties int64
+	RepeatK                 int64
+	MinRepeatCounterparties int64
+	PerCounterpartyCap      int64
+	MinSaturatedDepth       int64
+	MinTotalRatings         int64
+}
+
+// DiversityResult holds candidate integer metrics; not fraud probabilities or proof of non-collusion.
+type DiversityResult struct {
+	Status               VerifierStatus
+	Reason               *ErrorCode
+	UniqueCounterparties uint64
+	RepeatCounterparties uint64
+	SaturatedDepth       uint64
+	TotalRatings         uint64
+	Mock                 bool
+}
+
+// AuthorizesClaim always returns false: diversity checks never authorize a claim.
+func (r DiversityResult) AuthorizesClaim() bool {
+	return false
+}
+
 // SnapshotRef references an authenticated snapshot.
 type SnapshotRef struct {
 	SnapshotID    string
@@ -1273,6 +1327,84 @@ func (c *Client) EvaluateRetention(in RetentionInput) (RetentionResult, error) {
 		Reason: reasonFromC(out.reason),
 		State:  statePtr,
 		Mock:   bool(out.mock),
+	}, nil
+}
+
+// EvaluateDiversity evaluates P11 candidate diversity metrics (passing is CONTINUE, never VALID).
+func (c *Client) EvaluateDiversity(contributions []DiversityContribution, policy DiversityPolicy) (DiversityResult, error) {
+	ch, err := c.requireHandle()
+	if err != nil {
+		return DiversityResult{}, err
+	}
+	n := len(contributions)
+	if err := checkSliceLenInt32(n, "contributions"); err != nil {
+		return DiversityResult{}, err
+	}
+
+	var cRows *C.cr_diversity_contribution_t
+	var frees []func()
+	defer func() {
+		for _, free := range frees {
+			free()
+		}
+	}()
+	if n > 0 {
+		raw := C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.cr_diversity_contribution_t{})))
+		if raw == nil {
+			return DiversityResult{}, &SDKError{
+				Code:     CodeInvalidInput,
+				Category: CategoryInvalidInput,
+				Message:  "native allocation failed for contributions",
+			}
+		}
+		frees = append(frees, func() { C.free(raw) })
+		cRows = (*C.cr_diversity_contribution_t)(raw)
+		cSlice := unsafe.Slice(cRows, n)
+		for i, item := range contributions {
+			id, freeID, err := allocCrStr(item.CounterpartyID, "counterparty_id")
+			if err != nil {
+				return DiversityResult{}, err
+			}
+			frees = append(frees, freeID)
+			prov, freeProv, err := allocCrStr(string(item.Provenance), "provenance")
+			if err != nil {
+				return DiversityResult{}, err
+			}
+			frees = append(frees, freeProv)
+			cSlice[i] = C.cr_diversity_contribution_t{
+				struct_size:     C.size_t(unsafe.Sizeof(C.cr_diversity_contribution_t{})),
+				counterparty_id: id,
+				rating:          C.int64_t(item.Rating),
+				provenance:      prov,
+			}
+		}
+	}
+
+	cIn := C.cr_diversity_input_t{
+		struct_size:               C.size_t(unsafe.Sizeof(C.cr_diversity_input_t{})),
+		contributions:             cRows,
+		contributions_count:       C.size_t(n),
+		min_unique_counterparties: C.int64_t(policy.MinUniqueCounterparties),
+		repeat_k:                  C.int64_t(policy.RepeatK),
+		min_repeat_counterparties: C.int64_t(policy.MinRepeatCounterparties),
+		per_counterparty_cap:      C.int64_t(policy.PerCounterpartyCap),
+		min_saturated_depth:       C.int64_t(policy.MinSaturatedDepth),
+		min_total_ratings:         C.int64_t(policy.MinTotalRatings),
+	}
+	out := C.cr_diversity_result_t{
+		struct_size: C.size_t(unsafe.Sizeof(C.cr_diversity_result_t{})),
+	}
+	if rc := C.cr_evaluate_diversity(ch, &cIn, &out); rc != C.CR_OK {
+		return DiversityResult{}, errorFromCode(rc)
+	}
+	return DiversityResult{
+		Status:               statusFromC(out.status),
+		Reason:               reasonFromC(out.reason),
+		UniqueCounterparties: uint64(out.unique_counterparties),
+		RepeatCounterparties: uint64(out.repeat_counterparties),
+		SaturatedDepth:       uint64(out.saturated_depth),
+		TotalRatings:         uint64(out.total_ratings),
+		Mock:                 bool(out.mock),
 	}, nil
 }
 

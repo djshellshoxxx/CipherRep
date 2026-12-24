@@ -150,6 +150,42 @@ class CrRetentionResult(ctypes.Structure):
     ]
 
 
+class CrDiversityContribution(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("counterparty_id", CrStr),
+        ("rating", ctypes.c_int64),
+        ("provenance", CrStr),
+    ]
+
+
+class CrDiversityInput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("contributions", ctypes.POINTER(CrDiversityContribution)),
+        ("contributions_count", ctypes.c_size_t),
+        ("min_unique_counterparties", ctypes.c_int64),
+        ("repeat_k", ctypes.c_int64),
+        ("min_repeat_counterparties", ctypes.c_int64),
+        ("per_counterparty_cap", ctypes.c_int64),
+        ("min_saturated_depth", ctypes.c_int64),
+        ("min_total_ratings", ctypes.c_int64),
+    ]
+
+
+class CrDiversityResult(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("status", ctypes.c_int32),
+        ("reason", ctypes.c_int32),
+        ("unique_counterparties", ctypes.c_uint64),
+        ("repeat_counterparties", ctypes.c_uint64),
+        ("saturated_depth", ctypes.c_uint64),
+        ("total_ratings", ctypes.c_uint64),
+        ("mock", ctypes.c_bool),
+    ]
+
+
 class CrPresentationInput(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_size_t),
@@ -312,6 +348,13 @@ def load_library(library_path: str | Path | None = None) -> ctypes.CDLL:
         ctypes.POINTER(CrRetentionResult),
     ]
     lib.cr_evaluate_retention.restype = ctypes.c_int32
+
+    lib.cr_evaluate_diversity.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(CrDiversityInput),
+        ctypes.POINTER(CrDiversityResult),
+    ]
+    lib.cr_evaluate_diversity.restype = ctypes.c_int32
 
     lib.cr_verify_presentation.argtypes = [
         ctypes.c_void_p,

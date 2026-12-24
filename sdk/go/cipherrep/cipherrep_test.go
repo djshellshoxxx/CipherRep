@@ -3,6 +3,7 @@ package cipherrep_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -817,5 +818,117 @@ func TestWave4SecurityRegressions(t *testing.T) {
 	_, err = client.ValidateCredential(cr.CredentialInput{CredentialBytes: large})
 	if !errors.Is(err, cr.ErrCapabilityUnavailable) {
 		t.Fatalf("ValidateCredential expected ErrCapabilityUnavailable, got %v", err)
+	}
+}
+
+func TestEvaluateDiversityMatchesDiversityFixtures(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "tests", "fixtures", "diversity", "*.json"))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	client, err := cr.Init(defaultConfig())
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ran := 0
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var doc struct {
+			ID    string `json:"fixture_id"`
+			Input struct {
+				Policy struct {
+					MinUnique int64 `json:"min_unique_counterparties"`
+					RepeatK   int64 `json:"repeat_k"`
+					MinRepeat int64 `json:"min_repeat_counterparties"`
+					Cap       int64 `json:"per_counterparty_cap"`
+					MinDepth  int64 `json:"min_saturated_depth"`
+					MinTotal  int64 `json:"min_total_ratings"`
+				} `json:"policy"`
+				Contributions json.RawMessage `json:"contributions"`
+			} `json:"input"`
+			Expected struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"expected"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		var rows []struct {
+			ID         string `json:"counterparty_id"`
+			Rating     int64  `json:"rating"`
+			Provenance string `json:"provenance"`
+		}
+		if json.Unmarshal(doc.Input.Contributions, &rows) != nil {
+			continue // not expressible through the typed API
+		}
+		contribs := make([]cr.DiversityContribution, len(rows))
+		for i, r := range rows {
+			contribs[i] = cr.DiversityContribution{CounterpartyID: r.ID, Rating: r.Rating, Provenance: cr.Provenance(r.Provenance)}
+		}
+		pol := doc.Input.Policy
+		res, err := client.EvaluateDiversity(contribs, cr.DiversityPolicy{
+			MinUniqueCounterparties: pol.MinUnique, RepeatK: pol.RepeatK,
+			MinRepeatCounterparties: pol.MinRepeat, PerCounterpartyCap: pol.Cap,
+			MinSaturatedDepth: pol.MinDepth, MinTotalRatings: pol.MinTotal,
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", doc.ID, err)
+		}
+		reason := ""
+		if res.Reason != nil {
+			reason = string(*res.Reason)
+		}
+		if string(res.Status) != doc.Expected.Status || reason != doc.Expected.Reason || !res.Mock || res.AuthorizesClaim() {
+			t.Errorf("%s: got %s/%s, want %s/%s", doc.ID, res.Status, reason, doc.Expected.Status, doc.Expected.Reason)
+		}
+		ran++
+	}
+	if ran != 21 {
+		t.Fatalf("expected 21 typed fixtures, ran %d", ran)
+	}
+}
+
+func TestEvaluateDiversityMetricsLimitsAndRedaction(t *testing.T) {
+	rows := []cr.DiversityContribution{
+		{CounterpartyID: "cp-a", Rating: 90, Provenance: cr.ProvenanceNative},
+		{CounterpartyID: "cp-a", Rating: 90, Provenance: cr.ProvenanceNative},
+		{CounterpartyID: "cp-b", Rating: 0, Provenance: cr.ProvenanceNative},
+	}
+	policy := cr.DiversityPolicy{2, 2, 1, 1, 2, 3}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		if strings.Contains(fmt.Sprintf(format, rows), "cp-a") {
+			t.Errorf("counterparty id leaked through %s", format)
+		}
+	}
+	client, err := cr.Init(defaultConfig())
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	res, err := client.EvaluateDiversity(rows, policy)
+	if err != nil {
+		t.Fatalf("EvaluateDiversity: %v", err)
+	}
+	if res.UniqueCounterparties != 2 || res.RepeatCounterparties != 1 || res.SaturatedDepth != 2 || res.TotalRatings != 3 {
+		t.Errorf("unexpected metrics: %+v", res)
+	}
+	nul := []cr.DiversityContribution{{CounterpartyID: "cp\x00a", Rating: 1, Provenance: cr.ProvenanceNative}}
+	if _, err := client.EvaluateDiversity(nul, policy); !errors.Is(err, cr.ErrInvalidInput) {
+		t.Errorf("embedded NUL: got %v", err)
+	}
+	cfg := cr.ClientConfig{SupportedMajor: 1, Limits: cr.ResourceLimits{MaxInputBytes: 64, MaxListLength: 1}}
+	tight, err := cr.Init(cfg)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = tight.Close() }()
+	if _, err := tight.EvaluateDiversity(rows, policy); !errors.Is(err, cr.ErrInvalidInput) {
+		t.Errorf("list limit: got %v", err)
 	}
 }

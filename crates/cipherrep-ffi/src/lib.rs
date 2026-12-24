@@ -16,14 +16,15 @@ use std::ptr;
 use std::slice;
 
 use cipherrep_sdk::{
-    ClientConfig, ClientHandle, CredentialInput, ExpiryPolicy, FreshnessPresentation,
-    LifecycleEventInput, LifecycleMachine, OpaqueBytes, PipelineInput, PipelineLifecycleTrace,
-    PolicyHandle, PresentationInput, PresentedBindingInput, RecordClass, ResourceLimits,
-    RetentionAction, RetentionInput, RetentionResult, SdkErrorCode, SliceReplayStore, SnapshotRef,
+    ClientConfig, ClientHandle, CredentialInput, DiversityContribution, DiversityPolicy,
+    DiversityResult, ExpiryPolicy, FreshnessPresentation, LifecycleEventInput, LifecycleMachine,
+    OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyHandle, PresentationInput,
+    PresentedBindingInput, Provenance, RecordClass, ResourceLimits, RetentionAction,
+    RetentionInput, RetentionResult, SdkErrorCode, SliceReplayStore, SnapshotRef,
     VerificationResult, VerifierStatus, VersionClaim, check_freshness, check_policy_binding,
-    conformance_run_bytes, evaluate_pipeline, evaluate_policy, evaluate_retention, init,
-    is_safe_int, lifecycle_apply_event, load_policy, negotiate_version, validate_credential,
-    verify_presentation,
+    conformance_run_bytes, evaluate_diversity, evaluate_pipeline, evaluate_policy,
+    evaluate_retention, init, is_safe_int, lifecycle_apply_event, load_policy, negotiate_version,
+    validate_credential, verify_presentation,
 };
 
 /// Packed C ABI version (`0x0000_0001` = v0.0.1).
@@ -263,6 +264,63 @@ pub struct CrRetentionResult {
     pub mock: u8,
 }
 
+/// One rating row passed to [`cr_evaluate_diversity`].
+#[repr(C)]
+pub struct CrDiversityContribution {
+    /// Must equal `sizeof(cr_diversity_contribution_t)`.
+    pub struct_size: usize,
+    /// Opaque counterparty identifier, compared verbatim.
+    pub counterparty_id: CrStr,
+    /// Rating on the inclusive `0..=100` scale.
+    pub rating: i64,
+    /// Issuance provenance label (only `"native"` is eligible).
+    pub provenance: CrStr,
+}
+
+/// Typed input to [`cr_evaluate_diversity`] (`P11-diversity-confidence`, PROVISIONAL).
+#[repr(C)]
+pub struct CrDiversityInput {
+    /// Must equal `sizeof(cr_diversity_input_t)`.
+    pub struct_size: usize,
+    /// Rating rows (NULL only when `contributions_count == 0`).
+    pub contributions: *const CrDiversityContribution,
+    /// Element count of `contributions`.
+    pub contributions_count: usize,
+    /// Minimum distinct native counterparties.
+    pub min_unique_counterparties: i64,
+    /// Repeat threshold `k`.
+    pub repeat_k: i64,
+    /// Minimum repeat counterparties.
+    pub min_repeat_counterparties: i64,
+    /// Per-counterparty cap toward saturated depth.
+    pub per_counterparty_cap: i64,
+    /// Minimum saturated depth.
+    pub min_saturated_depth: i64,
+    /// Minimum total native ratings.
+    pub min_total_ratings: i64,
+}
+
+/// Result of [`cr_evaluate_diversity`]. Owns no buffers.
+#[repr(C)]
+pub struct CrDiversityResult {
+    /// Must equal `sizeof(cr_diversity_result_t)`.
+    pub struct_size: usize,
+    /// `CR_STATUS_CONTINUE` or `CR_STATUS_INVALID`; never `CR_STATUS_VALID`.
+    pub status: i32,
+    /// Reason code (`0` if absent, else `CR_ERR_*`).
+    pub reason: i32,
+    /// Distinct native counterparties.
+    pub unique_counterparties: u64,
+    /// Counterparties with at least `repeat_k` ratings.
+    pub repeat_counterparties: u64,
+    /// Capped rating depth.
+    pub saturated_depth: u64,
+    /// Total native ratings.
+    pub total_ratings: u64,
+    /// Always `1` in v0 (`bool` in C11).
+    pub mock: u8,
+}
+
 /// Input to blocked operation [`cr_verify_presentation`].
 #[repr(C)]
 pub struct CrPresentationInput {
@@ -349,6 +407,9 @@ impl_sized_ffi_struct!(
     CrPipelineInput,
     CrRetentionInput,
     CrRetentionResult,
+    CrDiversityContribution,
+    CrDiversityInput,
+    CrDiversityResult,
     CrPresentationInput,
     CrCredentialInput,
     CrConformanceResult,
@@ -700,6 +761,24 @@ unsafe fn write_retention_result(out: *mut CrRetentionResult, res: &RetentionRes
         ptr::addr_of_mut!((*out).reason).write(res.reason.map_or(0, SdkErrorCode::numeric_code));
         ptr::addr_of_mut!((*out).final_state).write(final_state);
         ptr::addr_of_mut!((*out).mock).write(u8::from(res.mock));
+    }
+}
+
+unsafe fn write_diversity_result(out: *mut CrDiversityResult, res: Option<&DiversityResult>) {
+    // SAFETY: Caller validated `out` via `checked_out_struct_ptr`. `None` zero-initializes.
+    unsafe {
+        ptr::addr_of_mut!((*out).status).write(res.map_or(0, |r| r.status.numeric_code()));
+        ptr::addr_of_mut!((*out).reason).write(
+            res.and_then(|r| r.reason)
+                .map_or(0, SdkErrorCode::numeric_code),
+        );
+        ptr::addr_of_mut!((*out).unique_counterparties)
+            .write(res.map_or(0, |r| r.unique_counterparties));
+        ptr::addr_of_mut!((*out).repeat_counterparties)
+            .write(res.map_or(0, |r| r.repeat_counterparties));
+        ptr::addr_of_mut!((*out).saturated_depth).write(res.map_or(0, |r| r.saturated_depth));
+        ptr::addr_of_mut!((*out).total_ratings).write(res.map_or(0, |r| r.total_ratings));
+        ptr::addr_of_mut!((*out).mock).write(res.map_or(0, |r| u8::from(r.mock)));
     }
 }
 
@@ -1615,6 +1694,116 @@ pub unsafe extern "C" fn cr_evaluate_retention(
     })
 }
 
+/// Evaluate candidate diversity metrics (`P11-diversity-confidence`, PROVISIONAL).
+///
+/// All string bytes (identifiers and provenance labels) count toward `max_input_bytes`, and the
+/// row count is bounded by `max_list_length`. An unknown provenance label yields
+/// `INVALID / INVALID_ENCODING`. Never emits `CR_STATUS_VALID`.
+///
+/// # Safety
+/// `handle`, `input`, and `out_result` must be valid pointers with matching `struct_size`, and
+/// `input->contributions` must hold `contributions_count` rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_evaluate_diversity(
+    handle: *const CrClient,
+    input: *const CrDiversityInput,
+    out_result: *mut CrDiversityResult,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
+        let out = match unsafe { checked_out_struct_ptr(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe { write_diversity_result(out, None) };
+
+        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let inp = match unsafe { checked_struct_ref(input) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+        let mut remaining_bytes = client.max_input_bytes();
+        // Every row costs at least one budget byte: bound the count before allocating.
+        if inp.contributions_count > remaining_bytes {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        }
+        // SAFETY: Validates pointer, alignment, count bound, and each element's `struct_size`.
+        let rows = match unsafe {
+            checked_struct_array(
+                inp.contributions,
+                inp.contributions_count,
+                client.max_list_length(),
+            )
+        } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+        let mut contributions = Vec::with_capacity(rows.len());
+        let mut unknown_provenance = false;
+        for row in rows {
+            let counterparty_id =
+                match read_cr_str_budget(row.counterparty_id, &mut remaining_bytes) {
+                    Ok(s) => s,
+                    Err(code) => return code,
+                };
+            let label = match read_cr_str_budget(row.provenance, &mut remaining_bytes) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            match Provenance::from_label(&label) {
+                Some(provenance) => contributions.push(DiversityContribution {
+                    counterparty_id,
+                    rating: row.rating,
+                    provenance,
+                }),
+                None => unknown_provenance = true,
+            }
+        }
+        if unknown_provenance {
+            let invalid_enc = DiversityResult {
+                status: VerifierStatus::Invalid,
+                reason: Some(SdkErrorCode::InvalidEncoding),
+                unique_counterparties: 0,
+                repeat_counterparties: 0,
+                saturated_depth: 0,
+                total_ratings: 0,
+                mock: true,
+            };
+            // SAFETY: `out` validated by `checked_out_struct_ptr`.
+            unsafe { write_diversity_result(out, Some(&invalid_enc)) };
+            return CR_OK;
+        }
+
+        let policy = DiversityPolicy {
+            min_unique_counterparties: inp.min_unique_counterparties,
+            repeat_k: inp.repeat_k,
+            min_repeat_counterparties: inp.min_repeat_counterparties,
+            per_counterparty_cap: inp.per_counterparty_cap,
+            min_saturated_depth: inp.min_saturated_depth,
+            min_total_ratings: inp.min_total_ratings,
+        };
+        match evaluate_diversity(client, &contributions, &policy) {
+            Ok(res) => {
+                // Non-overclaim defense-in-depth: never emits CR_STATUS_VALID.
+                if matches!(res.status, VerifierStatus::Valid) {
+                    return CR_ERR_INTERNAL_PANIC;
+                }
+                // SAFETY: `out` validated by `checked_out_struct_ptr`.
+                unsafe { write_diversity_result(out, Some(&res)) };
+                CR_OK
+            }
+            Err(err) => err.code().numeric_code(),
+        }
+    })
+}
+
 /// Verify a cryptographic presentation (**BLOCKED BY D3 AND D4 — ALWAYS FAILS CLOSED**).
 ///
 /// # Safety
@@ -2237,6 +2426,93 @@ mod tests {
             cr_policy_free(pol);
             cr_handle_free(client);
         }
+    }
+
+    #[test]
+    fn evaluate_diversity_typed_gate_and_ffi_safety() {
+        let client = make_client(256, 16);
+        let row = |id: &'static [u8], prov: &'static [u8]| CrDiversityContribution {
+            struct_size: size_of::<CrDiversityContribution>(),
+            counterparty_id: cr_str(id),
+            rating: 90,
+            provenance: cr_str(prov),
+        };
+        let rows = [
+            row(b"cp-a", b"native"),
+            row(b"cp-a", b"native"),
+            row(b"cp-b", b"native"),
+        ];
+        let input = |rows: *const CrDiversityContribution, count| CrDiversityInput {
+            struct_size: size_of::<CrDiversityInput>(),
+            contributions: rows,
+            contributions_count: count,
+            min_unique_counterparties: 2,
+            repeat_k: 2,
+            min_repeat_counterparties: 1,
+            per_counterparty_cap: 1,
+            min_saturated_depth: 2,
+            min_total_ratings: 3,
+        };
+        let mut res = CrDiversityResult {
+            struct_size: size_of::<CrDiversityResult>(),
+            status: 0,
+            reason: 0,
+            unique_counterparties: 0,
+            repeat_counterparties: 0,
+            saturated_depth: 0,
+            total_ratings: 0,
+            mock: 0,
+        };
+        let ok = input(rows.as_ptr(), 3);
+        assert_eq!(
+            unsafe { cr_evaluate_diversity(client, &ok, &mut res) },
+            CR_OK
+        );
+        assert_eq!(res.status, VerifierStatus::Continue.numeric_code());
+        assert_eq!((res.reason, res.mock), (0, 1));
+        assert_eq!(
+            (
+                res.unique_counterparties,
+                res.repeat_counterparties,
+                res.saturated_depth,
+                res.total_ratings
+            ),
+            (2, 1, 2, 3)
+        );
+
+        // Unknown provenance fails closed as an encoding rejection.
+        let bad = [row(b"cp-a", b"unknown")];
+        assert_eq!(
+            unsafe { cr_evaluate_diversity(client, &input(bad.as_ptr(), 1), &mut res) },
+            CR_OK
+        );
+        assert_eq!(res.status, VerifierStatus::Invalid.numeric_code());
+        assert_eq!(res.reason, SdkErrorCode::InvalidEncoding.numeric_code());
+        assert_eq!(res.total_ratings, 0);
+
+        // Hostile pointers, counts and struct sizes are rejected before dereference.
+        let invalid = SdkErrorCode::InvalidInput.numeric_code();
+        for hostile in [
+            input(ptr::null(), 1),
+            input(rows.as_ptr(), 17),
+            input(rows.as_ptr(), usize::MAX),
+        ] {
+            assert_eq!(
+                unsafe { cr_evaluate_diversity(client, &hostile, &mut res) },
+                invalid
+            );
+        }
+        let mut short = [row(b"cp-a", b"native")];
+        short[0].struct_size = 8;
+        assert_eq!(
+            unsafe { cr_evaluate_diversity(client, &input(short.as_ptr(), 1), &mut res) },
+            invalid
+        );
+        assert_eq!(
+            unsafe { cr_evaluate_diversity(client, ptr::null(), &mut res) },
+            invalid
+        );
+        unsafe { cr_handle_free(client) };
     }
 
     #[test]

@@ -183,6 +183,10 @@ export function evaluateRetention(handle, input) {
   return call(handle, 'evaluateRetention', input);
 }
 
+export function evaluateDiversity(handle, input) {
+  return call(handle, 'evaluateDiversity', input);
+}
+
 export function verifyPresentation(handle, policy, _input) {
   return policyCall(handle, policy, 'verifyPresentation', null);
 }

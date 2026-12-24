@@ -77,12 +77,12 @@ async function openStudio(t, { artifactFailure } = {}) {
       else callback.resolve(result);
     }
   });
-  async function send(method, params = {}, sessionId) {
+  async function send(method, params = {}, sessionId, timeoutMs = 5000) {
     const id = nextId++;
     let timeout;
     try {
       return await new Promise((resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error(`Chromium command timed out: ${method}\n${stderr}`)), 5000);
+        timeout = setTimeout(() => reject(new Error(`Chromium command timed out: ${method}\n${stderr}`)), timeoutMs);
         pending.set(id, { resolve, reject });
         chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
       });
@@ -91,7 +91,8 @@ async function openStudio(t, { artifactFailure } = {}) {
       pending.delete(id);
     }
   }
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  // The first command also waits for Chromium to start, which can take over 5s on a cold runner.
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" }, undefined, 30_000);
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Page.enable", {}, sessionId);
   await send("Runtime.enable", {}, sessionId);
@@ -133,7 +134,7 @@ async function fixture(path) {
   return JSON.parse(await readFile(new URL(`../../../tests/fixtures/${path}.json`, import.meta.url), "utf8"));
 }
 
-test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures, and renders Studio outcomes", { timeout: 20_000 }, async (t) => {
+test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
   const evaluate = await openStudio(t);
   assert.equal(await evaluate("studioWasmInstances"), 1);
   const root = new URL("../../../tests/fixtures/", import.meta.url);
@@ -338,7 +339,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
 });
 
 for (const artifactFailure of ["missing", "corrupt"]) {
-  test(`Chromium keeps the Studio fail-closed with a ${artifactFailure} WASM artifact`, { timeout: 20_000 }, async (t) => {
+  test(`Chromium keeps the Studio fail-closed with a ${artifactFailure} WASM artifact`, { timeout: 60_000 }, async (t) => {
     const evaluate = await openStudio(t, { artifactFailure });
     assert.equal(await evaluate("studioWasmInstances"), 0);
     assert.equal(await evaluate("document.querySelectorAll('#panel-scenarios tbody tr').length"), 0);

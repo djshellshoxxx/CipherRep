@@ -13,7 +13,7 @@ import {
   parseStrictIJson,
 } from "../sdk-bridge.mjs";
 import { evaluateAllScenarios, buildScenarioReport } from "../scenarios.mjs";
-import { el, clearNode, preserveFocus, badge, renderEnvelopeResult } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, PHONE_QUERY, badge, renderEnvelopeResult } from "../ui-components.mjs";
 
 const PROFILE_FILTERS = Object.freeze([
   "ALL",
@@ -564,6 +564,7 @@ export function initConformancePanel(container, announce) {
   let serverStatusMessage = "Loading fixture index from local studio server…";
   let lastSuiteElapsedMs = null;
   let shownRows = "";
+  const phone = window.matchMedia(PHONE_QUERY);
 
   const rawCache = new Map();
   const runResults = new Map();
@@ -814,6 +815,17 @@ export function initConformancePanel(container, announce) {
           ? badge("MATCH", "success")
           : badge("MISMATCH", "danger");
 
+      const runButton = el("button", {
+        type: "button",
+        class: "btn btn-secondary",
+        "data-focus-key": `run:${item.path}`,
+        text: "Run in Rust/WASM",
+        "aria-label": `Run in Rust/WASM: ${item.id}`,
+        onClick: () => {
+          runSingleFixture(item);
+        },
+      });
+
       const row = el(
         "tr",
         {
@@ -822,24 +834,13 @@ export function initConformancePanel(container, announce) {
           "data-fixture-profile": item.profile,
         },
         [
-          el("td", { class: "mono", text: item.id }),
+          el("td", { class: "mono" }, [el("span", { class: "row-id", text: item.id }), phone.matches && runButton]),
           el("td", {}, [badge(item.profile, "info")]),
           el("td", { class: "mono", text: res ? formatTuple(res.expected) : "(run to inspect)" }),
           el("td", { class: "mono", text: res ? formatActual(res) : "(not run)" }),
           el("td", {}, [matchBadge]),
           el("td", { class: "mono", text: res ? `${res.latencyMs.toFixed(2)} ms` : "—" }),
-          el("td", {}, [
-            el("button", {
-              type: "button",
-              class: "btn btn-secondary",
-              "data-focus-key": `run:${item.path}`,
-              text: "Run in Rust/WASM",
-              "aria-label": `Run in Rust/WASM: ${item.id}`,
-              onClick: () => {
-                runSingleFixture(item);
-              },
-            }),
-          ]),
+          !phone.matches && el("td", {}, [runButton]),
         ]
       );
       tbody.appendChild(row);
@@ -858,7 +859,7 @@ export function initConformancePanel(container, announce) {
           el("th", { scope: "col", text: "Actual (gate / reason / final_state)" }),
           el("th", { scope: "col", text: "Match" }),
           el("th", { scope: "col", text: "Latency" }),
-          el("th", { scope: "col", text: "Action" }),
+          !phone.matches && el("th", { scope: "col", text: "Action" }),
         ]),
       ]),
       tbody,
@@ -962,6 +963,7 @@ export function initConformancePanel(container, announce) {
   container.appendChild(inspectorGrid);
   initBundleValidator(container, announce);
 
+  phone.addEventListener("change", renderExplorer);
   renderExplorer();
   loadFixtureIndex();
 }

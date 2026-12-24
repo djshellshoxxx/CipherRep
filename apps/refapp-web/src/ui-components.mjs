@@ -37,6 +37,9 @@ export function clearNode(node) {
   }
 }
 
+/** At this width a row table pins only its first column, which then also holds the row button. */
+export const PHONE_QUERY = "(max-width: 600px)";
+
 /**
  * Re-render without losing keyboard focus. If `render` removed or disabled the focused control, focus
  * moves to the control with the same data-focus-key, or else to `container`.

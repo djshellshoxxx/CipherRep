@@ -7,6 +7,7 @@ import {
   el,
   clearNode,
   preserveFocus,
+  PHONE_QUERY,
   badge,
   renderEnvelopeResult,
   downloadJsonFile,
@@ -55,8 +56,9 @@ export function initScenariosPanel(container, announce) {
   let activeFilter = "ALL";
   let lastRun = evaluateAllScenarios();
   let selectedId = "DS-001";
-
   let shownRows = "";
+  const phone = window.matchMedia(PHONE_QUERY);
+
   const summaryBox = el("div", { class: "card" });
   const filterRow = el("div", { class: "button-row", role: "group", "aria-label": "Filter demo scenarios" });
   const tableWrap = el("div", { class: "table-wrap table-scroll", role: "region", tabindex: "0", "aria-label": "Demo scenario results" });
@@ -109,8 +111,20 @@ export function initScenariosPanel(container, announce) {
     const tbody = el("tbody");
     filtered.forEach(({ scenario, envelope }) => {
       const isSelected = scenario.id === selectedId;
+      const inspectButton = el("button", {
+        type: "button",
+        class: "btn btn-secondary",
+        "data-focus-key": `inspect:${scenario.id}`,
+        text: "Inspect",
+        "aria-label": `Inspect ${scenario.id}`,
+        onClick: () => {
+          selectedId = scenario.id;
+          render();
+          announce(`Inspecting ${scenario.id}`);
+        },
+      });
       const row = el("tr", { class: isSelected ? "row-selected" : "" }, [
-        el("td", { class: "mono", text: scenario.id }),
+        el("td", { class: "mono" }, [el("span", { class: "row-id", text: scenario.id }), phone.matches && inspectButton]),
         el("td", { text: scenario.title }),
         el("td", { class: "mono", text: scenario.fixture_id || "(none — GAP)" }),
         el("td", {}, [outcomeBadgeFor(scenario, envelope)]),
@@ -119,20 +133,7 @@ export function initScenariosPanel(container, announce) {
             ? badge(`${scenario.gap ?? "pending"} [${envelope.blockedBy.join(", ")}]`, "gap")
             : badge("Unblocked gate", "neutral"),
         ]),
-        el("td", {}, [
-          el("button", {
-            type: "button",
-            class: "btn btn-secondary",
-            "data-focus-key": `inspect:${scenario.id}`,
-            text: "Inspect",
-            "aria-label": `Inspect ${scenario.id}`,
-            onClick: () => {
-              selectedId = scenario.id;
-              render();
-              announce(`Inspecting ${scenario.id}`);
-            },
-          }),
-        ]),
+        !phone.matches && el("td", {}, [inspectButton]),
       ]);
       tbody.appendChild(row);
     });
@@ -146,7 +147,7 @@ export function initScenariosPanel(container, announce) {
           el("th", { scope: "col", text: "Fixture ID" }),
           el("th", { scope: "col", text: "Evaluated Outcome" }),
           el("th", { scope: "col", text: "GAP / Blocking" }),
-          el("th", { scope: "col", text: "Inspect" }),
+          !phone.matches && el("th", { scope: "col", text: "Inspect" }),
         ]),
       ]),
       tbody,
@@ -207,5 +208,6 @@ export function initScenariosPanel(container, announce) {
   container.appendChild(tableWrap);
   container.appendChild(detailBox);
 
+  phone.addEventListener("change", render);
   render();
 }

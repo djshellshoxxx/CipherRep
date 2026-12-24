@@ -892,3 +892,54 @@ kbd {
     max-width: 8rem;
   }
 }
+
+/* Scrolling to a field with its note leaves some air, not an edge on the window border. */
+.field-group {
+  scroll-margin-block: 8px;
+}
+
+/* A phone has no room to pin both sides. The row button moves under the id (PHONE_QUERY in
+   ui-components.mjs), and only that first column stays put. */
+@media (max-width: 600px) {
+  .table-scroll td:last-child {
+    position: static;
+  }
+
+  /* A forced width would be shared out over the columns and widen them past the caps below. */
+  .table-scroll .data-table {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  /* No scrolling column may be wider than what is left beside the pinned one at 320 px. */
+  .table-scroll th:not(:first-child),
+  .table-scroll td:not(:first-child) {
+    max-width: 8rem;
+    overflow-wrap: anywhere;
+  }
+
+  .table-scroll .data-table .badge {
+    white-space: normal;
+  }
+
+  #conf-fixture-table td:first-child {
+    min-width: 7rem;
+    max-width: 7rem;
+  }
+
+  .table-scroll th:last-child:not(:first-child) {
+    right: auto;
+    z-index: 1;
+  }
+
+  .table-scroll .row-id {
+    display: block;
+  }
+
+  /* The id above may break anywhere; the button label may not. */
+  .table-scroll td:first-child .btn {
+    margin-top: 6px;
+    padding-inline: 6px;
+    overflow-wrap: normal;
+  }
+}

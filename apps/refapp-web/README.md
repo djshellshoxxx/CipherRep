@@ -26,7 +26,7 @@ CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
 - All operations delegate to the canonical SDK (`init`, `negotiateVersion`, `loadPolicy`, `evaluatePolicy`, `checkPolicyBinding`, `checkFreshness`, `lifecycleApplyEvent`, `lifecycleReplay`, `verifyPresentation`, `validateCredential`, `evaluatePipeline`, `evaluateRetention`, `evaluateDiversity`, `conformanceRun`, `handleRelease`).
 - `verify_presentation` and `validate_credential` fail closed (`blockedBy: ["D3", "D4"]`) and never return `VALID`.
 - Every evaluation envelope carries `"mode": "MOCK"`, `"crypto": "none"`, `"suite_id": null`, `"schema": "refapp-mock-v0"`, and the persistent MOCK banner (`MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.`).
-- Passing R0 arithmetic reports `arithmetic_gate: "PASS"` (never `status: "VALID"`). Lifecycle outcomes report under `lifecycle_gate` (never `status`). Full P10 pipeline passes emit `pipeline_gate: "CONTINUE"` with `status: null` and `gate_pending: ["D3", "D4"]`.
+- Passing R0 arithmetic reports `arithmetic_gate: "PASS"` (never `status: "VALID"`). Lifecycle outcomes report under `lifecycle_gate` (never `status`). Full P10 pipeline passes emit `pipeline_gate: "CONTINUE"` with `status: null` and `gate_pending: ["D3", "D4"]`. Demo scenarios carry the same `blocking_decisions` (`blockedBy` on screen) and `gate_pending` as `cipherrep-refapp run-scenario`. A failed R0 check has no `arithmetic_gate`.
 
 ## Workbenches
 

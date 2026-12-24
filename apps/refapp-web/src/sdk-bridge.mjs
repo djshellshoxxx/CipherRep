@@ -22,6 +22,16 @@ export const buildMockEnvelope = ({ fixture_id = null, ...rest } = {}) => ({
   banner: MOCK_BANNER, mode: "MOCK", crypto: "none", suite_id: null, schema: MOCK_SCHEMA, fixture_id, ...rest,
 });
 
+// The labels `cipherrep-refapp run-scenario` prints (crates/cipherrep-refapp/src/scenarios.rs).
+const PENDING_GATE_LABELS = Object.freeze({
+  D1: "D1-eligible-set-completeness",
+  D2: "D2-trust-model-and-custodians",
+  D3: "D3-cryptographic-verification",
+  D4: "D4-canonical-wire",
+  D5: "D5-revocation-and-freshness-policy",
+});
+export const pendingGates = (blockers) => ({ blockedBy: [...blockers], gate_pending: blockers.map((id) => PENDING_GATE_LABELS[id]) });
+
 export function createChallengeStore(initialIds = []) {
   const seen = new Set(Array.isArray(initialIds) ? initialIds.filter((s) => typeof s === "string" && s.length > 0) : []);
   return { has: (id) => seen.has(id), record: (id) => { if (typeof id === "string" && id.length > 0) seen.add(id); }, list: () => Array.from(seen), clear: () => seen.clear() };
@@ -76,7 +86,7 @@ export function evaluate_policy(policyHandle, input, { fixture_id = null } = {})
   const client = policyClientMap.get(policyHandle);
   if (!isObj(input)) {
     sdk.evaluatePolicy(client, policyHandle, []);
-    return buildMockEnvelope({ fixture_id, arithmetic_gate: "FAIL", status: "INVALID", reason: "INVALID_ENCODING" });
+    return buildMockEnvelope({ fixture_id, status: "INVALID", reason: "INVALID_ENCODING" });
   }
   let evalPol = policyHandle, tempPol = null;
   try {
@@ -90,9 +100,10 @@ export function evaluate_policy(policyHandle, input, { fixture_id = null } = {})
     }
     const res = sdk.evaluatePolicy(client, evalPol, input.ratings);
     const passed = res.status === "VALID";
-    return buildMockEnvelope({ fixture_id, policyId: res.policyId, arithmetic_gate: passed ? "PASS" : "FAIL", status: passed ? null : res.status, reason: res.reason, checksPassed: res.checksPassed, authorizesClaim: false });
+    // As in the CLI, a failed check has no arithmetic_gate and a pass names what is still pending.
+    return buildMockEnvelope({ fixture_id, policyId: res.policyId, ...(passed ? { arithmetic_gate: "PASS", ...pendingGates(["D1", "D3", "D4"]) } : {}), status: passed ? null : res.status, reason: res.reason, checksPassed: res.checksPassed, authorizesClaim: false });
   } catch (err) {
-    if (isLiveSdkErr(err)) return buildMockEnvelope({ fixture_id, policyId: policyHandle?.policyId ?? null, arithmetic_gate: "FAIL", status: "INVALID", reason: "INVALID_ENCODING" });
+    if (isLiveSdkErr(err)) return buildMockEnvelope({ fixture_id, policyId: policyHandle?.policyId ?? null, status: "INVALID", reason: "INVALID_ENCODING" });
     throw err;
   } finally {
     if (tempPol) sdk.handleRelease(tempPol);
@@ -303,7 +314,6 @@ function mapConformanceEnvelope(profile, raw) {
     return buildMockEnvelope({
       fixture_id: fixtureId,
       profile,
-      arithmetic_gate: "FAIL",
       status: raw.status,
       reason,
       authorizesClaim: false,

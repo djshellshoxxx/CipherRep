@@ -8,6 +8,7 @@ import {
   lifecycle_apply_event,
   getAllowedLifecycleEvents,
   handle_release,
+  pendingGates,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
 import { el, clearNode, preserveFocus, renderEnvelopeResult, badge } from "../ui-components.mjs";
@@ -127,8 +128,7 @@ export function initLifecyclePanel(container, announce) {
       ? {
           ...envelope,
           gap: sc.gap,
-          blockedBy: sc.blockedBy,
-          gate_pending: `${sc.blockedBy.join("_")}_VERIFIER_MAPPING`,
+          ...pendingGates(sc.blockedBy),
         }
       : envelope;
 

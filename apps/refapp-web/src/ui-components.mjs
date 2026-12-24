@@ -37,6 +37,9 @@ export function clearNode(node) {
   }
 }
 
+/** At this width a row table pins only its first column, which then also holds the row button. */
+export const PHONE_QUERY = "(max-width: 600px)";
+
 /**
  * Re-render without losing keyboard focus. If `render` removed or disabled the focused control, focus
  * moves to the control with the same data-focus-key, or else to `container`.
@@ -167,6 +170,48 @@ export function markInvalidFields(inputs, failed) {
     if (failed && bad) input.setAttribute("aria-invalid", "true");
     else input.removeAttribute("aria-invalid");
   }
+}
+
+/** The page's own rating rule, a whole number from 0 to 100. `-1` when every entry passes it. */
+export const firstBadRating = (entries) =>
+  entries.findIndex((entry) => !/^-?\d+$/.test(entry.trim()) || Number(entry) < 0 || Number(entry) > 100);
+
+/** A line under `input` that names its bad entry. Set "" to clear it. User text only ever goes in as text. */
+export function fieldNote(input) {
+  const node = el("p", { id: `${input.id}-note`, class: "field-note", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+      if (message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", node.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    },
+  };
+}
+
+/** A neutral line for a rejection the page cannot trace to one input. */
+export function inputHint() {
+  const node = el("p", { class: "callout input-hint", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+    },
+  };
+}
+
+/** "entry 3: 9O" for the first bad entry of a comma-separated list, else "". Blank text is an empty list. */
+export function badRatingNote(text) {
+  const entries = text.trim() ? text.split(",") : [];
+  const at = firstBadRating(entries);
+  return at < 0 ? "" : `Not a whole number from 0 to 100, entry ${at + 1}: ${entries[at].trim() || "(empty)"}`;
 }
 
 /** Replace a result box with an SDK rejection; anything that is not an SDK error is rethrown. */

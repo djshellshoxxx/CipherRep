@@ -13,7 +13,7 @@ import {
   parseStrictIJson,
 } from "../sdk-bridge.mjs";
 import { evaluateAllScenarios, buildScenarioReport } from "../scenarios.mjs";
-import { el, clearNode, preserveFocus, badge, renderEnvelopeResult } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, PHONE_QUERY, badge, renderEnvelopeResult } from "../ui-components.mjs";
 
 const PROFILE_FILTERS = Object.freeze([
   "ALL",
@@ -386,7 +386,9 @@ function formatTuple(tuple) {
 function formatActual({ envelope }) {
   const gate = ["arithmetic_gate", "lifecycle_gate", "pipeline_gate", "diversity_gate", "gate"].find((key) => envelope[key]);
   const status = envelope.status ? `, status: ${envelope.status}` : "";
-  return `${gate}: ${envelope[gate]}${status} / ${envelope.reason ?? "null"} / ${envelope.final_state ?? "null"}`;
+  // A failed R0 check has no gate, as in `cipherrep-refapp run-fixture`; it has a status only.
+  const outcome = gate ? `${gate}: ${envelope[gate]}${status}` : `status: ${envelope.status}`;
+  return `${outcome} / ${envelope.reason ?? "null"} / ${envelope.final_state ?? "null"}`;
 }
 
 export function evaluateFixtureWithWasm(handle, profile, rawJson) {
@@ -561,6 +563,8 @@ export function initConformancePanel(container, announce) {
   let serverAvailable = true;
   let serverStatusMessage = "Loading fixture index from local studio server…";
   let lastSuiteElapsedMs = null;
+  let shownRows = "";
+  const phone = window.matchMedia(PHONE_QUERY);
 
   const rawCache = new Map();
   const runResults = new Map();
@@ -578,7 +582,7 @@ export function initConformancePanel(container, announce) {
     placeholder: "Filter by fixture ID (e.g. arithmetic-spec-pass or fresh-)",
   });
   const serverNotice = el("div", { class: "callout", role: "status" });
-  const tableWrap = el("div", { class: "table-wrap" });
+  const tableWrap = el("div", { class: "table-wrap table-scroll", role: "region", tabindex: "0", "aria-label": "Conformance fixtures" });
   const rawFixtureBox = el("div", { class: "result-panel" });
   const wasmResultBox = el("div", { class: "result-panel" });
 
@@ -744,6 +748,7 @@ export function initConformancePanel(container, announce) {
   }
 
   function renderCatalog() {
+    const { scrollTop, scrollLeft } = tableWrap;
     clearNode(summaryHeader);
     clearNode(filterRow);
     clearNode(serverNotice);
@@ -810,6 +815,17 @@ export function initConformancePanel(container, announce) {
           ? badge("MATCH", "success")
           : badge("MISMATCH", "danger");
 
+      const runButton = el("button", {
+        type: "button",
+        class: "btn btn-secondary",
+        "data-focus-key": `run:${item.path}`,
+        text: "Run in Rust/WASM",
+        "aria-label": `Run in Rust/WASM: ${item.id}`,
+        onClick: () => {
+          runSingleFixture(item);
+        },
+      });
+
       const row = el(
         "tr",
         {
@@ -818,23 +834,13 @@ export function initConformancePanel(container, announce) {
           "data-fixture-profile": item.profile,
         },
         [
-          el("td", { class: "mono", text: item.id }),
+          el("td", { class: "mono" }, [el("span", { class: "row-id", text: item.id }), phone.matches && runButton]),
           el("td", {}, [badge(item.profile, "info")]),
           el("td", { class: "mono", text: res ? formatTuple(res.expected) : "(run to inspect)" }),
           el("td", { class: "mono", text: res ? formatActual(res) : "(not run)" }),
           el("td", {}, [matchBadge]),
           el("td", { class: "mono", text: res ? `${res.latencyMs.toFixed(2)} ms` : "—" }),
-          el("td", {}, [
-            el("button", {
-              type: "button",
-              class: "btn btn-secondary",
-              "data-focus-key": `run:${item.path}`,
-              text: "Run in Rust/WASM",
-              onClick: () => {
-                runSingleFixture(item);
-              },
-            }),
-          ]),
+          !phone.matches && el("td", {}, [runButton]),
         ]
       );
       tbody.appendChild(row);
@@ -853,12 +859,16 @@ export function initConformancePanel(container, announce) {
           el("th", { scope: "col", text: "Actual (gate / reason / final_state)" }),
           el("th", { scope: "col", text: "Match" }),
           el("th", { scope: "col", text: "Latency" }),
-          el("th", { scope: "col", text: "Action" }),
+          !phone.matches && el("th", { scope: "col", text: "Action" }),
         ]),
       ]),
       tbody,
     ]);
     tableWrap.appendChild(table);
+    // The old position only means something over the same rows.
+    const rowKey = filtered.map((f) => f.path).join("\n");
+    tableWrap.scrollTo(scrollLeft, rowKey === shownRows ? scrollTop : 0);
+    shownRows = rowKey;
     renderInspector();
   }
 
@@ -947,12 +957,13 @@ export function initConformancePanel(container, announce) {
     renderExplorer();
   });
 
-  const inspectorGrid = el("div", { class: "two-col" }, [rawFixtureBox, wasmResultBox]);
+  const inspectorGrid = el("div", { class: "two-col" }, [wasmResultBox, rawFixtureBox]);
 
   container.appendChild(explorerCard);
   container.appendChild(inspectorGrid);
   initBundleValidator(container, announce);
 
+  phone.addEventListener("change", renderExplorer);
   renderExplorer();
   loadFixtureIndex();
 }

@@ -231,6 +231,16 @@ class ContractFixture(unittest.TestCase):
         self.mutate_text("sdk/contracts/targets/rust.md", "## Operations", "No crate exists on `main`.\n\n## Operations")
         self.assertFinding("rust.md: claims that a shipped crate")
 
+    # R14: hand-copied tables in sdk/API_SPEC.md
+    def test_api_spec_category_drift_fails(self):
+        self.mutate_text("sdk/API_SPEC.md", "| `REPLAYED_CHALLENGE` | `CONFLICT` |",
+                         "| `REPLAYED_CHALLENGE` | `STALE` |")
+        self.assertFinding("error code table differs from errorModel.codes (REPLAYED_CHALLENGE)")
+
+    def test_api_spec_missing_operation_row_fails(self):
+        self.mutate_text("sdk/API_SPEC.md", "| `evaluate_retention` | unblocked |", "| removed | unblocked |")
+        self.assertFinding("differs from the contract operations (evaluate_retention)")
+
 
 if __name__ == "__main__":
     unittest.main()

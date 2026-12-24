@@ -1,0 +1,13 @@
+{
+  "name": "cipherrep-exp-dcbor",
+  "private": true,
+  "description": "Experimental, unqualified deterministic CBOR prototype. Not a wire format.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/dcbor.test.mjs"
+  }
+}

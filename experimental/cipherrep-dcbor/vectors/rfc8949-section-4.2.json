@@ -1,0 +1,34 @@
+{
+ "format": "cipherrep.exp.dcbor.vectors.v0",
+ "status": "experimental-unqualified; does not decide D4",
+ "limits": {
+  "max_input_len": 65536,
+  "max_depth": 32,
+  "max_items": 1024,
+  "max_string_len": 65536
+ },
+ "cases": [
+  {"id": "rfc8949-4.2/key-order/01", "source": "RFC 8949 section 4.2.1, key order example, the five keys in this profile", "op": "roundtrip", "value": "{ i10 i0 i100 i0 i-1 i0 t7a i0 t6161 i0 }", "hex": "a50a001864002000617a0062616100", "sha256": "06c7872b77f8a4209d9da4e1fa76545e2344e976db90161e17c8106548a8cb6e", "diag": "{10: 0, 100: 0, -1: 0, \"z\": 0, \"aa\": 0}"},
+  {"id": "rfc8949-4.2/key-order/02", "source": "RFC 8949 section 4.2.1, key order example, shuffled entries", "op": "encode", "value": "{ t6161 i0 t7a i0 i-1 i0 i100 i0 i10 i0 }", "hex": "a50a001864002000617a0062616100"},
+  {"id": "rfc8949-4.2/key-order/03", "source": "RFC 8949 section 4.2.1, key order example, shuffled entries", "op": "encode", "value": "{ i-1 i0 i10 i0 t6161 i0 i100 i0 t7a i0 }", "hex": "a50a001864002000617a0062616100"},
+  {"id": "rfc8949-4.2/key-order/04", "source": "RFC 8949 section 4.2.1, key order example, all eight keys", "op": "decode-error", "hex": "a80a001864002000617a006261610081186400812000f400", "error": "KEY_TYPE_FORBIDDEN", "offset": 15, "rfc_class": "profile-forbidden"},
+  {"id": "rfc8949-4.2/length-first/01", "source": "RFC 8949 section 4.2.3, length-first order", "op": "decode-error", "hex": "a30a002000186400", "error": "UNSORTED_KEYS", "offset": 5, "rfc_class": "not-deterministic"},
+  {"id": "rfc8949-4.2/length-first/02", "source": "RFC 8949 section 4.2.3, length-first order, the five keys in this profile", "op": "decode-error", "hex": "a50a002000186400617a0062616100", "error": "UNSORTED_KEYS", "offset": 5, "rfc_class": "not-deterministic"},
+  {"id": "rfc8949-4.2/float/01", "source": "RFC 8949 section 4.2.1, floating-point examples", "op": "decode-error", "hex": "f93e00", "error": "FLOAT_FORBIDDEN", "offset": 0, "rfc_class": "profile-forbidden", "diag": "1.5"},
+  {"id": "rfc8949-4.2/float/02", "source": "RFC 8949 section 4.2.1, floating-point examples", "op": "decode-error", "hex": "fa49742408", "error": "FLOAT_FORBIDDEN", "offset": 0, "rfc_class": "profile-forbidden", "diag": "1000000.5"},
+  {"id": "rfc8949-4.2/shortest/01", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i23", "hex": "17", "sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"},
+  {"id": "rfc8949-4.2/shortest/02", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-24", "hex": "37", "sha256": "7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451"},
+  {"id": "rfc8949-4.2/shortest/03", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i24", "hex": "1818", "sha256": "7c6348f7ea8a4e831aafe688a2557d7a3ab0be8549cdb190a029956ade971b15"},
+  {"id": "rfc8949-4.2/shortest/04", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-25", "hex": "3818", "sha256": "dd7baa54409c052850ed2e03e586086bfed37a275ae4aee888711cd7c46bc91f"},
+  {"id": "rfc8949-4.2/shortest/05", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i255", "hex": "18ff", "sha256": "fcaae93768b1722dcefc0a06729388acfe35a4d08cbdfc996309a15fad7e62af"},
+  {"id": "rfc8949-4.2/shortest/06", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-256", "hex": "38ff", "sha256": "c34bbb2a6569bad93a2784738eea7aa01db2d1714a1947cbc81117658167fe76"},
+  {"id": "rfc8949-4.2/shortest/07", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i256", "hex": "190100", "sha256": "70aa0275e34b1dd6f23f2e97a23ffaffa642ad71a935484e5e878d33c89f1e21"},
+  {"id": "rfc8949-4.2/shortest/08", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-257", "hex": "390100", "sha256": "778fbefd4ff46506f151117b4b4bfa3a7134e2990d804d083f386cd1ff6eeead"},
+  {"id": "rfc8949-4.2/shortest/09", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i65535", "hex": "19ffff", "sha256": "459fbd327a935784702aca36217445923f8794e11be0b8a2e9f9b3ea9b800e91"},
+  {"id": "rfc8949-4.2/shortest/10", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-65536", "hex": "39ffff", "sha256": "bb85b676802f80fc4fb93efe7c9e6bdb8c41b1be118adb53853ad0b00697e765"},
+  {"id": "rfc8949-4.2/shortest/11", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i65536", "hex": "1a00010000", "sha256": "2928012187f03446d1e9ec37dae5cc9586656c20bd6e28ff4953181b933cb3f0"},
+  {"id": "rfc8949-4.2/shortest/12", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-65537", "hex": "3a00010000", "sha256": "33174ca8e8e022841e6977741a249663ef3683f3d587a24afdc85d9d6fb801ea"},
+  {"id": "rfc8949-4.2/shortest/13", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i4294967295", "hex": "1affffffff", "sha256": "74925985507bbda0c27009d32686859a69ac1e7d2870986694ee73ece429bd68"},
+  {"id": "rfc8949-4.2/shortest/14", "source": "RFC 8949 section 4.2.1, shortest argument ranges", "op": "roundtrip", "value": "i-4294967296", "hex": "3affffffff", "sha256": "80a46548fe92debff084e322d6caa952b772f7cd173e6f01858268b0b801ea37"}
+ ]
+}

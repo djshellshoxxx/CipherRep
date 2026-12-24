@@ -1,0 +1,42 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-dcbor",
+  "version": "0.1.0",
+  "layer": "tooling",
+  "publicInterfaces": [
+    "PROFILE.md",
+    "src/lib.rs",
+    "python/dcbor.py",
+    "js/dcbor.mjs",
+    "go/dcbor.go"
+  ],
+  "dependencies": {
+    "workspace": [],
+    "external": [
+      { "name": "ciborium", "version": "=0.2.2", "kind": "dev" }
+    ]
+  },
+  "capabilities": ["filesystem", "process"],
+  "targets": ["rust", "python", "javascript", "go"],
+  "build": {
+    "command": "cargo build --release --locked",
+    "deterministic": false
+  },
+  "test": {
+    "command": "cargo test --locked",
+    "fixturesPath": "vectors"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": []
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": ["synthetic-fixture"],
+  "qualification": "experimental-unqualified"
+}

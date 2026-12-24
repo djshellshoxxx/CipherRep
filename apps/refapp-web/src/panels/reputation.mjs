@@ -11,7 +11,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
+import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge, firstBadRating, badRatingNote, fieldNote, inputHint } from "../ui-components.mjs";
 
 const PRESETS = ["DS-001", "DS-002", "DS-003", "DS-004", "DS-020"];
 
@@ -59,6 +59,18 @@ function createDiversitySection(announce) {
   const policyInputs = DIVERSITY_FIELDS.map(([key]) => el("input", { id: `rep-div-${key}`, type: "number", class: "field-input" }));
   const metrics = el("div");
   const resultBox = el("div", { class: "result-panel" });
+  const rowsNote = fieldNote(rowsInput);
+  const hint = inputHint();
+
+  // Names the first bad rating by its line in the box, or says what to check when nothing is marked.
+  function explain(reason) {
+    const lines = rowsInput.value.split("\n");
+    const filled = lines.flatMap((line, i) => (line.trim() ? [{ number: i + 1, rating: line.split(",")[1] ?? "" }] : []));
+    const bad = filled[firstBadRating(filled.map((row) => row.rating))];
+    rowsNote.set(bad ? `Not a whole number from 0 to 100, line ${bad.number}: ${bad.rating.trim() || "(empty)"}` : "");
+    const located = bad || policyInputs.some((input) => input.hasAttribute("aria-invalid"));
+    hint.set(reason === "INVALID_ENCODING" && !located ? "Check each row (counterpartyId,rating,provenance) and the policy numbers." : "");
+  }
 
   function run(fixtureId = null) {
     clearNode(metrics);
@@ -70,6 +82,7 @@ function createDiversitySection(announce) {
     } catch (err) {
       renderSdkError(resultBox, err);
       markInvalidFields(policyInputs, true);
+      explain(err.code);
       announce(`Input rejected: ${err.code}`);
       return;
     } finally {
@@ -79,6 +92,7 @@ function createDiversitySection(announce) {
     // The SDK reports zero counts for input it could not decode, so none are shown then.
     const undecoded = envelope.reason === "INVALID_ENCODING";
     markInvalidFields(policyInputs, undecoded);
+    explain(envelope.reason);
     if (!undecoded) {
       metrics.appendChild(
         el("dl", { class: "kv-grid" }, [
@@ -119,6 +133,7 @@ function createDiversitySection(announce) {
       el("div", { class: "field-group field-span" }, [
         el("label", { for: "rep-div-rows", text: "Contributions (one counterpartyId,rating,provenance per line)" }),
         rowsInput,
+        rowsNote.node,
       ]),
       ...DIVERSITY_FIELDS.map(([key, label], i) =>
         el("div", { class: "field-group" }, [el("label", { for: `rep-div-${key}`, text: label }), policyInputs[i]])
@@ -127,6 +142,7 @@ function createDiversitySection(announce) {
     el("div", { class: "button-row" }, [
       el("button", { type: "button", class: "btn btn-primary", text: "Evaluate P11 Diversity Gate", onClick: () => run() }),
     ]),
+    hint.node,
     metrics,
     resultBox,
   ]);
@@ -160,6 +176,16 @@ export function initReputationPanel(container, announce) {
   const outputBox = el("div", { class: "result-panel" });
 
   let activeFixtureId = "arithmetic-spec-pass-1800-of-20";
+
+  const ratingsNote = fieldNote(ratingsInput);
+  const hint = inputHint();
+
+  function explain(reason) {
+    const note = badRatingNote(ratingsInput.value);
+    ratingsNote.set(note);
+    const located = note || [thresholdInput, minCountInput].some((input) => input.hasAttribute("aria-invalid"));
+    hint.set(reason === "INVALID_ENCODING" && !located ? "Check the ratings, the threshold and the minimum count." : "");
+  }
 
   function parseRatings(text) {
     const trimmed = text.trim();
@@ -205,6 +231,7 @@ export function initReputationPanel(container, announce) {
       clearNode(mathSummary);
       clearNode(disclosureCard);
       markInvalidFields([thresholdInput, minCountInput], true);
+      explain(err.code);
       announce(`Input rejected: ${err.code}`);
       return;
     } finally {
@@ -212,6 +239,7 @@ export function initReputationPanel(container, announce) {
     }
 
     markInvalidFields([thresholdInput, minCountInput], false);
+    explain(envelope.reason);
     renderMathBreakdown(ratings, minimum_count, envelope);
     renderDisclosureSummary(envelope);
     renderEnvelopeResult(outputBox, envelope, {
@@ -314,6 +342,7 @@ export function initReputationPanel(container, announce) {
       el("div", { class: "field-group field-span" }, [
         el("label", { for: "rep-ratings-input", text: "Synthetic Ratings (comma-separated integers in [0, 100])" }),
         ratingsInput,
+        ratingsNote.node,
       ]),
       el("div", { class: "field-group" }, [
         el("label", { for: "rep-threshold-input", text: "Threshold T [0..100]" }),
@@ -338,6 +367,7 @@ export function initReputationPanel(container, announce) {
   ]);
 
   container.appendChild(formCard);
+  container.appendChild(hint.node);
   container.appendChild(mathSummary);
   container.appendChild(disclosureCard);
   container.appendChild(outputBox);

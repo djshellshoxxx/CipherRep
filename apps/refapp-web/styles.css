@@ -498,6 +498,13 @@ kbd {
   border: 2px solid var(--studio-danger);
 }
 
+.field-note {
+  margin: 0;
+  color: var(--studio-danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .conf-textarea {
   min-height: 160px;
   resize: vertical;

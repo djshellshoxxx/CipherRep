@@ -169,6 +169,48 @@ export function markInvalidFields(inputs, failed) {
   }
 }
 
+/** The page's own rating rule, a whole number from 0 to 100. `-1` when every entry passes it. */
+export const firstBadRating = (entries) =>
+  entries.findIndex((entry) => !/^-?\d+$/.test(entry.trim()) || Number(entry) < 0 || Number(entry) > 100);
+
+/** A line under `input` that names its bad entry. Set "" to clear it. User text only ever goes in as text. */
+export function fieldNote(input) {
+  const node = el("p", { id: `${input.id}-note`, class: "field-note", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+      if (message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", node.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    },
+  };
+}
+
+/** A neutral line for a rejection the page cannot trace to one input. */
+export function inputHint() {
+  const node = el("p", { class: "callout input-hint", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+    },
+  };
+}
+
+/** "entry 3: 9O" for the first bad entry of a comma-separated list, else "". Blank text is an empty list. */
+export function badRatingNote(text) {
+  const entries = text.trim() ? text.split(",") : [];
+  const at = firstBadRating(entries);
+  return at < 0 ? "" : `Not a whole number from 0 to 100, entry ${at + 1}: ${entries[at].trim() || "(empty)"}`;
+}
+
 /** Replace a result box with an SDK rejection; anything that is not an SDK error is rethrown. */
 export function renderSdkError(container, err) {
   if (!(err instanceof SdkError)) throw err;

@@ -744,3 +744,73 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
   assert.deepEqual(pending, ["D5-revocation-and-freshness-policy"]);
   assert.deepEqual(evaluate.consoleErrors, []);
 });
+
+test("Chromium marks and names the first bad rating entry, and hints when it cannot tell which input failed", { timeout: 60_000 }, async (t) => {
+  const evaluate = await openStudio(t);
+  const views = await evaluate(`(() => {
+    const click = (scope, text) => Array.from(scope.querySelectorAll('button')).find((b) => b.textContent === text).click();
+    const read = (id, scope) => {
+      const field = document.querySelector('#' + id);
+      const described = document.getElementById(field.getAttribute('aria-describedby'));
+      return {
+        invalid: field.getAttribute('aria-invalid'),
+        note: described?.textContent ?? '',
+        hint: scope.querySelector('.input-hint:not([hidden])')?.textContent ?? '',
+        reason: JSON.parse(scope.querySelector('.json-preview').textContent).reason ?? null,
+        injected: document.querySelectorAll('img[data-probe]').length,
+      };
+    };
+    const set = (id, value) => { document.querySelector('#' + id).value = value; };
+    const out = {};
+
+    document.querySelector('[data-panel-target="panel-reputation"]').click();
+    const rep = document.querySelector('#panel-reputation');
+    for (const [name, value] of Object.entries({
+      letter: '90, 95, 9O, 88', trailing: '90, 95,', high: '90, 101', markup: '<img data-probe src=x>', good: '90, 95',
+    })) {
+      set('rep-ratings-input', value);
+      click(rep, 'Evaluate R0 Policy Gate');
+      out[name] = read('rep-ratings-input', rep);
+    }
+
+    const div = document.querySelector('#rep-diversity-section');
+    click(div, 'Synthetic preset: 20 counterparties x 5');
+    for (const [name, rows] of Object.entries({
+      row: 'a,90,native\\n\\nb,9O,native', provenance: 'a,90,nowhere', fixed: 'a,90,native',
+    })) {
+      set('rep-div-rows', rows);
+      click(div, 'Evaluate P11 Diversity Gate');
+      out[name] = read('rep-div-rows', div);
+    }
+
+    document.querySelector('[data-panel-target="panel-verifier"]').click();
+    const ver = document.querySelector('#panel-verifier-body');
+    set('vf-p10-ratings', '90, abc');
+    click(ver, 'Run Full P10 Pipeline');
+    out.pipeline = read('vf-p10-ratings', ver);
+    click(ver, 'Preset: P10 Full Pass -> CONTINUE');
+    out.preset = read('vf-p10-ratings', ver);
+    set('vf-p10-events', 'bogus');
+    click(ver, 'Run Full P10 Pipeline');
+    out.events = read('vf-p10-ratings', ver);
+    return out;
+  })()`);
+  for (const [name, note] of [
+    ["letter", "entry 3: 9O"], ["trailing", "entry 3: (empty)"], ["high", "entry 2: 101"],
+    ["markup", "entry 1: <img data-probe src=x>"], ["row", "line 3: 9O"], ["pipeline", "entry 2: abc"],
+  ]) {
+    assert.equal(views[name].invalid, "true", name);
+    assert.ok(views[name].note.endsWith(note), `${name}: ${views[name].note}`);
+    assert.equal(views[name].hint, "", name);
+    assert.equal(views[name].injected, 0, name);
+  }
+  for (const name of ["good", "fixed", "preset"]) {
+    assert.deepEqual([views[name].invalid, views[name].note, views[name].hint], [null, "", ""], name);
+  }
+  for (const name of ["provenance", "events"]) {
+    assert.equal(views[name].reason, "INVALID_ENCODING", name);
+    assert.equal(views[name].invalid, null, name);
+    assert.match(views[name].hint, /Check /, name);
+  }
+  assert.deepEqual(evaluate.consoleErrors, []);
+});

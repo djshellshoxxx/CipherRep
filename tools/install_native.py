@@ -92,6 +92,8 @@ def build_ffi(profile: str) -> tuple[str, Path]:
     """
     cmd = ["cargo", "rustc", "-p", "cipherrep-ffi", "--lib", "--locked", "--offline"]
     cmd.append("--message-format=json-render-diagnostics")
+    # The flags are parsed from stderr, so CARGO_TERM_COLOR must not reach them.
+    cmd += ["--color", "never"]
     if profile == "release":
         cmd.append("--release")
     cmd += ["--", "--print", "native-static-libs"]

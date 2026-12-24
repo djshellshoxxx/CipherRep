@@ -168,6 +168,13 @@ class TargetDirTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(install.call_args.args[1], target / host / "debug")
 
+    def test_link_flags_carry_no_colour_codes(self) -> None:
+        """The flags go into cipherrep.pc and the CMake config as text."""
+        with mock.patch.dict(os.environ, {"CARGO_TERM_COLOR": "always"}):
+            native_libs, _ = install_native.build_ffi("debug")
+        self.assertNotIn("\x1b", native_libs)
+        self.assertTrue(native_libs.startswith("-l"), native_libs)
+
 
 class PlatformGuardTests(unittest.TestCase):
     def test_other_platforms_are_refused(self) -> None:

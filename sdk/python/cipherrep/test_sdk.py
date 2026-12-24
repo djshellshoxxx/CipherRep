@@ -854,6 +854,30 @@ class NativeFaultTests(unittest.TestCase):
             with self.assertRaises(cr.NativeLibraryError):
                 cr._decode_checks(0x20)
 
+    def test_unknown_retention_state_label_is_a_native_library_error(self) -> None:
+        request = cr.RetentionInput(
+            record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+            policy=cr.ExpiryPolicy.after_send(60),
+            sent_at=1000,
+            now=1060,
+            requested_action=cr.RetentionAction.PURGE,
+        )
+        with cr.init(default_config()) as handle:
+            with mock.patch.object(cr, "consume_utf8_buffer", return_value="archived"):
+                with self.assertRaises(cr.NativeLibraryError):
+                    cr.evaluate_retention(handle, request)
+
+    def test_limits_apply_before_the_version_number_range(self) -> None:
+        config = cr.ClientConfig(supported_major=1, limits=cr.ResourceLimits(1024, 0), capabilities=[])
+        with cr.init(config) as handle:
+            for major, minor in ((cr.MAX_SAFE_INT + 1, 0), (1, -(1 << 70))):
+                with self.assertRaises(cr.InvalidInputError) as over:
+                    cr.negotiate_version(handle, major, minor, ["policy-id"])
+                self.assertEqual(over.exception.code, cr.ErrorCode.INVALID_INPUT)
+                with self.assertRaises(cr.InvalidInputError) as unsafe:
+                    cr.negotiate_version(handle, major, minor)
+                self.assertEqual(unsafe.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
     def test_internal_panic_code_from_an_operation(self) -> None:
         with cr.init(default_config()) as handle:
             with mock.patch.object(handle._lib, "cr_negotiate_version_ex", return_value=-2):
@@ -925,6 +949,9 @@ class ResultDetailTests(unittest.TestCase):
                         cr.VersionClaim(1, 0), binding, presentation, 1500, [rating] * 20, given
                     )
                     self.assert_detail(cr.evaluate_pipeline(handle, policy, pipeline), expected, pid)
+
+    def test_detail_and_result_structs_differ_in_size(self) -> None:
+        self.assertNotEqual(ctypes.sizeof(_ffi.CrVerificationDetail), ctypes.sizeof(_ffi.CrVerificationResult))
 
     def test_new_fields_are_defaulted(self) -> None:
         result = cr.VerificationResult(cr.VerifierStatus.CONTINUE, None)
@@ -1035,6 +1062,26 @@ class HandleThreadingTests(unittest.TestCase):
         self.assertTrue(freed.is_set())
         with self.assertRaises(cr.InvalidInputError):
             cr.negotiate_version(handle, 1, 0)
+
+    def test_interrupted_close_can_be_retried(self) -> None:
+        handle = cr.init(default_config())
+        freed: list[object] = []
+        real_free = handle._free
+
+        def tracking_free(ptr: object) -> None:
+            freed.append(ptr)
+            real_free(ptr)
+
+        handle._free = tracking_free
+        with mock.patch.object(handle._cond, "wait_for", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                handle.close()
+        self.assertEqual(freed, [])
+        with self.assertRaises(cr.InvalidInputError):
+            cr.negotiate_version(handle, 1, 0)
+        handle.close()
+        handle.close()
+        self.assertEqual(len(freed), 1)
 
     def test_close_while_other_threads_call(self) -> None:
         for target in ("client", "policy"):

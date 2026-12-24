@@ -49,6 +49,7 @@
       "src/error.rs",
       "src/json.rs",
       "src/lifecycle.rs",
+      "src/limits.rs",
       "src/types.rs"
     ]
   },

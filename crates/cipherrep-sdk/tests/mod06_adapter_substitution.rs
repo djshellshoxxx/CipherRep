@@ -472,7 +472,11 @@ fn mod06_seen_len_limit_enforced_identically_across_all_three_adapters() {
         snapshot_time: 1450,
         challenge_id: "c-new".to_owned(),
     };
-    let pipe_in = base_pipeline_input("c-new", 1500);
+    // No lifecycle traces: their events share the max_list_length of 2 across all traces.
+    let pipe_in = PipelineInput {
+        lifecycle_traces: Vec::new(),
+        ..base_pipeline_input("c-new", 1500)
+    };
 
     // At exact boundary `seen_len == max_list_length (2)`: all three adapters pass.
     let two = ["c-1", "c-2"];
@@ -519,6 +523,10 @@ fn mod06_seen_len_limit_enforced_identically_across_all_three_adapters() {
 fn mod06_bounded_ring_replay_store_enforces_fifo_capacity_eviction() {
     let handle = init(default_config(2)).unwrap();
     let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let pipeline_input = |challenge| PipelineInput {
+        lifecycle_traces: Vec::new(),
+        ..base_pipeline_input(challenge, 1500)
+    };
 
     let mut ring = BoundedRingReplayStore::with_capacity(2);
     assert_eq!(ring.seen_len(), Some(0));
@@ -531,7 +539,7 @@ fn mod06_bounded_ring_replay_store_enforces_fifo_capacity_eviction() {
     assert_eq!(ring.seen_len(), Some(2));
 
     for ch in ["c-1", "c-2"] {
-        let p = base_pipeline_input(ch, 1500);
+        let p = pipeline_input(ch);
         let res = evaluate_pipeline(&handle, &policy, &p, &ring).unwrap();
         assert_eq!(res.status, VerifierStatus::Invalid);
         assert_eq!(res.reason, Some(SdkErrorCode::ReplayedChallenge));
@@ -556,8 +564,7 @@ fn mod06_bounded_ring_replay_store_enforces_fifo_capacity_eviction() {
         assert_eq!(fr.status, VerifierStatus::Invalid);
         assert_eq!(fr.reason, Some(SdkErrorCode::ReplayedChallenge));
 
-        let pr =
-            evaluate_pipeline(&handle, &policy, &base_pipeline_input(ch, 1500), &ring).unwrap();
+        let pr = evaluate_pipeline(&handle, &policy, &pipeline_input(ch), &ring).unwrap();
         assert_eq!(pr.status, VerifierStatus::Invalid);
         assert_eq!(pr.reason, Some(SdkErrorCode::ReplayedChallenge));
     }
@@ -573,8 +580,7 @@ fn mod06_bounded_ring_replay_store_enforces_fifo_capacity_eviction() {
     assert_eq!(fr_evicted.status, VerifierStatus::Continue);
     assert_eq!(fr_evicted.reason, None);
 
-    let pr_evicted =
-        evaluate_pipeline(&handle, &policy, &base_pipeline_input("c-1", 1500), &ring).unwrap();
+    let pr_evicted = evaluate_pipeline(&handle, &policy, &pipeline_input("c-1"), &ring).unwrap();
     assert_eq!(pr_evicted.status, VerifierStatus::Continue);
     assert_eq!(pr_evicted.reason, None);
 

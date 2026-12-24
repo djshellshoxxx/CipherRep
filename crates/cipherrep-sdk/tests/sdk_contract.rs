@@ -901,6 +901,9 @@ fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
 
     // 5. ResourceLimits: max_list_length and max_input_bytes enforced fail-closed
     let mut small_cfg = default_config();
+    // init charges its own labels against the same limit, so keep them out of 16 bytes.
+    small_cfg.known_critical_fields = Vec::new();
+    small_cfg.capabilities = Vec::new();
     small_cfg.limits = ResourceLimits::new(16, 2);
     let small_handle = init(small_cfg).unwrap();
 
@@ -919,6 +922,18 @@ fn evaluate_diversity_enforces_native_provenance_thresholds_and_limits() {
     assert_eq!(
         small_handle
             .evaluate_diversity(&long_single, &policy)
+            .unwrap_err()
+            .code(),
+        SdkErrorCode::InvalidInput
+    );
+
+    // Provenance labels count too: 2 + 2 id bytes plus 2 * "native" is exactly 16.
+    let at_limit = vec![native("ab", 90), native("cd", 90)];
+    assert!(small_handle.evaluate_diversity(&at_limit, &policy).is_ok());
+    let over_by_one = vec![native("abc", 90), native("cd", 90)];
+    assert_eq!(
+        small_handle
+            .evaluate_diversity(&over_by_one, &policy)
             .unwrap_err()
             .code(),
         SdkErrorCode::InvalidInput
@@ -1072,6 +1087,159 @@ fn load_policy_rejects_unrecognized_members() {
         with(r#""critical": []"#).replace(r#""protocol_major": 1"#, r#""protocol_major": 2"#);
     assert_eq!(
         load_policy(&handle, &wrong_major).unwrap_err().code(),
+        SdkErrorCode::InvalidInput
+    );
+}
+
+fn handle_with_limits(max_input_bytes: i64, max_list_length: i64) -> cipherrep_sdk::ClientHandle {
+    let mut cfg = default_config();
+    cfg.known_critical_fields = Vec::new();
+    cfg.capabilities = Vec::new();
+    cfg.limits = ResourceLimits::new(max_input_bytes, max_list_length);
+    init(cfg).unwrap()
+}
+
+/// `run(limit)` must succeed at `cost` bytes and fail with `INVALID_INPUT` one byte below.
+fn assert_byte_boundary(
+    name: &str,
+    cost: i64,
+    run: impl Fn(&cipherrep_sdk::ClientHandle) -> Result<(), cipherrep_sdk::SdkError>,
+) {
+    let at = run(&handle_with_limits(cost, 100));
+    assert!(at.is_ok(), "{name} at the limit: {at:?}");
+    let over = run(&handle_with_limits(cost - 1, 100)).unwrap_err();
+    assert_eq!(
+        over.code(),
+        SdkErrorCode::InvalidInput,
+        "{name} over the limit"
+    );
+}
+
+#[test]
+fn max_input_bytes_bounds_every_operation_with_caller_strings() {
+    let loader = init(default_config()).unwrap();
+    let policy = load_policy(&loader, sample_policy_json()).unwrap();
+    let binding = PresentedBindingInput {
+        policy_id: "market-trade-v1".to_owned(),   // 15
+        domain_id: "marketplace.trade".to_owned(), // 17
+        suite_id: "suite-a".to_owned(),            // 7
+        audience_id: "verifier-1".to_owned(),      // 10
+    };
+    let presentation = FreshnessPresentation {
+        issued_at: 1000,
+        expires_at: 2000,
+        snapshot_time: 1450,
+        challenge_id: "c-new".to_owned(), // 5
+    };
+    // An empty seen entry costs one byte.
+    let seen = SliceReplayStore(&["c-old", "c-1"]); // 8
+
+    // Empty labels cost one byte each, so many short labels add up.
+    assert_byte_boundary("negotiate_version", 6, |h| {
+        negotiate_version(h, 1, 0, &["a", "b", "cd", "ef"]).map(drop)
+    });
+    assert_byte_boundary("check_policy_binding", 49, |h| {
+        check_policy_binding(h, &policy, &binding).map(drop)
+    });
+    assert_byte_boundary("check_freshness", 13, |h| {
+        check_freshness(h, &policy, &presentation, 1500, &seen).map(drop)
+    });
+    assert_byte_boundary("lifecycle_apply_event", 26, |h| {
+        lifecycle_apply_event(
+            h,
+            &LifecycleEventInput {
+                machine: LifecycleMachine::Authorization, // 13
+                current_state: "created".to_owned(),      // 7
+                event: "issued".to_owned(),               // 6
+            },
+        )
+        .map(drop)
+    });
+    assert_byte_boundary("lifecycle_replay", 27, |h| {
+        lifecycle_replay(h, LifecycleMachine::Authorization, &["issued", "consumed"]).map(drop)
+    });
+    assert_byte_boundary("evaluate_retention", 27, |h| {
+        evaluate_retention(
+            h,
+            &RetentionInput {
+                record_class: RecordClass::ConversationalMessage, // 22
+                policy: ExpiryPolicy::NoExpiry,
+                sent_at: 0,
+                read_at: None,
+                now: 1,
+                requested_action: RetentionAction::Purge, // 5
+            },
+        )
+        .map(drop)
+    });
+
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: vec!["x".to_owned()], // 1
+        },
+        presented_binding: binding.clone(), // 49
+        presentation: presentation.clone(), // 5
+        now: 1500,
+        lifecycle_traces: vec![PipelineLifecycleTrace {
+            machine: LifecycleMachine::Authorization, // 13
+            events: vec!["issued".to_owned()],        // 6
+        }],
+        ratings: vec![90; 20],
+    };
+    assert_byte_boundary("evaluate_pipeline", 82, |h| {
+        evaluate_pipeline(h, &policy, &input, &seen).map(drop)
+    });
+}
+
+#[test]
+fn init_charges_critical_fields_and_capabilities_against_max_input_bytes() {
+    let mut cfg = default_config(); // "policy-id" 9, "audience" 8, "clock" 5, "storage" 7
+    cfg.limits = ResourceLimits::new(29, 10);
+    assert!(init(cfg.clone()).is_ok());
+    cfg.limits = ResourceLimits::new(28, 10);
+    assert_eq!(init(cfg).unwrap_err().code(), SdkErrorCode::InvalidInput);
+}
+
+#[test]
+fn pipeline_caps_lifecycle_events_across_all_traces() {
+    let handle = handle_with_limits(1024, 7);
+    let policy = load_policy(&init(default_config()).unwrap(), sample_policy_json()).unwrap();
+    let trace = PipelineLifecycleTrace {
+        machine: LifecycleMachine::Authorization,
+        events: vec!["issued".to_owned(), "consumed".to_owned()],
+    };
+    let mut input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "p".to_owned(),
+            domain_id: "d".to_owned(),
+            suite_id: "s".to_owned(),
+            audience_id: "a".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1,
+            expires_at: 2,
+            snapshot_time: 1,
+            challenge_id: "c".to_owned(),
+        },
+        now: 1,
+        lifecycle_traces: vec![trace.clone(); 3],
+        ratings: Vec::new(),
+    };
+    let store = SliceReplayStore(&[]);
+    assert!(evaluate_pipeline(&handle, &policy, &input, &store).is_ok());
+    // Seven traces of two events pass every per-trace check but total 14 events.
+    input.lifecycle_traces = vec![trace; 7];
+    assert_eq!(
+        evaluate_pipeline(&handle, &policy, &input, &store)
+            .unwrap_err()
+            .code(),
         SdkErrorCode::InvalidInput
     );
 }

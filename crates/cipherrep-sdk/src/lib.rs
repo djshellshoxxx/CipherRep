@@ -20,6 +20,7 @@ pub mod conformance;
 pub mod error;
 mod json;
 mod lifecycle;
+mod limits;
 pub mod types;
 
 use cipherrep_lifecycle::{
@@ -54,6 +55,7 @@ pub use crate::types::{
 };
 
 use crate::json::{JsonValue, parse_strict};
+use crate::limits::ByteBudget;
 
 /// Capabilities blocked until open owner decisions D3 and D4 are resolved.
 const BLOCKED_CAPABILITIES: &[&str] = &[
@@ -87,7 +89,7 @@ const POLICY_MEMBERS: [&str; 8] = [
 ///
 /// # Errors
 /// - [`SdkErrorCode::InvalidInput`] if configuration values violate I-JSON safe integer bounds,
-///   list limits, or contain empty identifiers.
+///   list or byte limits, or contain empty identifiers.
 /// - [`SdkErrorCode::CapabilityUnavailable`] if a D3/D4-blocked cryptographic capability is requested.
 pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
     if !is_safe_int(config.supported_major) || config.supported_major < 0 {
@@ -126,19 +128,40 @@ pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
             "known_critical_fields length exceeds limits.max_list_length",
         ));
     }
-    if config.known_critical_fields.iter().any(String::is_empty) {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "known_critical_fields entries must be non-empty strings",
-        ));
-    }
     if config.capabilities.len() > max_list_length {
         return Err(SdkError::new(
             SdkErrorCode::InvalidInput,
             "capabilities length exceeds limits.max_list_length",
         ));
     }
-    for cap in &config.capabilities {
+    let supported_major = u64::try_from(config.supported_major).map_err(|_| {
+        SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "supported_major must be non-negative",
+        )
+    })?;
+    let handle = ClientHandle {
+        supported_major,
+        known_critical_fields: config.known_critical_fields,
+        capabilities: config.capabilities,
+        max_input_bytes,
+        max_list_length,
+    };
+    let mut budget = ByteBudget::new(&handle);
+    for label in handle
+        .known_critical_fields
+        .iter()
+        .chain(&handle.capabilities)
+    {
+        budget.charge(label)?;
+    }
+    if handle.known_critical_fields.iter().any(String::is_empty) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "known_critical_fields entries must be non-empty strings",
+        ));
+    }
+    for cap in &handle.capabilities {
         if cap.is_empty() {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidInput,
@@ -153,19 +176,7 @@ pub fn init(config: ClientConfig) -> Result<ClientHandle, SdkError> {
             ));
         }
     }
-    let supported_major = u64::try_from(config.supported_major).map_err(|_| {
-        SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "supported_major must be non-negative",
-        )
-    })?;
-    Ok(ClientHandle {
-        supported_major,
-        known_critical_fields: config.known_critical_fields,
-        capabilities: config.capabilities,
-        max_input_bytes,
-        max_list_length,
-    })
+    Ok(handle)
 }
 
 /// Explicitly release a [`ClientHandle`]. In Rust, dropping the handle has the same effect.
@@ -187,7 +198,8 @@ pub fn policy_release(policy: PolicyHandle) {
 /// # Errors
 /// - [`SdkErrorCode::InvalidEncoding`] if `major`/`minor` are negative or outside I-JSON safe range,
 ///   or if any critical field label is empty.
-/// - [`SdkErrorCode::InvalidInput`] if `critical.len()` exceeds `max_list_length`.
+/// - [`SdkErrorCode::InvalidInput`] if `critical.len()` exceeds `max_list_length` or the
+///   labels exceed `max_input_bytes`.
 pub fn negotiate_version(
     handle: &ClientHandle,
     major: i64,
@@ -199,6 +211,10 @@ pub fn negotiate_version(
             SdkErrorCode::InvalidInput,
             "critical field list exceeds configured max_list_length",
         ));
+    }
+    let mut budget = ByteBudget::new(handle);
+    for label in critical {
+        budget.charge(label)?;
     }
     if !is_safe_int(major) || major < 0 || !is_safe_int(minor) || minor < 0 {
         return Err(SdkError::new(
@@ -508,13 +524,18 @@ pub fn evaluate_policy(
 /// [`VerifierStatus::Continue`] on gate pass (never an authorization).
 ///
 /// # Errors
-/// Returns `Ok(VerificationResult)` for all well-typed inputs; malformed empty
+/// - [`SdkErrorCode::InvalidInput`] if the presented identifiers together exceed
+///   `max_input_bytes`.
+///
+/// Every input within that limit returns `Ok(VerificationResult)`; malformed empty
 /// presented identifiers map to `INVALID / INVALID_ENCODING` matching P02 fixtures.
 pub fn check_policy_binding(
-    _handle: &ClientHandle,
+    handle: &ClientHandle,
     policy: &PolicyHandle,
     presented: &PresentedBindingInput,
 ) -> Result<VerificationResult, SdkError> {
+    let mut budget = ByteBudget::new(handle);
+    charge_binding(&mut budget, presented)?;
     let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
         Identifier::new(&policy.policy_id),
         Identifier::new(&policy.domain_id),
@@ -563,6 +584,16 @@ pub fn check_policy_binding(
     })
 }
 
+fn charge_binding(
+    budget: &mut ByteBudget,
+    presented: &PresentedBindingInput,
+) -> Result<(), SdkError> {
+    budget.charge(&presented.policy_id)?;
+    budget.charge(&presented.domain_id)?;
+    budget.charge(&presented.suite_id)?;
+    budget.charge(&presented.audience_id)
+}
+
 struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized>(&'a S);
 
 impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
@@ -579,6 +610,8 @@ impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
 /// # Errors
 /// Returns `Ok(VerificationResult)` with `INVALID / INVALID_ENCODING` if timestamps are
 /// outside I-JSON safe range / negative, `expires_at <= issued_at`, or `challenge_id` is empty.
+/// - [`SdkErrorCode::InvalidInput`] if the store reports more entries than `max_list_length`,
+///   or `challenge_id` plus [`ReplayStore::seen_bytes`] exceed `max_input_bytes`.
 pub fn check_freshness<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
@@ -594,6 +627,11 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
             "seen_challenges length exceeds configured max_list_length",
         ));
     }
+    let mut budget = ByteBudget::new(handle);
+    if let Some(seen_bytes) = store.seen_bytes() {
+        budget.charge_cost(seen_bytes)?;
+    }
+    budget.charge(&presentation.challenge_id)?;
 
     let invalid_enc = || VerificationResult {
         status: VerifierStatus::Invalid,
@@ -653,14 +691,10 @@ pub fn lifecycle_apply_event(
     handle: &ClientHandle,
     event: &LifecycleEventInput,
 ) -> Result<LifecycleResult, SdkError> {
-    if event.current_state.len() > handle.max_input_bytes
-        || event.event.len() > handle.max_input_bytes
-    {
-        return Err(SdkError::new(
-            SdkErrorCode::InvalidInput,
-            "lifecycle event field exceeds configured max_input_bytes",
-        ));
-    }
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(event.machine.as_str())?;
+    budget.charge(&event.current_state)?;
+    budget.charge(&event.event)?;
     lifecycle::apply_event(event)
 }
 
@@ -669,7 +703,8 @@ pub fn lifecycle_apply_event(
 /// Uses `DUPLICATE_AUTHORIZATION` for authorization double-consume to match `P05-lifecycle` verdicts.
 ///
 /// # Errors
-/// - [`SdkErrorCode::InvalidInput`] if `events.len()` exceeds `max_list_length`.
+/// - [`SdkErrorCode::InvalidInput`] if `events.len()` exceeds `max_list_length`, or the
+///   machine label plus events exceed `max_input_bytes`.
 pub fn lifecycle_replay(
     handle: &ClientHandle,
     machine: LifecycleMachine,
@@ -680,6 +715,11 @@ pub fn lifecycle_replay(
             SdkErrorCode::InvalidInput,
             "lifecycle event list exceeds configured max_list_length",
         ));
+    }
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(machine.as_str())?;
+    for event in events {
+        budget.charge(event)?;
     }
     lifecycle::replay_events(machine, events)
 }
@@ -732,6 +772,12 @@ pub fn conformance_run(
     profile: &str,
     fixture_json: &str,
 ) -> Result<ConformanceResult, SdkError> {
+    if profile.len() > handle.max_input_bytes {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "profile exceeds configured max_input_bytes",
+        ));
+    }
     conformance::run_fixture(handle, profile, fixture_json)
 }
 
@@ -777,8 +823,9 @@ pub fn conformance_run_bytes(
 /// [`VerifierStatus::Valid`]. Cryptographic checks remain blocked by D1/D3/D4.
 ///
 /// # Errors
-/// - [`SdkErrorCode::InvalidInput`] if list inputs exceed `handle.max_list_length()` or if
-///   the loaded policy contains an empty identifier.
+/// - [`SdkErrorCode::InvalidInput`] if list inputs or the lifecycle events of all traces
+///   together exceed `handle.max_list_length()`, if the caller strings together exceed
+///   `handle.max_input_bytes()`, or if the loaded policy contains an empty identifier.
 pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
@@ -797,13 +844,17 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             "lifecycle_traces length exceeds configured max_list_length",
         ));
     }
-    for trace in &input.lifecycle_traces {
-        if trace.events.len() > handle.max_list_length {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "lifecycle trace event list exceeds configured max_list_length",
-            ));
-        }
+    let total_events = input
+        .lifecycle_traces
+        .iter()
+        .try_fold(0_usize, |total, trace| {
+            total.checked_add(trace.events.len())
+        });
+    if total_events.is_none_or(|total| total > handle.max_list_length) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidInput,
+            "lifecycle event count exceeds configured max_list_length",
+        ));
     }
     if input.ratings.len() > handle.max_list_length {
         return Err(SdkError::new(
@@ -818,6 +869,21 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
             SdkErrorCode::InvalidInput,
             "seen_challenges length exceeds configured max_list_length",
         ));
+    }
+    let mut budget = ByteBudget::new(handle);
+    for field in &input.version.critical_fields {
+        budget.charge(field)?;
+    }
+    charge_binding(&mut budget, &input.presented_binding)?;
+    budget.charge(&input.presentation.challenge_id)?;
+    if let Some(seen_bytes) = store.seen_bytes() {
+        budget.charge_cost(seen_bytes)?;
+    }
+    for trace in &input.lifecycle_traces {
+        budget.charge(trace.machine.as_str())?;
+        for event in &trace.events {
+            budget.charge(event)?;
+        }
     }
 
     let (Some(v_pol), Some(v_dom), Some(v_aud)) = (
@@ -990,10 +1056,13 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
 /// Never emits [`VerifierStatus::Valid`].
 ///
 /// # Errors
-/// Returns `Ok(RetentionResult)` for all typed inputs; out-of-range I-JSON safe integers
+/// - [`SdkErrorCode::InvalidInput`] if the record class and action labels together exceed
+///   `max_input_bytes`.
+///
+/// Every other typed input returns `Ok(RetentionResult)`; out-of-range I-JSON safe integers
 /// map to `INVALID / INVALID_ENCODING` matching `CR-COM-retention` fixtures.
 pub fn evaluate_retention(
-    _handle: &ClientHandle,
+    handle: &ClientHandle,
     input: &RetentionInput,
 ) -> Result<RetentionResult, SdkError> {
     let invalid_enc = || RetentionResult {
@@ -1002,6 +1071,9 @@ pub fn evaluate_retention(
         state: None,
         mock: true,
     };
+    let mut budget = ByteBudget::new(handle);
+    budget.charge(input.record_class.as_str())?;
+    budget.charge(input.requested_action.as_str())?;
     if !is_safe_int(input.sent_at)
         || !is_safe_int(input.now)
         || input.read_at.is_some_and(|r| !is_safe_int(r))
@@ -1059,7 +1131,7 @@ pub fn evaluate_retention(
 ///
 /// Delegates to `cipherrep-reputation::evaluate_diversity`. Enforces configured
 /// [`ResourceLimits::max_list_length`] on `contributions.len()` and
-/// [`ResourceLimits::max_input_bytes`] on `counterparty_id` byte lengths (per entry and total).
+/// [`ResourceLimits::max_input_bytes`] on the total `counterparty_id` and provenance label bytes.
 ///
 /// **Non-overclaim invariant:** Candidate metrics (`U`, `R_k`, `D`, `T`) are NOT calibrated
 /// fraud probabilities and NEVER prove non-collusion. Passing evaluations return
@@ -1067,7 +1139,7 @@ pub fn evaluate_retention(
 ///
 /// # Errors
 /// - [`SdkErrorCode::InvalidInput`] if `contributions.len()` exceeds `handle.max_list_length()`
-///   or if `counterparty_id` bytes exceed `handle.max_input_bytes()`.
+///   or if identifier and provenance label bytes exceed `handle.max_input_bytes()`.
 pub fn evaluate_diversity(
     handle: &ClientHandle,
     contributions: &[DiversityContribution],
@@ -1079,28 +1151,10 @@ pub fn evaluate_diversity(
             "contributions length exceeds configured max_list_length",
         ));
     }
-    let mut total_id_bytes: usize = 0;
+    let mut budget = ByteBudget::new(handle);
     for contrib in contributions {
-        let len = contrib.counterparty_id.len();
-        if len > handle.max_input_bytes {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "counterparty_id exceeds configured max_input_bytes",
-            ));
-        }
-        let Some(next_total) = total_id_bytes.checked_add(len) else {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "total contribution input bytes exceed configured max_input_bytes",
-            ));
-        };
-        if next_total > handle.max_input_bytes {
-            return Err(SdkError::new(
-                SdkErrorCode::InvalidInput,
-                "total contribution input bytes exceed configured max_input_bytes",
-            ));
-        }
-        total_id_bytes = next_total;
+        budget.charge(&contrib.counterparty_id)?;
+        budget.charge(contrib.provenance.as_str())?;
     }
 
     let invalid_enc = || DiversityResult {

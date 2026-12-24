@@ -5,6 +5,7 @@
 //! never re-exported.
 
 use crate::error::{SdkErrorCode, VerifierStatus};
+use crate::limits::cost;
 
 /// Explicit deployment-defined resource bounds (`contract.v0.json#ResourceLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +246,15 @@ pub trait ReplayStore {
     fn seen_len(&self) -> Option<usize> {
         None
     }
+
+    /// Optional byte-budget cost of the seen challenges for
+    /// [`ResourceLimits::max_input_bytes`] enforcement: the sum of each entry's UTF-8
+    /// length, an empty entry counting as one byte.
+    ///
+    /// In-memory list stores report `Some`; a store returning `None` is not charged.
+    fn seen_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Simple slice-backed [`ReplayStore`] for deterministic checks and tests.
@@ -258,6 +268,10 @@ impl ReplayStore for SliceReplayStore<'_> {
 
     fn seen_len(&self) -> Option<usize> {
         Some(self.0.len())
+    }
+
+    fn seen_bytes(&self) -> Option<usize> {
+        Some(total_cost(self.0.iter().copied()))
     }
 }
 
@@ -273,6 +287,14 @@ impl ReplayStore for VecReplayStore {
     fn seen_len(&self) -> Option<usize> {
         Some(self.0.len())
     }
+
+    fn seen_bytes(&self) -> Option<usize> {
+        Some(total_cost(self.0.iter().map(String::as_str)))
+    }
+}
+
+fn total_cost<'a>(entries: impl Iterator<Item = &'a str>) -> usize {
+    entries.map(cost).fold(0, usize::saturating_add)
 }
 
 /// Presentation timing and challenge fields checked by [`crate::check_freshness`].

@@ -242,6 +242,7 @@
       "errors": [
         "INVALID_TRANSITION",
         "INVALID_INPUT",
+        "INVALID_ENCODING",
         "AUTHORIZATION_ALREADY_CONSUMED",
         "CAPABILITY_UNAVAILABLE"
       ],

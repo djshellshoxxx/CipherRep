@@ -205,6 +205,9 @@ describe("untyped JavaScript inputs", () => {
     assert.throws(() => lifecycleApplyEvent(handle, extra({
       machine: "authorization", currentState: "created", event: "issued",
     })), invalidEncoding);
+    const contract = JSON.parse(readFileSync(new URL("../../contracts/contract.v0.json", import.meta.url), "utf8"));
+    const apply = contract.operations.find((op) => op.id === "lifecycle_apply_event");
+    assert.ok(apply.errors.includes("INVALID_ENCODING"), "contract lists what the binding throws");
   });
 
   it("reports an over-limit list before looking at its items", () => {

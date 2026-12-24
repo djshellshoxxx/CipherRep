@@ -65,7 +65,7 @@ Fixes for confirmed findings from the review of round 2.
 
 ## Engineering round 5
 
-Usability findings of an outside-user test of the SDKs, the CLI and the Studio. One session holds every row until the pull request that adds this section merges or closes. The merge releases every row.
+Usability findings of an outside-user test of the SDKs, the CLI and the Studio. It lands with pull request 29, so the same release rule applies.
 
 | Lane | Scope | Exclusively owned files | Depends on | State |
 |---|---|---|---|---|

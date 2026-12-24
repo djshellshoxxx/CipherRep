@@ -27,7 +27,7 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 ## Packaging
 
 - A package directory with a `ctypes` loader ([_ffi.py](../../python/cipherrep/_ffi.py)) that loads the shared library of the C ABI target. [pyproject.toml](../../python/pyproject.toml) builds a local wheel that bundles the library, through an in-tree backend that uses only the standard library. The wheel is UNLICENSED and is not published.
-- The library path comes from the `library_path` argument of `init`, else the `CIPHERREP_FFI_LIB` environment variable, else the workspace `target/` output or the system loader.
+- The library path comes from the `library_path` argument of `init`, else the `CIPHERREP_FFI_LIB` environment variable, else the library bundled in an installed wheel, else the `target/` output of a repository checkout, else the system loader.
 - Standard library only. Nothing is downloaded at install or run time.
 
 ## Type mapping

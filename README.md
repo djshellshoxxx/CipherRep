@@ -68,7 +68,7 @@ The repository includes a [Rust reference workspace](crates/README.md), [v0 SDKs
 
 ## Development
 
-The reference workspace and Python and Node evaluators share 144 [noncryptographic fixtures](tests/README.md). Local setup and runtime checks are documented in the [SDK](sdk/README.md) and [Reference Studio](apps/refapp-web/README.md). Contributions should include threat-model impact, test vectors, and compatibility implications.
+The reference workspace and Python and Node evaluators share the [noncryptographic fixtures](tests/README.md). Local setup and runtime checks are documented in the [SDK](sdk/README.md) and [Reference Studio](apps/refapp-web/README.md). Contributions should include threat-model impact, test vectors, and compatibility implications.
 
 ## License
 

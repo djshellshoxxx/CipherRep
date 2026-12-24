@@ -51,6 +51,8 @@ gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_abi.c \
 Installs the header, shared and static libraries, pkg-config and CMake files into a prefix you choose. The output is UNLICENSED, not for redistribution, and PROVISIONAL / NONCRYPTOGRAPHIC.
 
 ```bash
+# Once, with network access: fetch the locked crates. The build itself runs offline.
+cargo fetch --locked
 python3 -I tools/install_native.py --prefix "$HOME/.local/cipherrep"
 export PKG_CONFIG_PATH="$HOME/.local/cipherrep/lib/pkgconfig"
 libdir="$(pkg-config --variable=libdir cipherrep)"

@@ -170,7 +170,9 @@ jobs:
       - name: WASM target Clippy (warnings are errors)
         run: cargo clippy -p cipherrep-wasm --target wasm32-unknown-unknown --locked --jobs 2 -- -D warnings
       - name: Build the browser and Node WASM package
-        run: python3 -I tools/build_wasm.py
+        run: |
+          python3 -I tools/test_build_wasm.py
+          python3 -I tools/build_wasm.py
       - name: WASM binding and conformance in Node.js
         run: node --test sdk/wasm-ts/test/sdk.test.mjs sdk/wasm-ts/test/parity.test.mjs
       - name: Reference Studio integration in Node.js

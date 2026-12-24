@@ -9,9 +9,9 @@ Who is editing what right now, so parallel engineering sessions do not collide. 
 - Final merges are serialized. Each merge is revalidated against the then-current `main`.
 - A row is removed or marked **released** when its pull request merges or closes.
 
-## Active claim: engineering rounds 1 to 4
+## Engineering rounds 1 to 4 (pull request 29)
 
-One session holds every row below. **Integrated** means the lane is merged into the integration branch. The files stay claimed until the pull request merges.
+One session holds every row below until pull request 29 merges or closes. **Integrated** means the lane is merged into the integration branch. The merge releases every row, so a copy of this file on `main` lists no active claim.
 
 - **Integration branch:** `nodata/inspiring-fermi-kt1x6t`
 - **Base:** `main` at `b1cc63b8a0892f511010bd99cdc1186bd406a958`

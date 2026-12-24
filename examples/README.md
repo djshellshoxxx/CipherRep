@@ -59,6 +59,9 @@ These write files for local use only. They are UNLICENSED, not for
 redistribution, and PROVISIONAL / NONCRYPTOGRAPHIC. Nothing is published.
 
 ```bash
+# Once, with network access: fetch the locked crates. The build itself runs offline.
+cargo fetch --locked
+
 # C ABI header, shared and static libraries, pkg-config and CMake files (Linux)
 python3 -I tools/install_native.py --prefix /tmp/cipherrep-native
 

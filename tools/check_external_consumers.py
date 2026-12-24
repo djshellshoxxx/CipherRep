@@ -87,6 +87,7 @@ WASM_RUNTIME_FILES = (
     "src/transport.mjs",
     "pkg/cipherrep_wasm.js",
     "pkg/cipherrep_wasm_bg.wasm",
+    "pkg/THIRD-PARTY-NOTICES.md",
 )
 JS_PACKAGE_NAME = "@cipherrep/sdk-v0"
 JS_INSTALLED_SCRIPT = "installed.mjs"

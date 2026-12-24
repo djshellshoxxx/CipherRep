@@ -7,11 +7,13 @@ Implements the unblocked noncryptographic operations from
 
 ## Install
 
-`pip` builds a wheel that carries the native library, from a repository checkout and without
-network access. The wheel is for the building platform only (no manylinux claim). It is
+`pip` builds a wheel that carries the native library, from a repository checkout. Only fetching
+the locked crates needs network access. The wheel is for the building platform only (no manylinux claim). It is
 UNLICENSED, not for redistribution, and is not published to any index.
 
 ```bash
+# Once, with network access: fetch the locked crates. The build itself runs offline.
+cargo fetch --locked
 python3 -m pip wheel --no-index --no-deps --wheel-dir dist ./sdk/python
 python3 -m pip install --no-index dist/cipherrep-*.whl
 ```

@@ -10,11 +10,18 @@
   audit findings `AUD-002`–`AUD-005`, `AUD-011`–`AUD-014`, and `AUD-020` were remediated and
   compiler-verified in Wave 3, and internal Wave 4 findings `W4-AUD-001`, `W4-AUD-002`,
   `W4-AUD-003`, `W4-AUD-010`, and `W4-AUD-011` were remediated and compiler-verified in Wave 4).
+  The Wave 4 change for `W4-AUD-001` did not cover messages stored after a backup or a newly
+  created vault. A later internal review found this together with seven other defects in this crate,
+  and they were fixed with regression tests. None of this is an external assessment.
 - **Protocol formal verification:** NONE.
 - **Side-channel hardware testing:** Static release assembly inspection confirmed zero division
   instructions (`div`/`idiv`) in `cipherrep_comms::*` functions and preserved `zeroize` calls at
   `--release`, but hardware timing, cache, power, and microarchitectural side-channel testing have
   NOT been performed.
+
+**Data format:** the current protocol version is `1`. Messages, queue envelopes, and snapshots
+(vault and evidence) of version `0` are rejected with `UnsupportedProtocolVersion`. There is no
+migration.
 
 ## 2. Cryptographic Construction Summary
 
@@ -29,7 +36,8 @@ MIT/Apache-2.0/BSD-3-Clause Rust crates (exact versions and licenses pinned in
 - **Key Agreement:** `x25519-dalek` (X25519 with `zeroize` and `static_secrets`, rejecting all-zero
   public keys and non-contributory RFC 7748 low-order points fail-closed).
 - **Key Derivation & MAC:** `hkdf` + `sha2` (HKDF-SHA256 with `cipherrep.exp.comms.v0.*` domain
-  separation); `hmac` + `sha2` (independent Encrypt-then-MAC HMAC-SHA256 in the opt-in research OTP module).
+  separation; conversation IDs enter the HKDF salt as a SHA-256 hash of their length-prefixed
+  encoding, so IDs that differ only in trailing zero bytes give different keys); `hmac` + `sha2` (independent Encrypt-then-MAC HMAC-SHA256 in the opt-in research OTP module).
 - **Memory & Comparison Hygiene:** `zeroize` (`Zeroize`, `ZeroizeOnDrop`, `Zeroizing`), `subtle`
   (`ConstantTimeEq`, `ConstantTimeLess`, `Choice`), `#![forbid(unsafe_code)]`,
   `[profile.release] overflow-checks = true`, in-place `SecretKey::try_new_with`/`new_with` and
@@ -63,7 +71,26 @@ Per `CR-COM-001`, callers MUST distinguish between these two properties:
 |---|---|---|---|
 | **Forward Secrecy (FS)** | Symmetric chain ratcheting (`KDF_CK`) + immediate key zeroization | Compromise of live state at message `N` does not yield keys for already-consumed messages `0..N-1`. | Does not protect messages whose keys remain buffered in `skipped_keys` (bounded to `MAX_SKIPPED_KEYS = 64`) or copies persisted outside the session. |
 | **Post-Compromise Security (PCS)** | Fresh X25519 DH ratchet exchange (`FsSession::ratchet_dh_step` or bidirectional reply) | After a passive state compromise, completing an unintercepted fresh X25519 DH exchange heals subsequent epochs against the old compromised state. | Does NOT heal against an active persistent MITM or ongoing endpoint compromise; unilateral symmetric ratcheting alone does NOT provide PCS. |
-| **Static PSK (`StaticPskSession`)** | Opt-in `StaticPskXChaCha20Poly1305V0Exp` | Authenticated encryption with monotonic counter replay rejection and self-reflection rejection (`sender_id == local_id`). | **NO forward secrecy and NO post-compromise security.** Requires `SuitePolicy::allow_non_forward_secret == true` and cannot be negotiated as a downgrade from any FS suite. |
+| **Static PSK (`StaticPskSession`)** | Opt-in `StaticPskXChaCha20Poly1305V0Exp` | Authenticated encryption with self-reflection rejection (`sender_id == local_id`), and replay rejection by a monotonic counter per peer session for as long as the receive state is kept. | **NO forward secrecy and NO post-compromise security.** Requires `SuitePolicy::allow_non_forward_secret == true` and cannot be negotiated as a downgrade from any FS suite. |
+
+**Recreating a `StaticPskSession`, for example after a restart:**
+
+- **Sending:** each instance draws a random 256-bit salt, sends it with every message, binds it in
+  AAD, and uses it as HKDF input. Two instances with the same PSK, conversation ID, and local ID
+  therefore use different keys and nonces. This depends on the caller's random number generator: if
+  it repeats its output, the `(key, nonce)` pairs repeat too.
+- **Receiving:** a session created with `StaticPskSession::new` has an empty receive state and
+  accepts old messages again. Persist `StaticPskSession::receive_state` (peer salts and next
+  counters, not secret) after each received message and recreate the session with
+  `StaticPskSession::resume`. An older copy of that state re-admits the messages received since.
+- A receiver keeps the state of at most `MAX_STATIC_PSK_PEER_SESSIONS = 1024` peer sessions and then
+  refuses new ones with `PeerSessionLimitReached`. Continue with a new PSK.
+
+**Lost messages in an `FsSession`:** a receiver can skip at most `MAX_SKIPPED_KEYS = 64` messages
+and has to receive at least one message of every DH epoch. Otherwise it cannot decrypt anything the
+peer sends later, and a new session has to be established. The ratchet has no message that repairs
+this. Section 4 describes how `OfflineQueue` avoids and reports the case where expired messages
+cause it. Messages lost on the network after they left the queue are not detected.
 
 ## 4. Authenticated Retention & Local-Only Erasure Limits
 
@@ -97,21 +124,40 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   per-export 192-bit nonce/salt extension (deriving both the 256-bit AES key and 96-bit GCM nonce
   from all 24 random nonce bytes to eliminate 96-bit random-nonce birthday bounds across stateless
   exports) and failing closed (`UnsupportedSuite`) on `StaticPsk` or unsupported suites
-  (`W4-AUD-011`). Vault snapshots persist the monotonic `storage_counter` inside the authenticated
-  payload and restore it monotonically (`max(current_counter, snapshot_counter)`) so storing
-  messages after restart never reuses `(per_message_key, nonce)` pairs (`W4-AUD-001`), skip
-  already-expired conversational records before decryption during export (`export_now`) and before
+  (`W4-AUD-011`). Every `VaultCompartment` instance, new or restored, draws a random 256-bit salt
+  that enters the derivation of its per-message storage keys and nonces, so vaults that share a
+  master key do not repeat `(per_message_key, nonce)` pairs even if messages were stored after the
+  last backup (`W4-AUD-001`); this depends on the caller's random number generator. The persisted
+  monotonic `storage_counter` remains as a second measure. Vault snapshots skip already-expired conversational records before decryption during export (`export_now`) and before
   key derivation / AEAD sealing during restore (`W4-AUD-011`), enforce rollback detection
   (`generation < min_accepted_generation` -> `SnapshotRollbackRejected`), verify append-only
   evidence monotonicity, and serialize into exact-sized zero-reallocation `PlaintextBuf` buffers.
+- One snapshot holds at most 65,536 records and 16 MiB of encoded records. `store_message`,
+  `EvidenceLedger::append`, and `record_evidence` enforce this on entry: a record that fits in no
+  snapshot is refused with `PlaintextTooLarge` (also an evidence `domain_id` over 64 KiB), and one
+  that no longer fits next to the stored records with `CompartmentFull`. Expired messages count until
+  they are purged. The evidence ledger is append-only, so a full ledger stays full.
+- `restore_messages_from_snapshot` keeps the earliest first-read time of a message known to the vault
+  or the snapshot, also for `AfterRead` messages that already expired and left the vault (the most
+  recent 65,536 of them). This record is held in memory only. After a restart, `import_snapshot`
+  restores the read state stored in the snapshot, so a message that was read after the backup is
+  unread again, and only `min_accepted_generation` can keep that snapshot out.
 - `OfflineQueue` operates strictly inside the transport compartment (holding only encrypted
   `RatchetMessage` / `StaticPskMessage` wire envelopes, never plaintext or decryption keys),
   enforces authenticated `sent_at` consistency between `QueuedEnvelope` and its AEAD-bound wire
-  header (`W4-AUD-002`), per-envelope ciphertext caps (`PlaintextTooLarge`), bounded count and
-  total byte capacity (`QueueFull`, default 64 MiB), deduplication (`DuplicateMessageId`),
+  header (`W4-AUD-002`), per-envelope ciphertext and sender ID caps (`PlaintextTooLarge`), bounded
+  count and total byte capacity over ciphertexts and sender IDs (`QueueFull`, default 64 MiB),
+  deduplication (`DuplicateMessageId`),
   `ZeroizeOnDrop` / `Drop` ciphertext wiping on dropped, rejected, or popped envelopes
   (`W4-AUD-010`), and pre-transmission pruning of expired `AfterSend` ciphertexts while preserving
   unread `AfterRead` and `NoExpiry` envelopes.
+- Pruned ratchet messages leave gaps that the peer has to skip (section 3). `OfflineQueue` refuses
+  further `AfterSend` ratchet messages with `RatchetAnchorRequired` once 32 positions depend on
+  expiring envelopes, so that a message that does not expire while queued can follow. If the peer can
+  no longer follow, `session_reset_required` returns `true` and ratchet messages are refused with
+  `SessionResetRequired` until `discard_ratchet_session` is called for a new session. This assumes one
+  queue per session and direction, that popped envelopes arrive, and that messages sent around the
+  queue arrive as well.
 - Local purging, restart purge-on-restore, and pre-send queue pruning **cannot** guarantee:
   - deletion on remote peer devices or intermediaries;
   - removal from OS swap/pagefiles, hibernation images, or kernel crash/core dumps;
@@ -138,11 +184,17 @@ padding in constant time after AEAD authentication.
   Callers requiring local (same-host) length hiding must retain fixed-bucket storage alongside a
   separate length field.
 
+Vault snapshots keep each message padded to its block size, so the snapshot length does not show the
+exact length of a padded message or whether it was read. It does show the sum of all padded sizes.
+Messages stored without padding contribute their exact length, and the retention type and the presence
+of padding change the size of a record by a few bytes. A snapshot with one record, or two snapshots
+that differ by one message, therefore reveal the size class of that message.
+
 Padding does **not** conceal:
 - message timing, cadence, or burst volume;
 - sender/recipient network metadata or conversation participation;
 - coarse message size classes across block boundaries;
-- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `retention`, `sent_at`, `padding_block_size`) and snapshot envelope metadata (`domain`, `protocol_version`, `suite`, `generation`, `record_count`, `nonce`), which are authenticated in AAD rather than hidden.
+- unencrypted wire header fields (`protocol_version`, `suite`, `sender_id`, `dh_public`, `epoch`, `prev_chain_len`, `counter`, `session_salt` (which links the messages of one static PSK session instance), `retention`, `sent_at`, `padding_block_size`) and snapshot envelope metadata (`domain`, `protocol_version`, `suite`, `generation`, `record_count`, `nonce`), which are authenticated in AAD rather than hidden.
 
 ## 6. Research-Only OTP Disclaimer (`experimental-otp-research`)
 

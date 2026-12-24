@@ -3,7 +3,7 @@
  * Contains ZERO protocol logic and uses ZERO inline style attributes (CSP-strict).
  */
 
-import { MOCK_BANNER } from "./sdk-bridge.mjs";
+import { MOCK_BANNER, SdkError, buildMockEnvelope } from "./sdk-bridge.mjs";
 
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -137,6 +137,24 @@ export function renderEnvelopeResult(container, envelope, { heading = "Evaluatio
   container.appendChild(mockNotice);
   container.appendChild(headerRow);
   container.appendChild(pre);
+}
+
+/** NaN for an empty or unparseable number field, so that Rust rejects it. */
+export const intField = (input) => input.valueAsNumber;
+
+/** Mark the fields the browser itself can tell are empty or out of range; `failed` false clears them. */
+export function markInvalidFields(inputs, failed) {
+  for (const input of inputs) {
+    const bad = input.type === "number" ? Number.isNaN(input.valueAsNumber) || !input.validity.valid : input.value === "";
+    if (failed && bad) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+}
+
+/** Replace a result box with an SDK rejection; anything that is not an SDK error is rethrown. */
+export function renderSdkError(container, err) {
+  if (!(err instanceof SdkError)) throw err;
+  renderEnvelopeResult(container, buildMockEnvelope({ status: "INVALID", reason: err.code, note: err.message, authorizesClaim: false }), { heading: "Input Rejected" });
 }
 
 export function downloadJsonFile(filename, dataObject) {

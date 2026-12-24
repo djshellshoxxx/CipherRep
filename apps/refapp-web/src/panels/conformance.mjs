@@ -649,6 +649,9 @@ export function initConformancePanel(container, announce) {
   }
 
   async function loadFixtureIndex() {
+    // A reload must not show fixture text or results read before it.
+    rawCache.clear();
+    runResults.clear();
     serverStatusMessage = "Loading fixture index from /api/fixtures…";
     try {
       const res = await fetch("/api/fixtures");

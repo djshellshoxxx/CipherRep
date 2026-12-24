@@ -4,7 +4,7 @@
  */
 
 import { init, evaluateRetention, evaluate_retention, handle_release } from "../sdk-bridge.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, renderEnvelopeResult, intField, badge } from "../ui-components.mjs";
 
 function createInitialMessages() {
   return [
@@ -238,14 +238,14 @@ export function initMessagingPanel(container, announce) {
   }
 
   clockInput.addEventListener("input", () => {
-    const val = Number(clockInput.value);
+    const val = intField(clockInput);
     if (Number.isInteger(val) && val >= 0) {
       now = val;
       render();
     }
   });
   clockRange.addEventListener("input", () => {
-    now = Number(clockRange.value);
+    now = intField(clockRange);
     render();
   });
   policySelect.addEventListener("change", () => {

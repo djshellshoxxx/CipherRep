@@ -268,6 +268,51 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
     assert.deepEqual(view.envelope.blockedBy, ["B15"]);
   }
 
+  // Empty or out-of-range fields replace the previous result instead of passing or keeping it.
+  const badInput = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-reputation"]').click();
+    const panel = document.querySelector('#panel-reputation');
+    const threshold = document.querySelector('#rep-threshold-input');
+    const minimum = document.querySelector('#rep-mincount-input');
+    const run = Array.from(panel.querySelectorAll('button')).find((b) => b.textContent === 'Evaluate R0 Policy Gate');
+    const reputation = [['', '20'], ['101', '20'], ['90', '0'], ['90', '20']].map(([t, m]) => {
+      threshold.value = t;
+      minimum.value = m;
+      run.click();
+      return {
+        envelope: JSON.parse(panel.querySelector('.json-preview').textContent),
+        text: panel.textContent,
+        invalid: Array.from(panel.querySelectorAll('[aria-invalid="true"]')).map((n) => n.id),
+      };
+    });
+    document.querySelector('[data-panel-target="panel-verifier"]').click();
+    const verifier = document.querySelector('#panel-verifier');
+    const policy = document.querySelector('#vf-ver-policy');
+    const previous = policy.value;
+    policy.value = '';
+    Array.from(verifier.querySelectorAll('button')).find((b) => b.textContent.startsWith('Run Pre-Gates')).click();
+    const emptyPolicy = {
+      envelope: JSON.parse(verifier.querySelector('.json-preview').textContent),
+      invalid: policy.getAttribute('aria-invalid'),
+    };
+    policy.value = previous;
+    return { reputation, emptyPolicy };
+  })()`);
+  const [emptyThreshold, highThreshold, zeroCount, restored] = badInput.reputation;
+  for (const [view, field] of [[emptyThreshold, "rep-threshold-input"], [highThreshold, "rep-threshold-input"], [zeroCount, "rep-mincount-input"]]) {
+    assert.equal(view.envelope.status, "INVALID");
+    assert.equal(view.envelope.arithmetic_gate, undefined);
+    assert.ok(!view.text.includes("Gate Result"));
+    assert.deepEqual(view.invalid, [field]);
+  }
+  assert.equal(emptyThreshold.envelope.reason, "INVALID_ENCODING");
+  assert.equal(highThreshold.envelope.reason, "INVALID_INPUT");
+  assert.equal(restored.envelope.arithmetic_gate, "PASS");
+  assert.deepEqual(restored.invalid, []);
+  assert.equal(badInput.emptyPolicy.envelope.status, "INVALID");
+  assert.equal(badInput.emptyPolicy.envelope.reason, "INVALID_INPUT");
+  assert.equal(badInput.emptyPolicy.invalid, "true");
+
   // Exercise Panel 7 (Conformance Fixture Explorer & Offline Bundle Validator) in Chrome
   await evaluate(`document.querySelector('[data-panel-target="panel-conformance"]').click()`);
   let fixtureRowCount = 0;
@@ -337,6 +382,28 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
     await delay(50);
   }
   assert.equal(suiteMatched, true, "Filtered suite run for P05-lifecycle must report 22/22 MATCH");
+
+  // Reloading the index drops fixture text and results read before it.
+  await evaluate(`Array.from(document.querySelectorAll('#panel-conformance button')).find((b) => b.textContent === 'Reload Fixture Index').click()`);
+  let resultsCleared = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    resultsCleared = await evaluate(`document.querySelector('#panel-conformance').textContent.includes('Matched: 0/0')`);
+    if (resultsCleared) break;
+    await delay(50);
+  }
+  assert.equal(resultsCleared, true);
+
+  // An emptied clock field keeps the last clock value instead of reading as 0.
+  const clockText = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-messaging"]').click();
+    const input = document.querySelector('#crcom-clock-input');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const text = document.querySelector('#panel-messaging').textContent;
+    document.querySelector('[data-panel-target="panel-conformance"]').click();
+    return text;
+  })()`);
+  assert.ok(clockText.includes("now = 1100s"));
 
   // Exercise Section B Offline Bundle Validator in Chrome
   const validBundleText = await evaluate(`(() => {

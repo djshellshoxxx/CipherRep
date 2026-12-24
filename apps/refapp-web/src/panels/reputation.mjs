@@ -10,7 +10,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
 
 const PRESETS = ["DS-001", "DS-002", "DS-003", "DS-004", "DS-020"];
 
@@ -55,8 +55,8 @@ export function initReputationPanel(container, announce) {
 
   function evaluateCurrent() {
     const ratings = parseRatings(ratingsInput.value);
-    const threshold = Number(thresholdInput.value);
-    const minimum_count = Number(minCountInput.value);
+    const threshold = intField(thresholdInput);
+    const minimum_count = intField(minCountInput);
 
     const handle = init({
       supportedMajor: 1,
@@ -69,8 +69,8 @@ export function initReputationPanel(container, announce) {
         encoding: "json-utf8",
         document: mockPolicyDocument({
           policy_id: "r0-studio-policy",
-          threshold: Number.isInteger(threshold) ? threshold : 90,
-          minimum_count: Number.isInteger(minimum_count) ? minimum_count : 1,
+          threshold,
+          minimum_count,
         }),
       });
       try {
@@ -82,10 +82,18 @@ export function initReputationPanel(container, announce) {
       } finally {
         handle_release(policyHandle);
       }
+    } catch (err) {
+      renderSdkError(outputBox, err);
+      clearNode(mathSummary);
+      clearNode(disclosureCard);
+      markInvalidFields([thresholdInput, minCountInput], true);
+      announce(`Input rejected: ${err.code}`);
+      return;
     } finally {
       handle_release(handle);
     }
 
+    markInvalidFields([thresholdInput, minCountInput], false);
     renderMathBreakdown(ratings, minimum_count, envelope);
     renderDisclosureSummary(envelope);
     renderEnvelopeResult(outputBox, envelope, {

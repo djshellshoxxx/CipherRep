@@ -18,7 +18,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge } from "../ui-components.mjs";
 
 const GATE_PRESETS = [
   "DS-005",
@@ -80,7 +80,7 @@ export function runP10Inspection({
   const lifecycleTraces = machine === "none" ? [] : [{ machine, events }];
 
   const handle = init({
-    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    supportedMajor: localMajor,
     capabilities: ["mock-verifier"],
     limits: { maxInputBytes: 65536, maxListLength: 256 },
     knownCriticalFields: ["policy-id", "audience"],
@@ -206,7 +206,7 @@ export function runVerifierInspection({
   const allowedSuites = parseAllowedSuites(allowedSuitesText);
 
   const handle = init({
-    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    supportedMajor: localMajor,
     capabilities: ["mock-verifier"],
     limits: { maxInputBytes: 65536, maxListLength: 256 },
     knownCriticalFields: ["policy-id", "audience"],
@@ -346,6 +346,12 @@ export function initVerifierPanel(container, announce) {
   const p10ThresholdInp = el("input", { id: "vf-p10-threshold", type: "number", class: "field-input", value: "90", min: "0", max: "100" });
   const p10MinCountInp = el("input", { id: "vf-p10-mincount", type: "number", class: "field-input", value: "20", min: "1" });
 
+  const configInputs = [
+    localMajorInp, msgMajorInp, msgMinorInp, verPolicyInp, verDomainInp, verAudienceInp,
+    presPolicyInp, presDomainInp, presAudienceInp, presSuiteInp, nowInp, iatInp, expInp,
+    snapInp, maxAgeInp, cidInp, p10ThresholdInp, p10MinCountInp,
+  ];
+
   const storeView = el("div", { class: "store-view" });
   const pipelineStageView = el("div", { class: "sub-box" });
   const outputBox = el("div", { class: "result-panel" });
@@ -388,33 +394,24 @@ export function initVerifierPanel(container, announce) {
     if (haltSummary) pipelineStageView.appendChild(el("p", { class: "muted", text: haltSummary }));
   }
 
+  // Only SDK errors are reported as rejected input; renderSdkError rethrows the rest.
+  function rejectInput(err) {
+    renderSdkError(outputBox, err);
+    markInvalidFields(configInputs, true);
+    announce(`Input rejected: ${err.code}`);
+  }
+
   function runP10Pipeline() {
-    const { envelope, stages, haltSummary } = runP10Inspection({
-      localMajor: Number(localMajorInp.value),
-      msgMajor: Number(msgMajorInp.value),
-      msgMinor: Number(msgMinorInp.value),
-      criticalFields: parseCsvList(msgCriticalInp.value),
-      verPolicyId: verPolicyInp.value,
-      verDomainId: verDomainInp.value,
-      verAudienceId: verAudienceInp.value,
-      allowedSuitesText: verSuitesInp.value,
-      presPolicyId: presPolicyInp.value,
-      presDomainId: presDomainInp.value,
-      presAudienceId: presAudienceInp.value,
-      presSuiteId: presSuiteInp.value,
-      now: Number(nowInp.value),
-      issuedAt: Number(iatInp.value),
-      expiresAt: Number(expInp.value),
-      snapshotTime: Number(snapInp.value),
-      maxSnapshotAge: Number(maxAgeInp.value),
-      challengeId: cidInp.value,
-      machine: p10MachineSel.value,
-      events: parseCsvList(p10EventsInp.value),
-      ratings: parseIntList(p10RatingsInp.value),
-      threshold: p10ThresholdInp.valueAsNumber,
-      minimumCount: p10MinCountInp.valueAsNumber,
-      seenChallenges: challengeStore.list(),
-    });
+    let inspection;
+    try {
+      inspection = inspectP10();
+    } catch (err) {
+      clearNode(pipelineStageView);
+      rejectInput(err);
+      return;
+    }
+    const { envelope, stages, haltSummary } = inspection;
+    markInvalidFields(configInputs, envelope.pipeline_gate === undefined);
 
     renderPipelineStages(stages, haltSummary);
     renderEnvelopeResult(outputBox, envelope, {
@@ -427,11 +424,11 @@ export function initVerifierPanel(container, announce) {
     );
   }
 
-  function runFullInspection({ recordChallenge = false } = {}) {
-    const envelope = runVerifierInspection({
-      localMajor: Number(localMajorInp.value),
-      msgMajor: Number(msgMajorInp.value),
-      msgMinor: Number(msgMinorInp.value),
+  function inspectP10() {
+    return runP10Inspection({
+      localMajor: intField(localMajorInp),
+      msgMajor: intField(msgMajorInp),
+      msgMinor: intField(msgMinorInp),
       criticalFields: parseCsvList(msgCriticalInp.value),
       verPolicyId: verPolicyInp.value,
       verDomainId: verDomainInp.value,
@@ -441,21 +438,61 @@ export function initVerifierPanel(container, announce) {
       presDomainId: presDomainInp.value,
       presAudienceId: presAudienceInp.value,
       presSuiteId: presSuiteInp.value,
-      now: Number(nowInp.value),
-      issuedAt: Number(iatInp.value),
-      expiresAt: Number(expInp.value),
-      snapshotTime: Number(snapInp.value),
-      maxSnapshotAge: Number(maxAgeInp.value),
+      now: intField(nowInp),
+      issuedAt: intField(iatInp),
+      expiresAt: intField(expInp),
+      snapshotTime: intField(snapInp),
+      maxSnapshotAge: intField(maxAgeInp),
       challengeId: cidInp.value,
-      challengeStore,
-      recordChallenge,
+      machine: p10MachineSel.value,
+      events: parseCsvList(p10EventsInp.value),
+      ratings: parseIntList(p10RatingsInp.value),
+      threshold: intField(p10ThresholdInp),
+      minimumCount: intField(p10MinCountInp),
+      seenChallenges: challengeStore.list(),
     });
+  }
+
+  function runFullInspection({ recordChallenge = false } = {}) {
+    let envelope;
+    try {
+      envelope = inspectFull(recordChallenge);
+    } catch (err) {
+      rejectInput(err);
+      return;
+    }
+    markInvalidFields(configInputs, false);
 
     renderStoreView();
     renderEnvelopeResult(outputBox, envelope, {
       heading: "Verifier Gate Inspection Output",
     });
     announce(`Verifier result: ${envelope.status || "CONTINUE"} ${envelope.reason || ""}`);
+  }
+
+  function inspectFull(recordChallenge) {
+    return runVerifierInspection({
+      localMajor: intField(localMajorInp),
+      msgMajor: intField(msgMajorInp),
+      msgMinor: intField(msgMinorInp),
+      criticalFields: parseCsvList(msgCriticalInp.value),
+      verPolicyId: verPolicyInp.value,
+      verDomainId: verDomainInp.value,
+      verAudienceId: verAudienceInp.value,
+      allowedSuitesText: verSuitesInp.value,
+      presPolicyId: presPolicyInp.value,
+      presDomainId: presDomainInp.value,
+      presAudienceId: presAudienceInp.value,
+      presSuiteId: presSuiteInp.value,
+      now: intField(nowInp),
+      issuedAt: intField(iatInp),
+      expiresAt: intField(expInp),
+      snapshotTime: intField(snapInp),
+      maxSnapshotAge: intField(maxAgeInp),
+      challengeId: cidInp.value,
+      challengeStore,
+      recordChallenge,
+    });
   }
 
   function resetP10Defaults() {

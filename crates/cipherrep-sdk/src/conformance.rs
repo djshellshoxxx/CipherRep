@@ -189,13 +189,6 @@ fn map_outcome(outcome: Option<Outcome>) -> (VerifierStatus, Option<SdkErrorCode
     }
 }
 
-fn only_keys(obj: &JsonValue, allowed: &[&str]) -> bool {
-    match obj {
-        JsonValue::Object(members) => members.iter().all(|(k, _)| allowed.contains(&k.as_str())),
-        _ => false,
-    }
-}
-
 fn uint(j: Option<&JsonValue>) -> Option<u64> {
     match j {
         Some(JsonValue::Int(v)) => u64::try_from(*v).ok(),
@@ -236,6 +229,9 @@ fn eval_r0(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>
     let Some(input) = input else {
         return Ok(None);
     };
+    if !input.has_only_keys(&["ratings", "threshold", "minimum_count"]) {
+        return Ok(None);
+    }
     let Some(JsonValue::Array(items)) = input.get("ratings") else {
         return Ok(None);
     };
@@ -260,12 +256,20 @@ fn eval_p06(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome
     let Some(input) = input else {
         return Ok(None);
     };
+    if !input.has_only_keys(&["local", "message"]) {
+        return Ok(None);
+    }
     let Some(local) = input.get("local") else {
         return Ok(None);
     };
     let Some(message) = input.get("message") else {
         return Ok(None);
     };
+    if !(local.has_only_keys(&["major", "known_critical"])
+        && message.has_only_keys(&["major", "minor", "critical"]))
+    {
+        return Ok(None);
+    }
     let Some(known) = ident_list(local.get("known_critical"), true, max_list)? else {
         return Ok(None);
     };
@@ -291,12 +295,20 @@ fn eval_p02_policy(
     let Some(input) = input else {
         return Ok(None);
     };
+    if !input.has_only_keys(&["verifier", "presentation"]) {
+        return Ok(None);
+    }
     let Some(v) = input.get("verifier") else {
         return Ok(None);
     };
     let Some(p) = input.get("presentation") else {
         return Ok(None);
     };
+    if !(v.has_only_keys(&["policy_id", "domain_id", "allowed_suites", "audience_id"])
+        && p.has_only_keys(&["policy_id", "domain_id", "suite_id", "audience_id"]))
+    {
+        return Ok(None);
+    }
     let Some(suites) = ident_list(v.get("allowed_suites"), false, max_list)? else {
         return Ok(None);
     };
@@ -340,12 +352,20 @@ fn eval_p02_freshness(
     let Some(input) = input else {
         return Ok(None);
     };
+    if !input.has_only_keys(&["now", "verifier", "presentation"]) {
+        return Ok(None);
+    }
     let Some(v) = input.get("verifier") else {
         return Ok(None);
     };
     let Some(p) = input.get("presentation") else {
         return Ok(None);
     };
+    if !(v.has_only_keys(&["max_snapshot_age", "seen_challenges"])
+        && p.has_only_keys(&["issued_at", "expires_at", "snapshot_time", "challenge_id"]))
+    {
+        return Ok(None);
+    }
     let Some(seen) = ident_list(v.get("seen_challenges"), false, max_list)? else {
         return Ok(None);
     };
@@ -382,6 +402,9 @@ fn eval_p05(
     let Some(input) = input else {
         return Ok(encoding_err);
     };
+    if !input.has_only_keys(&["machine", "events"]) {
+        return Ok(encoding_err);
+    }
     let Some(JsonValue::Str(machine)) = input.get("machine") else {
         return Ok(encoding_err);
     };
@@ -441,10 +464,7 @@ fn eval_p10_pipeline(
     let Some(input) = input else {
         return Ok(None);
     };
-    if !only_keys(
-        input,
-        &["version", "policy", "freshness", "lifecycle", "arithmetic"],
-    ) {
+    if !input.has_only_keys(&["version", "policy", "freshness", "lifecycle", "arithmetic"]) {
         return Ok(None);
     }
 
@@ -452,19 +472,19 @@ fn eval_p10_pipeline(
     let Some(version) = input.get("version") else {
         return Ok(None);
     };
-    if !only_keys(version, &["local", "message"]) {
+    if !version.has_only_keys(&["local", "message"]) {
         return Ok(None);
     }
     let Some(local) = version.get("local") else {
         return Ok(None);
     };
-    if !only_keys(local, &["major", "known_critical"]) {
+    if !local.has_only_keys(&["major", "known_critical"]) {
         return Ok(None);
     }
     let Some(message) = version.get("message") else {
         return Ok(None);
     };
-    if !only_keys(message, &["major", "minor", "critical"]) {
+    if !message.has_only_keys(&["major", "minor", "critical"]) {
         return Ok(None);
     }
     let Some(known) = ident_list(local.get("known_critical"), true, max_list)? else {
@@ -485,22 +505,19 @@ fn eval_p10_pipeline(
     let Some(policy) = input.get("policy") else {
         return Ok(None);
     };
-    if !only_keys(policy, &["verifier", "presentation"]) {
+    if !policy.has_only_keys(&["verifier", "presentation"]) {
         return Ok(None);
     }
     let Some(pv) = policy.get("verifier") else {
         return Ok(None);
     };
-    if !only_keys(
-        pv,
-        &["policy_id", "domain_id", "allowed_suites", "audience_id"],
-    ) {
+    if !pv.has_only_keys(&["policy_id", "domain_id", "allowed_suites", "audience_id"]) {
         return Ok(None);
     }
     let Some(pp) = policy.get("presentation") else {
         return Ok(None);
     };
-    if !only_keys(pp, &["policy_id", "domain_id", "suite_id", "audience_id"]) {
+    if !pp.has_only_keys(&["policy_id", "domain_id", "suite_id", "audience_id"]) {
         return Ok(None);
     }
     let Some(suites) = ident_list(pv.get("allowed_suites"), false, max_list)? else {
@@ -533,22 +550,19 @@ fn eval_p10_pipeline(
     let Some(freshness) = input.get("freshness") else {
         return Ok(None);
     };
-    if !only_keys(freshness, &["now", "verifier", "presentation"]) {
+    if !freshness.has_only_keys(&["now", "verifier", "presentation"]) {
         return Ok(None);
     }
     let Some(fv) = freshness.get("verifier") else {
         return Ok(None);
     };
-    if !only_keys(fv, &["max_snapshot_age", "seen_challenges"]) {
+    if !fv.has_only_keys(&["max_snapshot_age", "seen_challenges"]) {
         return Ok(None);
     }
     let Some(fp) = freshness.get("presentation") else {
         return Ok(None);
     };
-    if !only_keys(
-        fp,
-        &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
-    ) {
+    if !fp.has_only_keys(&["issued_at", "expires_at", "snapshot_time", "challenge_id"]) {
         return Ok(None);
     }
     let Some(seen) = ident_list(fv.get("seen_challenges"), false, max_list)? else {
@@ -576,7 +590,7 @@ fn eval_p10_pipeline(
         };
         check_list_len(entries.len(), max_list)?;
         for entry in entries {
-            if !only_keys(entry, &["machine", "events"]) {
+            if !entry.has_only_keys(&["machine", "events"]) {
                 return Ok(None);
             }
             let Some(outcome) = eval_p05_outcome(entry, max_list)? else {
@@ -590,7 +604,7 @@ fn eval_p10_pipeline(
     let Some(arith) = input.get("arithmetic") else {
         return Ok(None);
     };
-    if !only_keys(arith, &["ratings", "threshold", "minimum_count"]) {
+    if !arith.has_only_keys(&["ratings", "threshold", "minimum_count"]) {
         return Ok(None);
     }
     let Some(JsonValue::Array(items)) = arith.get("ratings") else {
@@ -643,17 +657,14 @@ fn eval_p10_pipeline(
 
 fn eval_cr_com_retention_opt(input: Option<&JsonValue>) -> Option<(Outcome, Option<&'static str>)> {
     let input = input?;
-    if !only_keys(
-        input,
-        &[
-            "record_class",
-            "policy",
-            "sent_at",
-            "read_at",
-            "now",
-            "requested_action",
-        ],
-    ) {
+    if !input.has_only_keys(&[
+        "record_class",
+        "policy",
+        "sent_at",
+        "read_at",
+        "now",
+        "requested_action",
+    ]) {
         return None;
     }
     let JsonValue::Str(rc_str) = input.get("record_class")? else {
@@ -684,13 +695,13 @@ fn eval_cr_com_retention_opt(input: Option<&JsonValue>) -> Option<(Outcome, Opti
     };
     let policy = match mode.as_str() {
         "no_expiry" => {
-            if !only_keys(policy_obj, &["mode"]) {
+            if !policy_obj.has_only_keys(&["mode"]) {
                 return None;
             }
             ExpiryPolicy::NoExpiry
         }
         "after_send" => {
-            if !only_keys(policy_obj, &["mode", "ttl"]) {
+            if !policy_obj.has_only_keys(&["mode", "ttl"]) {
                 return None;
             }
             let JsonValue::Int(ttl) = policy_obj.get("ttl")? else {
@@ -699,7 +710,7 @@ fn eval_cr_com_retention_opt(input: Option<&JsonValue>) -> Option<(Outcome, Opti
             ExpiryPolicy::AfterSend { ttl: *ttl }
         }
         "after_read" => {
-            if !only_keys(policy_obj, &["mode", "ttl"]) {
+            if !policy_obj.has_only_keys(&["mode", "ttl"]) {
                 return None;
             }
             let JsonValue::Int(ttl) = policy_obj.get("ttl")? else {
@@ -745,23 +756,20 @@ fn eval_p11_diversity(
     let Some(input) = input else {
         return Ok(None);
     };
-    if !only_keys(input, &["policy", "contributions"]) {
+    if !input.has_only_keys(&["policy", "contributions"]) {
         return Ok(None);
     }
     let Some(pol_obj) = input.get("policy") else {
         return Ok(None);
     };
-    if !only_keys(
-        pol_obj,
-        &[
-            "min_unique_counterparties",
-            "repeat_k",
-            "min_repeat_counterparties",
-            "per_counterparty_cap",
-            "min_saturated_depth",
-            "min_total_ratings",
-        ],
-    ) {
+    if !pol_obj.has_only_keys(&[
+        "min_unique_counterparties",
+        "repeat_k",
+        "min_repeat_counterparties",
+        "per_counterparty_cap",
+        "min_saturated_depth",
+        "min_total_ratings",
+    ]) {
         return Ok(None);
     }
     let (
@@ -798,7 +806,7 @@ fn eval_p11_diversity(
 
     let mut contributions = Vec::with_capacity(items.len());
     for item in items {
-        if !only_keys(item, &["counterparty_id", "rating", "provenance"]) {
+        if !item.has_only_keys(&["counterparty_id", "rating", "provenance"]) {
             return Ok(None);
         }
         let Some(JsonValue::Str(counterparty_id)) = item.get("counterparty_id") else {
@@ -821,4 +829,25 @@ fn eval_p11_diversity(
     }
 
     Ok(Some(evaluate_diversity(&contributions, &policy).outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_rejects_unknown_member() {
+        let status = |json: &str| {
+            let input = parse_strict(json).ok()?;
+            eval_p05(Some(&input), 8).ok().map(|verdict| verdict.0)
+        };
+        assert_eq!(
+            status(r#"{"machine":"authorization","events":["issued"]}"#),
+            Some(VerifierStatus::Continue)
+        );
+        assert_eq!(
+            status(r#"{"machine":"authorization","events":["issued"],"epoch":1}"#),
+            Some(VerifierStatus::Invalid)
+        );
+    }
 }

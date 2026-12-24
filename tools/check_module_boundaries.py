@@ -51,9 +51,18 @@ AMBIENT_PATH_METHODS = frozenset({
     "symlink_metadata",
     "read_dir",
     "canonicalize",
+    "is_file",
+    "is_dir",
+    "is_symlink",
+    "read_link",
 })
 AMBIENT_TIME_TYPES = frozenset({"SystemTime", "Instant"})
 AMBIENT_MACROS = frozenset({"println", "eprintln", "print", "eprint", "dbg"})
+# Keywords that open an item, which ends at ';' or its brace block.
+ITEM_KEYWORDS = frozenset({
+    "async", "const", "enum", "extern", "fn", "impl", "let", "macro_rules", "mod",
+    "static", "struct", "trait", "type", "union", "unsafe", "use",
+})
 INCLUDE_MACROS = frozenset({"include", "include_str", "include_bytes"})
 NOT_AUTOMATED = [
     "R3 contract std/foundational allowlist beyond layers.json contract_external_allowlist (manifest intent)",
@@ -579,6 +588,55 @@ def _is_cfg_test(inner_tokens):
     return _eval_cfg_when_test_false(body) is False
 
 
+def _is_item_start(tokens, p):
+    n = len(tokens)
+    if p < n and tokens[p][:2] == ("IDENT", "pub"):
+        p += 1
+        if p < n and tokens[p][:2] == ("PUNCT", "("):
+            p = _find_matching(tokens, p, "(", ")") + 1
+    if p >= n or tokens[p][0] != "IDENT" or tokens[p][1] not in ITEM_KEYWORDS:
+        return False
+    # A field may be named by a contextual keyword, e.g. `union: u8`.
+    return not (p + 1 < n and tokens[p + 1][:2] == ("PUNCT", ":"))
+
+
+def _end_of_marked(tokens, p):
+    """Index just past the element that starts at p, for #[cfg(test)] exemption.
+
+    Fields, variants, match arms and parameters also end at ',' or the enclosing closer.
+    Ending early only scans more code, so ambiguous cases end early."""
+    n = len(tokens)
+    item = _is_item_start(tokens, p)
+    depth = 0  # parentheses and brackets
+    angle = 0
+    while p < n:
+        kind, text, _ = tokens[p]
+        if kind == "PUNCT":
+            if text in ("(", "["):
+                depth += 1
+            elif text in (")", "]"):
+                if depth == 0:
+                    return p
+                depth -= 1
+            elif text == "}" and depth == 0:
+                return p
+            elif text == "{" and depth == 0:
+                return _find_matching(tokens, p, "{", "}") + 1
+            elif text == ";" and depth == 0:
+                return p + 1
+            elif not item and depth == 0:
+                if text == ",":
+                    return p + 1
+                if text == "<":
+                    angle += 1
+                elif text == ">" and tokens[p - 1][:2] not in (("PUNCT", "="), ("PUNCT", "-")):
+                    if angle == 0:
+                        return p
+                    angle -= 1
+        p += 1
+    return n
+
+
 def mark_cfg_test_tokens(tokens):
     """Return a list[bool] marking tokens belonging to #[cfg(test)] items."""
     n = len(tokens)
@@ -600,26 +658,7 @@ def mark_cfg_test_tokens(tokens):
                     and tokens[p + 1][:2] == ("PUNCT", "[")
                 ):
                     p = _find_matching(tokens, p + 1, "[", "]") + 1
-                paren_d = 0
-                brack_d = 0
-                while p < n:
-                    kind, text, _ = tokens[p]
-                    if kind == "PUNCT":
-                        if text == "(":
-                            paren_d += 1
-                        elif text == ")" and paren_d > 0:
-                            paren_d -= 1
-                        elif text == "[":
-                            brack_d += 1
-                        elif text == "]" and brack_d > 0:
-                            brack_d -= 1
-                        elif text == ";" and paren_d == 0 and brack_d == 0:
-                            p += 1
-                            break
-                        elif text == "{" and paren_d == 0 and brack_d == 0:
-                            p = _find_matching(tokens, p, "{", "}") + 1
-                            break
-                    p += 1
+                p = _end_of_marked(tokens, p)
                 for k in range(start, min(p, n)):
                     marked[k] = True
                 i = p
@@ -719,6 +758,19 @@ def _scan_s1_file(cname, crate_dir, rs_path, tokens, in_cfg_test):
     return v
 
 
+def _self_imports(group_tokens):
+    """`self` entries naming the module of a brace group itself (not of a nested group)."""
+    depth = 0
+    for i, (kind, text, line) in enumerate(group_tokens):
+        if (kind, text) == ("PUNCT", "{"):
+            depth += 1
+        elif (kind, text) == ("PUNCT", "}"):
+            depth -= 1
+        elif depth == 0 and (kind, text) == ("IDENT", "self"):
+            if i == 0 or group_tokens[i - 1][:2] == ("PUNCT", ","):
+                yield line
+
+
 def _scan_std_group(cname, layer, rel, group_tokens, base_line):
     v = []
     # Split group_tokens by top-level ','
@@ -757,6 +809,8 @@ def _scan_std_group(cname, layer, rel, group_tokens, base_line):
                 elif (k2, t2) == ("PUNCT", "*"):
                     v.append(("S2", f"{cname} ({layer}): {rel}:{l2}: forbidden wildcard import std::io::*"))
                 elif (k2, t2) == ("PUNCT", "{"):
+                    for tl in _self_imports(item[3:-1]):
+                        v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden std::io import"))
                     for tk, tt, tl in item[3:]:
                         if (tk == "IDENT" and tt in AMBIENT_IO_ITEMS) or (tk, tt) == ("PUNCT", "*"):
                             v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden ambient I/O capability std::io::{tt}"))
@@ -770,6 +824,8 @@ def _scan_std_group(cname, layer, rel, group_tokens, base_line):
                 elif (k2, t2) == ("PUNCT", "*"):
                     v.append(("S2", f"{cname} ({layer}): {rel}:{l2}: forbidden wildcard import std::time::*"))
                 elif (k2, t2) == ("PUNCT", "{"):
+                    for tl in _self_imports(item[3:-1]):
+                        v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden std::time import"))
                     for tk, tt, tl in item[3:]:
                         if (tk == "IDENT" and tt in AMBIENT_TIME_TYPES) or (tk, tt) == ("PUNCT", "*"):
                             v.append(("S2", f"{cname} ({layer}): {rel}:{tl}: forbidden clock capability std::time::{tt}"))
@@ -868,6 +924,8 @@ def _scan_s2_file(cname, layer, crate_dir, rs_path, tokens, in_cfg_test):
                         continue
                     if (tk, tt) == ("PUNCT", "{"):
                         end_g = _find_matching(code, i + 4, "{", "}")
+                        for gl in _self_imports(code[i + 5 : end_g]):
+                            v.append(("S2", f"{cname} ({layer}): {rel}:{gl}: forbidden std::io import"))
                         for gk, gt, gl in code[i + 5 : end_g]:
                             if (gk == "IDENT" and gt in AMBIENT_IO_ITEMS) or (gk, gt) == ("PUNCT", "*"):
                                 v.append(("S2", f"{cname} ({layer}): {rel}:{gl}: forbidden ambient I/O capability std::io::{gt}"))
@@ -890,6 +948,8 @@ def _scan_s2_file(cname, layer, crate_dir, rs_path, tokens, in_cfg_test):
                         continue
                     if (tk, tt) == ("PUNCT", "{"):
                         end_g = _find_matching(code, i + 4, "{", "}")
+                        for gl in _self_imports(code[i + 5 : end_g]):
+                            v.append(("S2", f"{cname} ({layer}): {rel}:{gl}: forbidden std::time import"))
                         for gk, gt, gl in code[i + 5 : end_g]:
                             if (gk == "IDENT" and gt in AMBIENT_TIME_TYPES) or (gk, gt) == ("PUNCT", "*"):
                                 v.append(("S2", f"{cname} ({layer}): {rel}:{gl}: forbidden clock capability std::time::{gt}"))

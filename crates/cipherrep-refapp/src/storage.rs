@@ -5,8 +5,12 @@
 //! `OpenOptions::create_new(true)` (preventing symlink clobber and race conditions), flush data
 //! with `File::sync_all()`, close the file handle, and atomically rename into place. Any failure
 //! removes the sibling temporary file and leaves any pre-existing target file intact.
+//!
+//! An existing target must be a regular file: renaming over a symlink, FIFO or device node would
+//! replace the entry itself instead of writing through it. On Unix the replacement keeps the
+//! existing file's read, write and execute bits; ownership and extended attributes are not copied.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,9 +26,9 @@ const TEMP_RETRY_CAP: usize = 1024;
 /// `rename`, and best-effort Unix parent-directory `sync_all`.
 ///
 /// # Errors
-/// Returns [`RefAppError::Io`] if `target_path` is empty, points to an existing directory, lacks an
-/// existing parent directory, or if creating, writing, syncing, or renaming the temporary sibling
-/// file fails. On any error after temporary file creation, the temporary file is removed and any
+/// Returns [`RefAppError::Io`] if `target_path` is empty, names an existing directory, symlink or
+/// other non-regular file, lacks an existing parent directory, or if creating, writing, syncing,
+/// setting permissions on, or renaming the temporary sibling file fails. On any error after temporary file creation, the temporary file is removed and any
 /// pre-existing `target_path` remains untouched.
 pub fn write_atomic_file(target_path: &Path, bytes: &[u8]) -> Result<(), RefAppError> {
     write_atomic_with_hook(target_path, bytes, |_| Ok(()))
@@ -41,15 +45,16 @@ pub fn read_bounded_bytes(
     max_bytes: usize,
     label: &str,
 ) -> Result<Vec<u8>, RefAppError> {
+    // Checked before opening because opening a FIFO with no writer blocks.
+    let path_meta =
+        fs::metadata(path).map_err(|_| RefAppError::Io(format!("unable to read {label}")))?;
+    require_regular_input(&path_meta, label)?;
     let file = File::open(path).map_err(|_| RefAppError::Io(format!("unable to read {label}")))?;
     let meta = file
         .metadata()
         .map_err(|_| RefAppError::Io(format!("unable to inspect metadata for {label}")))?;
-    if !meta.file_type().is_file() {
-        return Err(RefAppError::InvalidInput(format!(
-            "{label} must be a regular file"
-        )));
-    }
+    // Checked again on the handle in case the path changed between the two calls.
+    require_regular_input(&meta, label)?;
     let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     if meta.len() > max_u64 {
         return Err(RefAppError::InvalidInput(format!(
@@ -67,6 +72,15 @@ pub fn read_bounded_bytes(
         )));
     }
     Ok(buf)
+}
+
+fn require_regular_input(meta: &Metadata, label: &str) -> Result<(), RefAppError> {
+    if meta.file_type().is_file() {
+        return Ok(());
+    }
+    Err(RefAppError::InvalidInput(format!(
+        "{label} must be a regular file"
+    )))
 }
 
 /// Read at most `max_bytes` of valid UTF-8 text from a regular file at `path`.
@@ -109,12 +123,6 @@ where
             "explicit --out path must name a target file".to_owned(),
         ));
     }
-    if target_path.is_dir() {
-        return Err(RefAppError::Io(
-            "explicit --out path points to an existing directory".to_owned(),
-        ));
-    }
-
     let parent = match target_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -125,9 +133,13 @@ where
                 .to_owned(),
         ));
     }
+    let existing = inspect_out_target(target_path)?;
 
-    let (tmp_path, mut file) = create_unique_sibling_temp(parent)?;
+    let (tmp_path, mut file) = create_unique_sibling_temp(parent, existing.as_ref())?;
     let write_res = (|| -> io::Result<()> {
+        if let Some(meta) = &existing {
+            keep_permissions(&file, meta)?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -144,6 +156,34 @@ where
     }
 
     sync_parent_dir(parent);
+    Ok(())
+}
+
+/// Metadata of an existing regular target, or `None` when nothing exists at `target_path`.
+fn inspect_out_target(target_path: &Path) -> Result<Option<Metadata>, RefAppError> {
+    let refusal = match fs::symlink_metadata(target_path) {
+        Ok(meta) if meta.file_type().is_file() => return Ok(Some(meta)),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            "explicit --out path is a symbolic link; name the target file directly"
+        }
+        Ok(meta) if meta.is_dir() => "explicit --out path points to an existing directory",
+        Ok(_) => "explicit --out path exists and is not a regular file",
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => "unable to inspect explicit --out path",
+    };
+    Err(RefAppError::Io(refusal.to_owned()))
+}
+
+/// Give the temporary file the mode of the file it will replace, before any content is written.
+#[cfg(unix)]
+fn keep_permissions(file: &File, existing: &Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = existing.permissions().mode() & 0o777;
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn keep_permissions(_file: &File, _existing: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
@@ -180,7 +220,25 @@ fn temp_entropy_seed(parent: &Path, pid: u32, seq: u64) -> u64 {
     splitmix64(state ^ parent_addr)
 }
 
-fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, File), RefAppError> {
+/// Options for the temporary sibling. When it replaces an existing file it starts owner-only, so
+/// it is never readable by anyone the final mode excludes; a new file gets the umask default.
+fn temp_open_options(existing: Option<&Metadata>) -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = existing;
+    options
+}
+
+fn create_unique_sibling_temp(
+    parent: &Path,
+    existing: Option<&Metadata>,
+) -> Result<(PathBuf, File), RefAppError> {
     let pid = std::process::id();
     let base_seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut state = temp_entropy_seed(parent, pid, base_seq);
@@ -197,11 +255,7 @@ fn create_unique_sibling_temp(parent: &Path) -> Result<(PathBuf, File), RefAppEr
         let tmp_path = parent.join(format!(
             ".cipherrep-refapp-{pid}-{suffix_a:016x}{suffix_b:016x}.tmp"
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-        {
+        match temp_open_options(existing).open(&tmp_path) {
             Ok(file) => return Ok((tmp_path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => {
@@ -358,5 +412,106 @@ mod tests {
         fs::write(&bad_utf8, [0xff_u8, 0xfe]).unwrap();
         let utf8_err = read_bounded_utf8(&bad_utf8, 16, "bad utf8").unwrap_err();
         assert!(matches!(utf8_err, RefAppError::InvalidInput(_)));
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_existing_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDirGuard::new("mode");
+        let target = dir.path().join("out.json");
+        fs::write(&target, b"old").unwrap();
+
+        // 0o600 narrows and 0o664 widens what a umask of 022 would give a new file.
+        for mode in [0o600, 0o664] {
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+            write_atomic_file(&target, b"new").unwrap();
+            let after = fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(after & 0o777, mode);
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_sibling_is_owner_only_before_the_final_mode_is_applied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDirGuard::new("temp-mode");
+        let target = dir.path().join("out.json");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o664)).unwrap();
+        let mode_of = |file: &File| file.metadata().unwrap().permissions().mode() & 0o777;
+
+        let existing = fs::metadata(&target).unwrap();
+        let (_, replacing) = create_unique_sibling_temp(dir.path(), Some(&existing)).unwrap();
+        assert_eq!(mode_of(&replacing) & 0o077, 0);
+
+        // A new target keeps whatever the umask gives an ordinary file.
+        let ordinary = File::create(dir.path().join("ordinary")).unwrap();
+        let (_, fresh) = create_unique_sibling_temp(dir.path(), None).unwrap();
+        assert_eq!(mode_of(&fresh), mode_of(&ordinary));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuses_symlink_and_non_regular_targets() {
+        use std::os::unix::fs::{FileTypeExt, symlink};
+        let dir = TempDirGuard::new("non-regular");
+        let referent = dir.path().join("real.json");
+        fs::write(&referent, b"referent").unwrap();
+        let link = dir.path().join("link.json");
+        symlink(&referent, &link).unwrap();
+        let dangling = dir.path().join("dangling.json");
+        symlink(dir.path().join("absent"), &dangling).unwrap();
+        let fifo = dir.path().join("pipe.json");
+        make_fifo(&fifo);
+
+        for (target, wording) in [
+            (&link, "symbolic link"),
+            (&dangling, "symbolic link"),
+            (&fifo, "not a regular file"),
+        ] {
+            let err = write_atomic_file(target, b"replacement").unwrap_err();
+            assert!(
+                matches!(&err, RefAppError::Io(msg) if msg.contains(wording)),
+                "{err}"
+            );
+        }
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&referent).unwrap(), b"referent");
+        assert!(fs::symlink_metadata(&fifo).unwrap().file_type().is_fifo());
+        assert!(!dir.path().join("absent").exists());
+        assert_eq!(count_tmp_siblings(dir.path()), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_reader_rejects_fifo_without_blocking() {
+        let dir = TempDirGuard::new("read-fifo");
+        let fifo = dir.path().join("in.json");
+        make_fifo(&fifo);
+
+        // A regression blocks in open, so wait on a channel instead of hanging the test run.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_bounded_bytes(&fifo, 16, "test fifo")));
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("read_bounded_bytes blocked on a FIFO");
+        assert!(matches!(res, Err(RefAppError::InvalidInput(_))));
     }
 }

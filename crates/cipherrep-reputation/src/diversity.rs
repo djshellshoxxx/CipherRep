@@ -156,6 +156,19 @@ impl DiversityEvaluation {
     }
 }
 
+/// Native-only provenance rule (`spec/native-issuance-policy.md`, PROVISIONAL).
+///
+/// Returns `INVALID / INVALID_ELIGIBILITY` if any item is not [`Provenance::Native`],
+/// otherwise `Status::Continue`. The labels are caller-declared: nothing here proves them.
+#[must_use]
+pub fn check_native_provenance<I: IntoIterator<Item = Provenance>>(items: I) -> Outcome {
+    if items.into_iter().all(Provenance::is_native) {
+        Outcome::continue_()
+    } else {
+        Outcome::rejected(Reason::InvalidEligibility)
+    }
+}
+
 /// Evaluate `P11-diversity-confidence` candidate metrics and native-issuance eligibility
 /// (PROVISIONAL, noncryptographic).
 ///
@@ -229,10 +242,11 @@ pub fn evaluate_diversity(
     }
 
     // 3. Native-issuance eligibility gate (spec/native-issuance-policy.md).
-    for c in contributions {
-        if !c.provenance.is_native() {
-            return DiversityEvaluation::zeroed(Reason::InvalidEligibility);
-        }
+    if check_native_provenance(contributions.iter().map(|c| c.provenance))
+        .reason
+        .is_some()
+    {
+        return DiversityEvaluation::zeroed(Reason::InvalidEligibility);
     }
 
     // 4. Exact opaque counterparty aggregation (verbatim byte comparison, no normalization).

@@ -3,6 +3,8 @@
 //! Zero external CLI dependencies. No network access, no telemetry, and no disk writes unless
 //! an explicit `--out <FILE>` path is supplied by the caller.
 
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -51,7 +53,7 @@ pub enum Command {
     /// Run any checked-in conformance fixture by `fixture_id` or file path.
     RunFixture {
         /// Fixture ID or path to a `.json` fixture file.
-        target: String,
+        target: OsString,
         /// Optional fixtures directory override.
         fixtures_dir: Option<PathBuf>,
         /// Emit `refapp-mock-v0` JSON.
@@ -135,60 +137,65 @@ pub enum Command {
 #[must_use]
 pub fn help_text() -> String {
     format!(
-        "{MOCK_BANNER}\n\
-cipherrep-refapp {CLI_VERSION} — Stage R-B Noncryptographic Reference Application\n\
-\n\
-USAGE:\n\
-  cipherrep-refapp <COMMAND> [OPTIONS]\n\
-  cipherrep-refapp --help | -h\n\
-  cipherrep-refapp --version | -V\n\
-\n\
-COMMANDS:\n\
-  onboarding [--json] [--out FILE]\n\
-      Structured walkthrough of roles (Holder, Issuer, Aggregator, Verifier),\n\
-      selective disclosure vs linkage boundaries, open gates D1-D5, and non-goals.\n\
-\n\
-  run-scenario <DS-001..DS-025 | --all> [--fixtures-dir DIR] [--json] [--out FILE]\n\
-      Execute curated Stage R-B demo scenarios via cipherrep-sdk.\n\
-      DS-001..DS-020 execute checked-in fixtures; DS-021..DS-025 report GAPs and\n\
-      verify D3/D4 fail-closed SDK calls.\n\
-\n\
-  run-fixture <fixture-id-or-path> [--fixtures-dir DIR] [--json] [--out FILE]\n\
-      Execute any checked-in fixture via cipherrep-sdk::conformance_run and wrap\n\
-      the verdict in refapp-mock-v0.\n\
-\n\
-  check --policy <policy.json> --input <input.json> [--major N] [--json] [--out FILE]\n\
-      Load a local policy via cipherrep-sdk::load_policy and evaluate synthetic R0\n\
-      ratings via cipherrep-sdk::evaluate_policy (logs rating_count/threshold only).\n\
-\n\
-  pipeline --input <pipeline.json> [--json] [--out FILE]\n\
-      Evaluate the full P10 noncryptographic pipeline via cipherrep-sdk::evaluate_pipeline\n\
-      (reports gate_pending on CONTINUE; never emits status: VALID).\n\
-\n\
-  messaging-demo --class <conversational|evidence>\n\
-                 --policy <no-expiry|after-send:N|after-read:N>\n\
-                 --sent-at N [--read-at N] --now N\n\
-                 --action <inspect|expire|purge> [--json] [--out FILE]\n\
-      Demonstrate CR-COM-001 conversational expiry vs strict ReputationEvidence\n\
-      preservation via cipherrep-sdk::evaluate_retention.\n\
-\n\
-  pseudonym-preview --domain <domain_id> --audience <audience_id> [--json] [--out FILE]\n\
-      Validate opaque domain/audience binding via cipherrep-sdk and emit explicit\n\
-      selective-disclosure and non-unlinkability disclosures (D5 open).\n\
-\n\
-  verify-bundle --input <bundle.json> [--json] [--out FILE]\n\
-      Parse and fail-closed verify an exported refapp-mock-v0 JSON bundle (single\n\
-      envelope or batch) against strict I-JSON and anti-overclaim invariants.\n\
-\n\
-  doctor [--json] [--out FILE]\n\
-      Emit structured noncryptographic diagnostics, explicit capability inventory,\n\
-      open decision gates (D1-D5, UNLICENSED), and non-goals.\n\
-\n\
-SAFETY & PRIVACY BOUNDARIES:\n\
-  - Zero cryptography, zero network access, zero telemetry, zero default persistence.\n\
-  - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe\n\
-    atomic persistence (unique sibling temp file + sync_all + atomic rename).\n\
-  - Raw ratings arrays and challenge values are never printed or logged.\n"
+        r"{MOCK_BANNER}
+cipherrep-refapp {CLI_VERSION} — Stage R-B Noncryptographic Reference Application
+
+USAGE:
+  cipherrep-refapp <COMMAND> [OPTIONS]
+  cipherrep-refapp --help | -h
+  cipherrep-refapp --version | -V
+
+COMMANDS:
+  onboarding [--json] [--out FILE]
+      Structured walkthrough of roles (Holder, Issuer, Aggregator, Verifier),
+      selective disclosure vs linkage boundaries, open gates D1-D5, and non-goals.
+
+  run-scenario <DS-001..DS-025 | --all> [--fixtures-dir DIR] [--json] [--out FILE]
+      Execute curated Stage R-B demo scenarios via cipherrep-sdk.
+      DS-001..DS-020 execute checked-in fixtures; DS-021..DS-025 report GAPs and
+      verify D3/D4 fail-closed SDK calls.
+
+  run-fixture <fixture-id-or-path> [--fixtures-dir DIR] [--json] [--out FILE]
+      Execute any checked-in fixture via cipherrep-sdk::conformance_run and wrap
+      the verdict in refapp-mock-v0.
+
+  check --policy <policy.json> --input <input.json> [--major N] [--json] [--out FILE]
+      Load a local policy via cipherrep-sdk::load_policy and evaluate synthetic R0
+      ratings via cipherrep-sdk::evaluate_policy (logs rating_count/threshold only).
+
+  pipeline --input <pipeline.json> [--json] [--out FILE]
+      Evaluate the full P10 noncryptographic pipeline via cipherrep-sdk::evaluate_pipeline
+      (reports gate_pending on CONTINUE; never emits status: VALID).
+
+  messaging-demo --class <conversational|evidence>
+                 --policy <no-expiry|after-send:N|after-read:N>
+                 --sent-at N [--read-at N] --now N
+                 --action <inspect|expire|purge> [--json] [--out FILE]
+      Demonstrate CR-COM-001 conversational expiry vs strict ReputationEvidence
+      preservation via cipherrep-sdk::evaluate_retention.
+
+  pseudonym-preview --domain <domain_id> --audience <audience_id> [--json] [--out FILE]
+      Validate opaque domain/audience binding via cipherrep-sdk and emit explicit
+      selective-disclosure and non-unlinkability disclosures (D5 open).
+
+  verify-bundle --input <bundle.json> [--json] [--out FILE]
+      Parse and fail-closed verify an exported refapp-mock-v0 JSON bundle (single
+      envelope or batch) against strict I-JSON and anti-overclaim invariants.
+
+  doctor [--json] [--out FILE]
+      Emit structured noncryptographic diagnostics, explicit capability inventory,
+      open decision gates (D1-D5, UNLICENSED), and non-goals.
+
+EXAMPLES (from the repository root; synthetic data):
+  cipherrep-refapp check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json
+  cipherrep-refapp pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json
+
+SAFETY & PRIVACY BOUNDARIES:
+  - Zero cryptography, zero network access, zero telemetry, zero default persistence.
+  - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe
+    atomic persistence (unique sibling temp file + sync_all + atomic rename).
+  - Raw ratings arrays and challenge values are never printed or logged.
+"
     )
 }
 
@@ -205,9 +212,9 @@ pub fn version_text() -> String {
 pub fn parse_args<I, S>(args: I) -> Result<Command, RefAppError>
 where
     I: IntoIterator<Item = S>,
-    S: AsRef<str>,
+    S: AsRef<OsStr>,
 {
-    let tokens: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    let tokens: Vec<OsString> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
     let Some(first) = tokens.first() else {
         return Err(RefAppError::Usage(
             "missing command (run `cipherrep-refapp --help` for usage)".to_owned(),
@@ -215,7 +222,8 @@ where
     };
 
     let rest = tokens.get(1..).unwrap_or(&[]);
-    match first.as_str() {
+    // A lossy name never equals a command or flag, so non-UTF-8 text ends in a usage error.
+    match first.to_string_lossy().as_ref() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
         "onboarding" => parse_onboarding(rest),
@@ -364,27 +372,39 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
     }
 }
 
-/// Binary entrypoint helper reading `std::env::args()`, enforcing safety guards, writing
+/// Binary entrypoint helper reading `std::env::args_os()`, enforcing safety guards, writing
 /// optional `--out` file only when explicitly provided, and returning a deterministic `ExitCode`.
 pub fn run_from_env() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match parse_args(&args).and_then(|cmd| execute_command(&cmd)) {
-        Ok((output, out_path)) => {
-            if let Some(path) = out_path
-                && let Err(err) = write_explicit_out(&path, &output)
-            {
-                eprintln!("{MOCK_BANNER}");
-                eprintln!("error: {err}");
-                return ExitCode::from(err.exit_code());
+    let args = std::env::args_os().skip(1);
+    let result = parse_args(args)
+        .and_then(|cmd| execute_command(&cmd))
+        .and_then(|(output, out_path)| {
+            if let Some(path) = out_path {
+                write_explicit_out(&path, &output)?;
             }
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
+            write_stdout(&output)
+        });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("{MOCK_BANNER}");
-            eprintln!("error: {err}");
+            // Nothing is left to report to if stderr fails; the exit code still tells the result.
+            let _ = writeln!(io::stderr(), "{MOCK_BANNER}\nerror: {err}");
             ExitCode::from(err.exit_code())
         }
+    }
+}
+
+/// A reader that closed the pipe has what it wanted, so that is not an error.
+fn write_stdout(text: &str) -> Result<(), RefAppError> {
+    let mut stdout = io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => {
+            Err(RefAppError::Io(format!("unable to write output: {err}")))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -393,17 +413,27 @@ fn write_explicit_out(path: &Path, content: &str) -> Result<(), RefAppError> {
 }
 
 fn next_value<'a>(
-    tokens: &'a [String],
+    tokens: &'a [OsString],
     idx: &mut usize,
     flag: &str,
-) -> Result<&'a str, RefAppError> {
+) -> Result<&'a OsStr, RefAppError> {
     *idx += 1;
     match tokens.get(*idx) {
-        Some(v) if !v.is_empty() => Ok(v.as_str()),
+        Some(v) if !v.is_empty() => Ok(v.as_os_str()),
         _ => Err(RefAppError::Usage(format!(
             "flag `{flag}` requires a non-empty value"
         ))),
     }
+}
+
+fn next_text<'a>(
+    tokens: &'a [OsString],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<&'a str, RefAppError> {
+    next_value(tokens, idx, flag)?
+        .to_str()
+        .ok_or_else(|| RefAppError::Usage(format!("flag `{flag}` requires a UTF-8 value")))
 }
 
 fn parse_i64_value(raw: &str, flag: &str) -> Result<i64, RefAppError> {
@@ -411,12 +441,12 @@ fn parse_i64_value(raw: &str, flag: &str) -> Result<i64, RefAppError> {
         .map_err(|_| RefAppError::Usage(format!("flag `{flag}` requires a valid 64-bit integer")))
 }
 
-fn parse_onboarding(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_onboarding(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
             "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),
@@ -431,7 +461,7 @@ fn parse_onboarding(tokens: &[String]) -> Result<Command, RefAppError> {
     Ok(Command::Onboarding { json, out })
 }
 
-fn parse_run_scenario(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_run_scenario(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut scenario_id: Option<String> = None;
     let mut all = false;
     let mut fixtures_dir = None;
@@ -439,7 +469,7 @@ fn parse_run_scenario(tokens: &[String]) -> Result<Command, RefAppError> {
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--all" => all = true,
             "--json" => json = true,
@@ -458,7 +488,12 @@ fn parse_run_scenario(tokens: &[String]) -> Result<Command, RefAppError> {
                         "run-scenario accepts at most one scenario ID".to_owned(),
                     ));
                 }
-                scenario_id = Some(other.to_owned());
+                let Some(id) = tok.to_str() else {
+                    return Err(RefAppError::Usage(format!(
+                        "scenario ID `{other}` is not UTF-8"
+                    )));
+                };
+                scenario_id = Some(id.to_owned());
             }
         }
         i += 1;
@@ -482,14 +517,14 @@ fn parse_run_scenario(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_run_fixture(tokens: &[String]) -> Result<Command, RefAppError> {
-    let mut target: Option<String> = None;
+fn parse_run_fixture(tokens: &[OsString]) -> Result<Command, RefAppError> {
+    let mut target: Option<OsString> = None;
     let mut fixtures_dir = None;
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
             "--fixtures-dir" => {
@@ -501,13 +536,13 @@ fn parse_run_fixture(tokens: &[String]) -> Result<Command, RefAppError> {
                     "unknown flag `{other}` for `run-fixture`"
                 )));
             }
-            other => {
+            _ => {
                 if target.is_some() {
                     return Err(RefAppError::Usage(
                         "run-fixture accepts exactly one <fixture-id-or-path>".to_owned(),
                     ));
                 }
-                target = Some(other.to_owned());
+                target = Some(tok.clone());
             }
         }
         i += 1;
@@ -525,7 +560,7 @@ fn parse_run_fixture(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_check(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_check(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut policy_path = None;
     let mut input_path = None;
     let mut supported_major = 1_i64;
@@ -533,7 +568,7 @@ fn parse_check(tokens: &[String]) -> Result<Command, RefAppError> {
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--policy" => {
                 policy_path = Some(PathBuf::from(next_value(tokens, &mut i, "--policy")?));
@@ -542,7 +577,7 @@ fn parse_check(tokens: &[String]) -> Result<Command, RefAppError> {
                 input_path = Some(PathBuf::from(next_value(tokens, &mut i, "--input")?));
             }
             "--major" => {
-                let raw = next_value(tokens, &mut i, "--major")?;
+                let raw = next_text(tokens, &mut i, "--major")?;
                 supported_major = parse_i64_value(raw, "--major")?;
             }
             "--json" => json = true,
@@ -574,13 +609,13 @@ fn parse_check(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_pipeline(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_pipeline(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut input_path = None;
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--input" => {
                 input_path = Some(PathBuf::from(next_value(tokens, &mut i, "--input")?));
@@ -607,7 +642,7 @@ fn parse_pipeline(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_messaging_demo(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_messaging_demo(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut record_class = None;
     let mut policy = None;
     let mut sent_at = None;
@@ -618,10 +653,10 @@ fn parse_messaging_demo(tokens: &[String]) -> Result<Command, RefAppError> {
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--class" => {
-                let raw = next_value(tokens, &mut i, "--class")?;
+                let raw = next_text(tokens, &mut i, "--class")?;
                 record_class = Some(match raw {
                     "conversational" | "conversational_message" => {
                         RecordClass::ConversationalMessage
@@ -635,23 +670,23 @@ fn parse_messaging_demo(tokens: &[String]) -> Result<Command, RefAppError> {
                 });
             }
             "--policy" => {
-                let raw = next_value(tokens, &mut i, "--policy")?;
+                let raw = next_text(tokens, &mut i, "--policy")?;
                 policy = Some(parse_expiry_policy(raw)?);
             }
             "--sent-at" => {
-                let raw = next_value(tokens, &mut i, "--sent-at")?;
+                let raw = next_text(tokens, &mut i, "--sent-at")?;
                 sent_at = Some(parse_i64_value(raw, "--sent-at")?);
             }
             "--read-at" => {
-                let raw = next_value(tokens, &mut i, "--read-at")?;
+                let raw = next_text(tokens, &mut i, "--read-at")?;
                 read_at = Some(parse_i64_value(raw, "--read-at")?);
             }
             "--now" => {
-                let raw = next_value(tokens, &mut i, "--now")?;
+                let raw = next_text(tokens, &mut i, "--now")?;
                 now = Some(parse_i64_value(raw, "--now")?);
             }
             "--action" => {
-                let raw = next_value(tokens, &mut i, "--action")?;
+                let raw = next_text(tokens, &mut i, "--action")?;
                 let mapped = match raw {
                     "inspect" | "evaluate" | "expire" => RetentionAction::Evaluate,
                     "purge" => RetentionAction::Purge,
@@ -736,20 +771,20 @@ fn parse_expiry_policy(raw: &str) -> Result<ExpiryPolicy, RefAppError> {
     ))
 }
 
-fn parse_pseudonym_preview(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_pseudonym_preview(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut domain_id = None;
     let mut audience_id = None;
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--domain" => {
-                domain_id = Some(next_value(tokens, &mut i, "--domain")?.to_owned());
+                domain_id = Some(next_text(tokens, &mut i, "--domain")?.to_owned());
             }
             "--audience" => {
-                audience_id = Some(next_value(tokens, &mut i, "--audience")?.to_owned());
+                audience_id = Some(next_text(tokens, &mut i, "--audience")?.to_owned());
             }
             "--json" => json = true,
             "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),
@@ -779,13 +814,13 @@ fn parse_pseudonym_preview(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_verify_bundle(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_verify_bundle(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut input_path = None;
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--input" => {
                 input_path = Some(PathBuf::from(next_value(tokens, &mut i, "--input")?));
@@ -812,12 +847,12 @@ fn parse_verify_bundle(tokens: &[String]) -> Result<Command, RefAppError> {
     })
 }
 
-fn parse_doctor(tokens: &[String]) -> Result<Command, RefAppError> {
+fn parse_doctor(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut json = false;
     let mut out = None;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        match tok.as_str() {
+        match tok.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
             "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),

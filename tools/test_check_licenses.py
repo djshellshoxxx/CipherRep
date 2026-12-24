@@ -115,6 +115,30 @@ class PackageVerdictTests(unittest.TestCase):
         self.assertTrue(any("cipherrep-synthetic" in o and "owner" in o.lower() for o in owner), owner)
 
 
+class LegacySlashTests(unittest.TestCase):
+    def _check(self, license_value, enabled):
+        meta, lock, notices = synth([("synth-crate", "1.0.0", license_value)])
+        notes = [] if enabled else None
+        failures, _, _ = cl.check(meta, lock, cl.parse_notices(notices), POLICY, notes)
+        return failures, notes
+
+    def test_slash_is_unparseable_by_default(self):
+        failures, _ = self._check("MIT/Apache-2.0", enabled=False)
+        self.assertTrue(any("NEEDS-OWNER-REVIEW" in f for f in failures), failures)
+
+    def test_slash_reads_as_or_with_a_note_when_enabled(self):
+        for lic in ("MIT/Apache-2.0", "GPL-3.0/MIT"):
+            failures, notes = self._check(lic, enabled=True)
+            self.assertEqual(failures, [], lic)
+            self.assertEqual(len(notes), 1, notes)
+            self.assertIn(lic, notes[0])
+
+    def test_slash_does_not_allow_other_terms_or_malformed_text(self):
+        for lic in ("GPL-3.0/LGPL-2.1", "/MIT", "MIT/", "MIT / Apache-2.0"):
+            failures, _ = self._check(lic, enabled=True)
+            self.assertTrue(failures, lic)
+
+
 class NoticeTests(unittest.TestCase):
     def test_stale_notice_version_fails(self):
         meta, lock, _ = synth([("synth-crate", "1.0.1", "MIT")])

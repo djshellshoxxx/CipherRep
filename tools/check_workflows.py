@@ -14,12 +14,21 @@ Rules (see .github/workflows/*.yml):
   - every job: runs-on, timeout-minutes (1..60), steps; needs refer to existing jobs, acyclic
   - every step: exactly one of uses/run; uses in the first-party allowlist; checkout fetch-depth 1
   - no secrets context; no publish/release commands
+  - no continue-on-error; no job-level if; a step if may only be
+    steps.<id>.outputs.cache-hit != 'true', and only on a step that runs one cargo install
+  - actions/cache paths may not contain a 'target' segment or name a whole tree
+    ('.', '~', the workspace); upload-artifact may take nothing under target/ except the
+    conformance runner binary
+  - a wasm-bindgen-cli install or cache key must use BINDGEN_VERSION from tools/build_wasm.py
+  - with --root (implied for the default directory): that version equals the wasm-bindgen pin of
+    crates/cipherrep-wasm, and every test file matched by TEST_GLOBS is named in a run step
   - path filters: docs-validation.yml always runs; rust-ci.yml filters must cover RUST_PATHS without exclusions
 
-Usage: python3 -I tools/check_workflows.py [--dir DIR]
+Usage: python3 -I tools/check_workflows.py [--dir DIR] [--root DIR]
 Exit: 0 clean, 1 findings, 2 usage error.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -29,13 +38,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DIR = os.path.join(ROOT, ".github", "workflows")
 
 ALLOWED_ACTIONS = frozenset({
-    "actions/checkout@v4",
-    "actions/cache@v4",
-    "actions/upload-artifact@v4",
-    "actions/download-artifact@v4",
-    "actions/setup-python@v5",
-    "actions/setup-node@v4",
+    "actions/checkout@v7",
+    "actions/cache@v6",
+    "actions/upload-artifact@v7",
+    "actions/download-artifact@v8",
+    "actions/setup-python@v7",
+    "actions/setup-node@v7",
 })
+CACHE_HIT_IF = re.compile(r"steps\.[\w-]+\.outputs\.cache-hit != 'true'")
+WHOLE_TREES = frozenset({".", "~", "$HOME", "$GITHUB_WORKSPACE", "${{ github.workspace }}"})
+UPLOADABLE_UNDER_TARGET = "target/release/cipherrep-conformance"
+# One command only: nothing chained onto the install may be skipped with it.
+CACHE_SKIPPABLE_RUN = re.compile(r"cargo install [^\n;&|`()<>]*")
+BINDGEN_INSTALL = re.compile(r"cargo\s+install\s+wasm-bindgen-cli\b[^\n]*")
+BINDGEN_KEY = "wasm-bindgen-cli-"
+# SDK Python tests are found by unittest discovery and are not listed here.
+TEST_GLOBS = (
+    "tools/test_*.py",
+    "tools/test_*.mjs",
+    "sdk/evm/test_*.py",
+    "sdk/contracts/tests/test_*.py",
+    "sdk/wasm-ts/test/*.test.mjs",
+    "apps/*/tests/*.test.mjs",
+)
 REQUIRED_WORKFLOWS = ("docs-validation.yml", "rust-ci.yml")
 ALWAYS_RUN_WORKFLOWS = frozenset({"docs-validation.yml"})
 RUST_PATHS = frozenset({
@@ -308,9 +333,65 @@ def _check_paths(name, label, paths, bad):
     return out
 
 
+def bindgen_version(root=ROOT):
+    """BINDGEN_VERSION as declared by tools/build_wasm.py, or None."""
+    try:
+        with open(os.path.join(root, "tools", "build_wasm.py"), encoding="utf-8") as f:
+            found = re.search(r'^BINDGEN_VERSION = "([0-9.]+)"$', f.read(), re.M)
+    except OSError:
+        return None
+    return found.group(1) if found else None
+
+
+def _path_entries(step):
+    w = step.get("with")
+    value = w.get("path") if isinstance(w, dict) else None
+    return [line.strip() for line in str(value or "").split("\n") if line.strip()]
+
+
+def _normal_path(entry):
+    entry = re.sub(r"(/\*{1,2})+$", "", entry).rstrip("/") or "/"
+    while entry.startswith("./"):
+        entry = entry[2:]
+    return entry
+
+
+def _check_step_safety(step, where, bad, bindgen):
+    if "continue-on-error" in step:
+        bad("%s: continue-on-error is not allowed" % where)
+    if "if" in step:
+        if not (isinstance(step["if"], str) and CACHE_HIT_IF.fullmatch(step["if"])):
+            bad("%s: the only step condition allowed is a cache-hit check" % where)
+        elif not CACHE_SKIPPABLE_RUN.fullmatch(str(step.get("run", "")).strip()):
+            bad("%s: a cache-hit check may only skip a single cargo install" % where)
+    uses = step.get("uses")
+    if isinstance(uses, str) and uses.startswith("actions/cache@"):
+        for entry in _path_entries(step):
+            if entry.startswith("!"):
+                continue
+            path = _normal_path(entry)
+            if path in WHOLE_TREES or "target" in path.split("/"):
+                bad("%s: cache path %r may hold a build tree" % (where, entry))
+        w = step.get("with")
+        key = str(w.get("key", "")) if isinstance(w, dict) else ""
+        if BINDGEN_KEY in key and re.findall(r"[0-9]+\.[0-9]+\.[0-9]+", key) != [bindgen]:
+            bad("%s: cache key must carry wasm-bindgen version %s" % (where, bindgen))
+    if isinstance(uses, str) and uses.startswith("actions/upload-artifact@"):
+        for entry in _path_entries(step):
+            path = _normal_path(entry)
+            if path != UPLOADABLE_UNDER_TARGET and (path in WHOLE_TREES or "target" in path.split("/")):
+                bad("%s: artifact path %r may hold a build tree" % (where, entry))
+    run = step.get("run")
+    if isinstance(run, str):
+        for command in BINDGEN_INSTALL.findall(run):
+            if not re.search(r"--version[ =]%s(\s|$)" % re.escape(str(bindgen)), command):
+                bad("%s: wasm-bindgen-cli install must use --version %s" % (where, bindgen))
+
+
 def check_workflow_text(name, text):
     """Return a list of 'name: message' findings for one workflow file. Empty means clean."""
     findings = []
+    bindgen = bindgen_version()
 
     def bad(msg):
         findings.append("%s: %s" % (name, msg))
@@ -382,6 +463,9 @@ def check_workflow_text(name, text):
         to = job.get("timeout-minutes")
         if not (isinstance(to, int) and not isinstance(to, bool) and 1 <= to <= 60):
             bad("%s: timeout-minutes is required (integer 1..60)" % label)
+        for key in ("if", "continue-on-error"):
+            if key in job:
+                bad("%s: job-level %s is not allowed" % (label, key))
         jperm = job.get("permissions")
         if jperm is not None and (not isinstance(jperm, dict) or any(v not in ("read", "none") for v in jperm.values())):
             bad("%s: job permissions may only be read or none" % label)
@@ -416,6 +500,7 @@ def check_workflow_text(name, text):
                         bad("%s: checkout requires with.fetch-depth: 1" % where)
             if "run" in st and isinstance(st["run"], str) and PUBLISH_CMD.search(st["run"]):
                 bad("%s: publish or release command is not allowed" % where)
+            _check_step_safety(st, where, bad, bindgen)
 
     # needs graph must be acyclic
     state = {}
@@ -454,7 +539,44 @@ def _paths_rules(name, label, paths, bad):
             bad("%s paths missing required %r" % (label, missing))
 
 
-def check_dir(directory):
+def _run_lines(text):
+    """Non-comment lines of every run step; empty for text the subset parser rejects."""
+    try:
+        doc = parse_subset(text)
+        steps = [st for job in doc["jobs"].values() for st in job["steps"]]
+        runs = [st["run"] for st in steps if isinstance(st.get("run"), str)]
+    except (SubsetError, AttributeError, KeyError, TypeError):
+        return []
+    return [line for run in runs for line in run.split("\n") if not line.lstrip().startswith("#")]
+
+
+def check_repo(root, workflow_texts):
+    """Checks that compare the workflows with the rest of the repository."""
+    findings = []
+    lines = [line for text in workflow_texts for line in _run_lines(text)]
+    for pattern in TEST_GLOBS:
+        for path in sorted(glob.glob(os.path.join(glob.escape(root), *pattern.split("/")))):
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            if not any(rel in line for line in lines):
+                findings.append("%s: test file is not run by any workflow step" % rel)
+
+    version = bindgen_version(root)
+    try:
+        with open(os.path.join(root, "crates", "cipherrep-wasm", "Cargo.toml"), encoding="utf-8") as f:
+            pin = re.search(r'^wasm-bindgen = "=([0-9.]+)"', f.read(), re.M)
+    except OSError:
+        pin = None
+    if any(BINDGEN_KEY[:-1] in line for line in lines):
+        if version is None or pin is None or pin.group(1) != version:
+            findings.append("wasm-bindgen: BINDGEN_VERSION %s does not match the crates/cipherrep-wasm pin %s"
+                            % (version, pin.group(1) if pin else None))
+    return findings
+
+
+def check_dir(directory, root=None):
+    if root is None and os.path.abspath(directory) == DEFAULT_DIR:
+        root = ROOT
+    texts = []
     findings = []
     present = sorted(n for n in os.listdir(directory) if n.endswith((".yml", ".yaml")))
     for req in REQUIRED_WORKFLOWS:
@@ -462,15 +584,19 @@ def check_dir(directory):
             findings.append("%s: missing required workflow" % req)
     for n in present:
         with open(os.path.join(directory, n), encoding="utf-8") as f:
-            findings.extend(check_workflow_text(n, f.read()))
+            texts.append(f.read())
+        findings.extend(check_workflow_text(n, texts[-1]))
+    if root is not None:
+        findings.extend(check_repo(root, texts))
     return findings
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="GitHub Actions workflow lint (stdlib, subset YAML parser).")
     ap.add_argument("--dir", default=DEFAULT_DIR, help="workflow directory (default: .github/workflows)")
+    ap.add_argument("--root", help="repository root for the cross-file checks (default: implied for the default --dir)")
     args = ap.parse_args(argv)
-    findings = check_dir(args.dir)
+    findings = check_dir(args.dir, args.root)
     for f in findings:
         print(f)
     if findings:

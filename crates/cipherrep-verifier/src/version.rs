@@ -1,7 +1,7 @@
 //! Version gate (P06). Provisional rules from spec/versioning-and-compatibility.md.
 
 use crate::ident::Identifier;
-use cipherrep_types::{Outcome, Reason, Status};
+use cipherrep_types::{Outcome, Reason};
 
 /// Verifier-side version configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl<'a> MessageVersion<'a> {
 #[must_use]
 pub fn check_version_gate(local: &LocalVersion<'_>, message: &MessageVersion<'_>) -> Outcome {
     if message.major != local.major {
-        return Outcome::new(Status::Unsupported, Some(Reason::UnsupportedVersion));
+        return Outcome::rejected(Reason::UnsupportedVersion);
     }
     // Critical fields are checked at every minor: a higher minor is compatible only
     // if all of its critical fields are known.
@@ -60,9 +60,9 @@ pub fn check_version_gate(local: &LocalVersion<'_>, message: &MessageVersion<'_>
         .iter()
         .all(|c| local.known_critical.iter().any(|k| k == c));
     if !all_known {
-        return Outcome::new(Status::Unsupported, Some(Reason::UnsupportedCriticalField));
+        return Outcome::rejected(Reason::UnsupportedCriticalField);
     }
-    Outcome::new(Status::Continue, None)
+    Outcome::continue_()
 }
 
 #[cfg(test)]

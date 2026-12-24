@@ -3,7 +3,7 @@
  */
 
 import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
-import { el, clearNode, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, badge } from "../ui-components.mjs";
 
 const STEPS = [
   {
@@ -87,7 +87,7 @@ const GUIDED_DEMO_STEPS = [
     id: "DS-023",
     label: "3. Blocked Crypto Gate (DS-023)",
     explain: (env) =>
-      `Signature/proof verification stopped fail-closed at ${env.gap} (${env.gate_pending}) with sdk status="${env.sdk_gate_result?.status}" / reason="${env.sdk_gate_result?.reason}" pending ${(env.blockedBy || []).join(" & ")}.`,
+      `Signature/proof verification stopped fail-closed at ${env.gap} (${env.gate_pending.join(", ")}) with sdk status="${env.sdk_gate_result?.status}" / reason="${env.sdk_gate_result?.reason}" pending ${(env.blockedBy || []).join(" & ")}.`,
   },
 ];
 
@@ -156,12 +156,17 @@ export function initOnboardingPanel(container, announce) {
   }
 
   function render() {
+    preserveFocus(container, renderSteps);
+  }
+
+  function renderSteps() {
     clearNode(stepNav);
     clearNode(stage);
 
     STEPS.forEach((step, idx) => {
       const btn = el("button", {
         type: "button",
+        "data-focus-key": `step:${step.id}`,
         class: idx === activeIndex ? "btn btn-primary" : "btn btn-secondary",
         "aria-current": idx === activeIndex ? "step" : false,
         text: `Step ${step.stepNumber}: ${step.title}`,
@@ -179,6 +184,7 @@ export function initOnboardingPanel(container, announce) {
       el("button", {
         type: "button",
         class: "btn btn-secondary",
+        "data-focus-key": "step:previous",
         disabled: activeIndex === 0,
         text: "Previous Step",
         onClick: () => {
@@ -192,6 +198,7 @@ export function initOnboardingPanel(container, announce) {
       el("button", {
         type: "button",
         class: "btn btn-primary",
+        "data-focus-key": "step:next",
         disabled: activeIndex === STEPS.length - 1,
         text: "Next Step",
         onClick: () => {

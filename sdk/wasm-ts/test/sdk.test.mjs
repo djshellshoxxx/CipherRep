@@ -24,6 +24,7 @@ import {
   handleRelease,
   init,
   lifecycleApplyEvent,
+  lifecycleReplay,
   loadPolicy,
   negotiateVersion,
   negotiateVersionClaim,
@@ -84,6 +85,22 @@ describe("CipherRep WASM/TS SDK v0", () => {
     assert.equal(probe.status, 0, probe.stderr);
   });
 
+  it("keeps the loader error as a non-enumerable cause", () => {
+    const moduleUrl = new URL("../src/index.mjs", import.meta.url).href;
+    for (const moduleOrPath of ['"/nonexistent/cipherrep.wasm"', "new Uint8Array([0, 1, 2])"]) {
+      const script = `import { loadWasm } from ${JSON.stringify(moduleUrl)};
+        try { await loadWasm({ moduleOrPath: ${moduleOrPath} }); process.exit(10); }
+        catch (e) {
+          if (e.code !== "CAPABILITY_UNAVAILABLE" || e.category !== "CAPABILITY_UNAVAILABLE") process.exit(11);
+          if (e.message !== "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE]: Rust/WASM artifact is unavailable or could not be initialized") process.exit(12);
+          if (!(e.cause instanceof Error)) process.exit(13);
+          if (Object.keys(e).includes("cause")) process.exit(14);
+        }`;
+      const probe = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+      assert.equal(probe.status, 0, `${moduleOrPath}: ${probe.stderr}`);
+    }
+  });
+
   it("rejects fabricated and foreign handles before entering WASM", async () => {
     assert.throws(() => new ClientHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
     assert.throws(() => new PolicyHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
@@ -138,6 +155,11 @@ describe("CipherRep WASM/TS SDK v0", () => {
     assert.deepEqual(claim, { accepted: true, reasonCode: null });
     assert.deepEqual(negotiateVersionClaim(handle, { major: 1, minor: 0 }), { accepted: true, reasonCode: null });
     assert.throws(() => negotiateVersionClaim(handle, { major: 1, minor: 0, criticalFields: null }), (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING");
+    // A misspelled or unknown member must not leave the critical-field gate unapplied.
+    for (const extra of [{ criticalField: ["must-understand"] }, { criticalFields: [], extra: 1 }]) {
+      assert.throws(() => negotiateVersionClaim(handle, { major: 1, minor: 0, ...extra }), (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING");
+    }
+    assert.deepEqual(negotiateVersionClaim(handle, { major: 1, minor: 0, extra: undefined }), { accepted: true, reasonCode: null });
 
     handleRelease(handle);
     assert.throws(() => negotiateVersion(handle, 1, 0, []), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
@@ -441,9 +463,9 @@ describe("CipherRep WASM/TS SDK v0", () => {
     handle.free();
   });
 
-  it("matches all 166 checked-in conformance fixtures identically", () => {
+  it("matches all 177 checked-in conformance fixtures identically", () => {
     const files = [...walkFixtures(FIXTURES_DIR)];
-    assert.equal(files.length, 166);
+    assert.equal(files.length, 177);
     const handle = init(DEFAULT_CONFIG);
     for (const file of files) {
       const bytes = readFileSync(file);
@@ -736,5 +758,154 @@ describe("typed P11 diversity evaluation", () => {
     });
     assert.throws(() => evaluateDiversity(tight, input), (e) => e.code === "INVALID_INPUT");
     tight.free();
+  });
+});
+
+describe("lifecycle replay through the Rust facade", () => {
+  it("matches the P05 authorization and contribution fixtures", () => {
+    const dir = join(FIXTURES_DIR, "lifecycle");
+    const handle = init(DEFAULT_CONFIG);
+    let ran = 0;
+    for (const name of readdirSync(dir)) {
+      const { fixture_id: id, input, expected } = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (input.machine !== "authorization" && input.machine !== "contribution") continue;
+      if (id === "life-unknown-member") continue; // a typed call has no place for an extra member
+      if (!Array.isArray(input.events)) {
+        // Not expressible as a typed call: rejected like any other bad field type.
+        assert.throws(() => lifecycleReplay(handle, input.machine, input.events), (e) => e.code === expected.reason, id);
+        ran += 1;
+        continue;
+      }
+      assert.deepEqual(
+        lifecycleReplay(handle, input.machine, input.events),
+        { status: expected.status, reason: expected.reason ?? null, finalState: expected.final_state ?? null },
+        id,
+      );
+      ran += 1;
+    }
+    assert.equal(ran, 20);
+    assert.equal(lifecycleReplay(handle, "authorization", []).finalState, "created");
+    assert.equal(
+      lifecycleReplay(handle, "authorization", ["issued", "consumed", "consumed"]).reason,
+      "DUPLICATE_AUTHORIZATION",
+    );
+    handle.free();
+  });
+
+  it("fails closed for blocked machines and over-limit or unknown input", () => {
+    const handle = init(DEFAULT_CONFIG);
+    for (const machine of ["snapshot", "presentation"]) {
+      assert.throws(
+        () => lifecycleReplay(handle, machine, []),
+        (e) => e instanceof CipherRepError && e.code === "CAPABILITY_UNAVAILABLE" &&
+          e.blockedBy.length === 1 && e.blockedBy[0] === "B15",
+      );
+    }
+    assert.throws(() => lifecycleReplay(handle, "unknown", []), (e) => e.code === "INVALID_INPUT");
+    assert.throws(() => lifecycleReplay(handle, "authorization"), (e) => e.code === "INVALID_ENCODING");
+    handle.free();
+    const tight = init({ ...DEFAULT_CONFIG, limits: { maxInputBytes: 4096, maxListLength: 2 } });
+    for (const events of [["issued", "consumed", "consumed"], ["issued", 1, 2]]) {
+      assert.throws(() => lifecycleReplay(tight, "authorization", events), (e) => e.code === "INVALID_INPUT");
+    }
+    tight.free();
+  });
+});
+
+describe("binding decode limits", () => {
+  const limited = (maxInputBytes, maxListLength) => init({
+    supportedMajor: 1, knownCriticalFields: [], capabilities: [],
+    limits: { maxInputBytes, maxListLength },
+  });
+  const invalidInput = (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT";
+
+  it("rejects ttl under no_expiry unless absent, null, or zero", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const run = (ttl) => evaluateRetention(handle, {
+      recordClass: "conversational_message", policy: { mode: "no_expiry", ttl },
+      sentAt: 1, now: 2, requestedAction: "evaluate",
+    });
+    for (const ttl of [undefined, null, 0]) assert.equal(run(ttl).state, "retained", String(ttl));
+    for (const ttl of [5, -1, "x", false, NaN, Infinity]) {
+      assert.deepEqual(run(ttl), { status: "INVALID", reason: "INVALID_ENCODING", state: null, mock: true }, String(ttl));
+    }
+    handle.free();
+  });
+
+  it("does not read NaN or Infinity as an absent value", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const run = (readAt) => evaluateRetention(handle, {
+      recordClass: "conversational_message", policy: { mode: "after_read", ttl: 10 },
+      sentAt: 100, readAt, now: 500, requestedAction: "evaluate",
+    });
+    assert.equal(run(null).state, "retained");
+    assert.equal(run(200).state, "expired_purge_eligible");
+    for (const readAt of [NaN, Infinity, -Infinity, "200"]) {
+      assert.deepEqual(run(readAt), { status: "INVALID", reason: "INVALID_ENCODING", state: null, mock: true }, String(readAt));
+    }
+    handle.free();
+  });
+
+  it("refuses NaN and Infinity where text is expected", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(handle, SAMPLE_POLICY);
+    const refused = (call) => {
+      let answer;
+      try { answer = call(); } catch (error) { return error instanceof CipherRepError; }
+      return answer.status === "INVALID" || answer.accepted === false;
+    };
+    const presentation = { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-1" };
+    const row = { counterpartyId: "cp-a", rating: 90, provenance: "native" };
+    const limits = { minUniqueCounterparties: 1, repeatK: 2, minRepeatCounterparties: 0, perCounterpartyCap: 1, minSaturatedDepth: 1, minTotalRatings: 1 };
+    assert.equal(refused(() => checkFreshness(handle, policy, presentation, 1500, [])), false);
+    assert.equal(refused(() => evaluateDiversity(handle, { contributions: [row], policy: limits })), false);
+    for (const bad of [NaN, Infinity]) {
+      for (const [name, call] of Object.entries({
+        challengeId: () => checkFreshness(handle, policy, { ...presentation, challengeId: bad }, 1500, []),
+        seenChallenges: () => checkFreshness(handle, policy, presentation, 1500, [bad]),
+        counterpartyId: () => evaluateDiversity(handle, { contributions: [{ ...row, counterpartyId: bad }], policy: limits }),
+        capabilities: () => init({ ...DEFAULT_CONFIG, capabilities: [bad] }),
+        knownCriticalFields: () => init({ ...DEFAULT_CONFIG, knownCriticalFields: [bad] }),
+      })) assert.ok(refused(call), `${name}: ${bad}`);
+    }
+    policy.free();
+    handle.free();
+  });
+
+  it("applies the list limit before decoding diversity rows", () => {
+    const handle = limited(4096, 1);
+    const good = { counterpartyId: "cp-a", rating: 90, provenance: "native" };
+    for (const bad of [{ ...good, provenance: "bogus" }, { ...good, rating: 1.5 }, null]) {
+      assert.throws(() => evaluateDiversity(handle, { contributions: [good, bad], policy: {} }), invalidInput);
+    }
+    handle.free();
+  });
+
+  it("refuses an oversized request before decoding, except on blocked operations", () => {
+    const handle = limited(8, 1);
+    const policyHost = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(policyHost, SAMPLE_POLICY);
+    const huge = "x".repeat(8 * 9 + 128 + 4096);
+    assert.throws(() => negotiateVersion(handle, 1, 0, [huge]), invalidInput);
+    assert.throws(() => lifecycleReplay(handle, "authorization", [huge]), invalidInput);
+    assert.throws(() => evaluateRetention(handle, { recordClass: huge }), invalidInput);
+    assert.throws(() => evaluateDiversity(handle, { contributions: [], policy: huge }), invalidInput);
+    assert.throws(() => checkPolicyBinding(handle, policy, { policyId: huge }), invalidInput);
+    const unavailable = (e) => e.code === "CAPABILITY_UNAVAILABLE";
+    assert.throws(() => validateCredential(handle, { credentialBytes: huge }), unavailable);
+    assert.throws(() => verifyPresentation(handle, policy, huge), unavailable);
+    policy.free();
+    policyHost.free();
+    handle.free();
+  });
+
+  it("does not let the transport bound refuse numeric lists within maxListLength", () => {
+    const handle = limited(1, 10_000);
+    const policyHost = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(policyHost, SAMPLE_POLICY);
+    assert.equal(evaluatePolicy(handle, policy, Array(10_000).fill(100)).status, "VALID");
+    policy.free();
+    policyHost.free();
+    handle.free();
   });
 });

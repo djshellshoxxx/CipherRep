@@ -19,6 +19,12 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `lifecycle_apply_event` | unblocked (PROVISIONAL) | none |
 | `conformance_run` | unblocked | none |
 | `handle_release` | unblocked (PROVISIONAL) | none |
+| `check_policy_binding` | unblocked (PROVISIONAL, gate only) | none |
+| `check_freshness` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_pipeline` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_retention` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_diversity` | unblocked (PROVISIONAL, gate only) | none |
+| `lifecycle_replay` | unblocked (PROVISIONAL, gate only) | none |
 
 ## Packaging
 

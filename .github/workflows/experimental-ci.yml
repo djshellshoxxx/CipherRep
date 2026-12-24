@@ -1,0 +1,121 @@
+# experimental-ci: the isolated, unqualified workspaces under experimental/.
+#
+# Nothing in the root workspace, the SDKs or the apps depends on these directories, so they run only
+# when they or the shared inputs below change. Isolation itself is checked by job rust in rust-ci.
+# First-party actions only, read-only token, no secrets, no release or publish steps.
+name: experimental-ci
+
+on:
+  push:
+    branches: [main, "dev/**"]
+    paths:
+      - "experimental/**"
+      - "rust-toolchain.toml"
+      - "spec/message-contracts.md"
+      - "tools/check_licenses.py"
+      - "tools/license-policy.json"
+      - ".github/workflows/experimental-ci.yml"
+  pull_request:
+    paths:
+      - "experimental/**"
+      - "rust-toolchain.toml"
+      - "spec/message-contracts.md"
+      - "tools/check_licenses.py"
+      - "tools/license-policy.json"
+      - ".github/workflows/experimental-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  experimental-comms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Restore cargo registry and git cache (never target/)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-comms-${{ runner.os }}-${{ hashFiles('experimental/cipherrep-comms/Cargo.lock') }}"
+          restore-keys: "cargo-comms-${{ runner.os }}-"
+      - name: Format check (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo fmt --all -- --check
+      - name: Clippy all features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo clippy --all-targets --all-features --locked --jobs 2 -- -D warnings
+      - name: Tests default features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo test --locked --jobs 2
+      - name: Tests all features (experimental/cipherrep-comms)
+        working-directory: experimental/cipherrep-comms
+        run: cargo test --all-features --locked --jobs 2
+
+  experimental-dcbor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Restore cargo registry cache for the ciborium oracle (never target/)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-dcbor-${{ runner.os }}-${{ hashFiles('experimental/cipherrep-dcbor/oracle-ciborium/Cargo.lock') }}"
+          restore-keys: "cargo-dcbor-${{ runner.os }}-"
+      - name: Format, lint, test and build (experimental/cipherrep-dcbor)
+        working-directory: experimental/cipherrep-dcbor
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked --jobs 2 -- -D warnings
+          cargo test --locked --jobs 2
+          cargo build --release --locked --jobs 2
+          test "$(grep -c '^\[\[package\]\]' Cargo.lock)" = 1
+      - name: Vectors, Python and harness tests (experimental/cipherrep-dcbor)
+        working-directory: experimental/cipherrep-dcbor
+        run: |
+          python3 -I vectors/gen_vectors.py --check
+          python3 -I python/test_dcbor.py
+          python3 -I synthetic/test_synthetic.py
+          python3 -I harness/test_harness.py
+          node --test js/test/dcbor.test.mjs
+      - name: Go tests and line tool (experimental/cipherrep-dcbor/go)
+        working-directory: experimental/cipherrep-dcbor/go
+        run: |
+          go version
+          test -z "$(gofmt -l .)"
+          GOPROXY=off go vet ./...
+          GOPROXY=off go test -race -count=1 ./...
+          GOPROXY=off go build -o "$RUNNER_TEMP/dcbor-tool" ./cmd/dcbor-tool
+      - name: Cross-language comparison and seeded fuzzing (experimental/cipherrep-dcbor)
+        working-directory: experimental/cipherrep-dcbor
+        run: |
+          python3 -I harness/compare_dcbor.py --rust-bin target/release/dcbor_tool --go-bin "$RUNNER_TEMP/dcbor-tool"
+          python3 -I harness/fuzz_dcbor.py --cases 20000 --seed 1 --rust-bin target/release/dcbor_tool --go-bin "$RUNNER_TEMP/dcbor-tool"
+      - name: ciborium oracle (experimental/cipherrep-dcbor/oracle-ciborium)
+        working-directory: experimental/cipherrep-dcbor/oracle-ciborium
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked --jobs 2 -- -D warnings
+          cargo build --release --locked --jobs 2
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/oracle-metadata.json"
+          python3 -I ../../../tools/check_licenses.py --metadata-json "$RUNNER_TEMP/oracle-metadata.json" --lock Cargo.lock --notices THIRD-PARTY-NOTICES.md
+          python3 -I compare_oracle.py --oracle-bin target/release/cipherrep-dcbor-oracle --rust-bin ../target/release/dcbor_tool

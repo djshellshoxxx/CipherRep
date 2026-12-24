@@ -12,12 +12,13 @@ Files:
 - `targets/*.md` tables: one row per operation; the row status and blockers must match the contract (after `targetOverrides`).
 - `tests/test_validate_sdk_contracts.py`: regression tests for the validator (mutation tests on a copy). Run with `python3 -I sdk/contracts/tests/test_validate_sdk_contracts.py`.
 - `../../tools/validate_sdk_contracts.py`: checks the contract, error references, blocked items and target coverage.
+- `../../tools/check_contract_parity.py`: compares `symbols` and `helperSymbols` with the public names in each binding's source, in both directions, and the refapp contract version label with `contractVersion`.
 
 ## Architecture
 
 The [Rust facade](../../crates/cipherrep-sdk) is the public reference implementation for noncryptographic behavior. Bindings delegate to that facade directly or through the C ABI. Independent evaluators serve the conformance suite.
 
-- The **C ABI** is the portable base. Python and Go bind to it. Python uses a C-ABI-backed extension; Go uses cgo over the C ABI.
+- The **C ABI** is the portable base. Python and Go bind to it. Python uses a `ctypes` loader; Go uses cgo.
 - **WASM/TypeScript** uses a generated WebAssembly binding over the Rust facade under [ADR-0011](../../docs/adr/0011-rust-wasm-binding.md).
 - **Rust** is the reference crate that exposes the core API directly.
 - **EVM verifier** is an optional interface stub only. It is blocked until D3 selects a suite that is verifiable on-chain.
@@ -68,13 +69,31 @@ Every operation carries the eight `crEng002` fields that CR-ENG-002 requires for
 
 Error categories follow the CR-ENG-002 category names. The assignment of a category to each error code is an SDK proposal (`categoryStatus: PROVISIONAL`). CR-ENG-002 gives the category names only and no code-to-category table.
 
+## Gate status
+
+`CONTINUE` means that a gate did not reject and that later checks are pending. It is listed in `errorModel.gateStatuses`, separate from the five `verifierStatuses`, and never authorizes a claim. The result types of the gate operations use it in place of `VALID`.
+
+## Known shape divergences
+
+Contract 0.2.0 adds operations and optional fields only. Three original operations still describe a shape that no binding implements. Changing them is a type shape change (`versioning.major`) and is open for the sdk-maintainers.
+
+| Operation | Contract | Implemented |
+|---|---|---|
+| `evaluate_policy` | `PolicyInput` in, `EvaluationResult` out | A client handle, a policy handle and integer ratings in. A `VerificationResult`-like value out, which can be `VALID` with `mock: true`. |
+| `negotiate_version` | `VersionDecision` out | A `VerificationResult`-like value with status `CONTINUE` or `UNSUPPORTED`. Rust, Python, Go and TypeScript also offer a helper that returns a `VersionDecision`. |
+| `conformance_run` | `ConformanceRequest` in, a list of results out | A profile label and one fixture document in, one `ConformanceResult` out. Its status can be `CONTINUE`. |
+
+## Binding symbols
+
+`symbols` maps each operation to the names that implement it per target. `helperSymbols` lists the other public names of a target, such as metadata getters and release functions. `lifecycle_replay` is implemented by the Rust, C, Python, Go and WASM/TypeScript targets. `evaluate_pipeline_with_provenance` is an additive Rust-only helper. The parity check compares names, not parameter or result shapes.
+
 ## Per-target overrides
 
 `targetOverrides` lets one target block an operation that is unblocked in the reference contract. The EVM verifier uses it for every operation, because it is an interface stub blocked by D3. Overrides can only add blockers, never remove them. The target doc table must show the effective status.
 
 ## Stability policy
 
-- **No unstable internal types as public API.** Types from the Rust core that are not listed in `contract.v0.json` are not exported to any binding. Bindings expose only contract types.
+- **No unstable internal types as public API.** Types from the Rust core are not exported to any binding. Bindings expose contract types and the helpers listed in `helperSymbols`.
 - **Semver rules.** Major: changes cryptographic meaning, removes an operation or error code, or changes a type shape. Minor: compatible additions only (new optional fields, new non-critical operations, new codes flagged `proposed`). Patch: documentation and non-behavioral fixes.
 - **Critical fields.** An unknown critical field is rejected with `UNSUPPORTED_CRITICAL_FIELD`; it is never ignored. Version is checked before critical fields.
 - **No global state.** Every operation depends only on its arguments and explicit handles.

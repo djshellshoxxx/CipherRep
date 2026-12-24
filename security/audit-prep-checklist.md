@@ -7,7 +7,9 @@
 **Companion Report:** [audit-wave2-report.md](audit-wave2-report.md)
 
 > [!NOTE]
-> This checklist prepares the CipherRep repository for an external human security and cryptographic audit. Open Wave 2 internal audit findings (`AUD-001` through `AUD-020`) are tracked in [audit-wave2-report.md](audit-wave2-report.md) and should be remediated before freezing a release candidate for external assessors.
+> This checklist prepares the CipherRep repository for an external human security and cryptographic audit. Open Wave 2 internal audit findings (`AUD-001` through `AUD-020`) are tracked in [audit-wave2-report.md](audit-wave2-report.md) and should be remediated before freezing a release candidate for external assessors. That sentence and the tables in sections 4 and 7 describe the baseline; [section 8](#8-status-after-the-baseline-2026-12-24) has the later status.
+>
+> The Wave 2 and Wave 4 reports and the status records in this file are AI-assisted internal reviews. They are not an external audit.
 
 ---
 
@@ -267,3 +269,60 @@ python3 -I tools/selftest_evaluators.py
 | Wave 2 MEDIUM & LOW findings (`AUD-011`–`AUD-020`) triaged / fixed | **OPEN (Wave 3)** | Address or record explicit accepted-risk rationale |
 | Property & FFI negative test coverage expanded (`AUD-018`) | **OPEN (Wave 3)** | Add failing-input tests for double-free, NUL truncation, deep JSON, and simultaneous freshness violations |
 | Formal cryptographic primitives selected (`D1`–`D5`, `B15`) | **OUT OF SCOPE (v0)** | Required before any production or cryptographic-verification audit |
+
+---
+
+## 8. Status after the baseline (2026-12-24)
+
+Checked against commit `4a4942e`. The line counts and results above are for the baseline and are not updated. Details of the fixes are in the [Wave 2 report](audit-wave2-report.md), section 9. A later review found more issues and records their status in the [Wave 4 report](audit-wave4-report.md), section 7. This file does not re-verify the Wave 4 rows.
+
+Runs on 2026-12-24, all passing:
+
+| Command or suite | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 216 passed, 0 failed |
+| `cargo test --locked --all-features` in `experimental/cipherrep-comms` | 101 passed, 0 failed |
+| Python SDK tests | 44 passed |
+| C11 ABI test with `-Wall -Wextra -Werror` | passed |
+| `go test ./...` in `sdk/go/cipherrep` | passed |
+| `sdk.test.mjs` and `parity.test.mjs` after `tools/build_wasm.py` | 26 passed, 0 failed |
+| `web-studio.test.mjs` | 29 passed, 0 failed |
+| `tools/compare_evaluators.py`, `tools/selftest_evaluators.py` | 177 of 177 agree; 0 failures |
+| `tools/validate_schemas.py` and `--selftest`, with `jsonschema` | 0 findings; 37 cases, 0 failed |
+
+Not run here: clippy, `go vet`, the browser test, sanitizers and release IR inspection.
+
+### Wave 2 findings
+
+| ID | Status | Evidence |
+| --- | --- | --- |
+| `AUD-001` | RESOLVED | [test_sdk.py](../sdk/python/cipherrep/test_sdk.py), `test_no_double_free_on_decode_error_aud_001`. |
+| `AUD-002` | RESOLVED | [ratchet_tests.rs](../experimental/cipherrep-comms/tests/ratchet_tests.rs), `tampering_prev_chain_len_on_dh_ratchet_fails_aead_and_preserves_state`. |
+| `AUD-003` | RESOLVED | Entries are boxed in [src/retention.rs](../experimental/cipherrep-comms/src/retention.rs) and [src/ratchet.rs](../experimental/cipherrep-comms/src/ratchet.rs); comms tests pass. Release IR not rechecked. |
+| `AUD-004` | PARTIAL | `zeroize` features are set in [Cargo.toml](../experimental/cipherrep-comms/Cargo.toml). Upstream limits remain, listed in [SECURITY_STATUS.md](../experimental/cipherrep-comms/SECURITY_STATUS.md). |
+| `AUD-005` | RESOLVED | [src/otp.rs](../experimental/cipherrep-comms/src/otp.rs) wraps the pad before any check; `otp_new_error_paths_with_spare_capacity_fail_closed`. |
+| `AUD-006` | RESOLVED | Embedded NUL and invalid UTF-8 cases in [test_c_abi.c](../sdk/c/test_c_abi.c), [test_sdk.py](../sdk/python/cipherrep/test_sdk.py) and [cipherrep_test.go](../sdk/go/cipherrep/cipherrep_test.go). |
+| `AUD-007` | RESOLVED | Size, alignment and limit checks in [lib.rs](../crates/cipherrep-ffi/src/lib.rs); cases in the C, Python and Go tests. Later FFI findings are W4-AUD-004 and W4-AUD-005. |
+| `AUD-008` | RESOLVED | [pipeline.rs](../crates/cipherrep-verifier/src/pipeline.rs), `lifecycle_gate_valid_status_fails_closed_non_overclaim`. |
+| `AUD-009` | RESOLVED | Depth, `-0`, UTF-8 length and surrogate cases in [sdk.test.mjs](../sdk/wasm-ts/test/sdk.test.mjs). The package now runs the Rust core through WASM. |
+| `AUD-010` | RESOLVED | [compare_evaluators.py](../tools/compare_evaluators.py) agrees on 177 of 177 fixtures; [selftest_evaluators.py](../tools/selftest_evaluators.py) has the parity cases. |
+| `AUD-011` | RESOLVED | `SecretKey::try_new_with` and zeroizing nonces in [src/aead.rs](../experimental/cipherrep-comms/src/aead.rs). Release IR not rechecked. |
+| `AUD-012` | RESOLVED | `pad_to_block` returns `PlaintextBuf` ([src/aead.rs](../experimental/cipherrep-comms/src/aead.rs)); fixed-size `NonceBytes` ([src/ratchet.rs](../experimental/cipherrep-comms/src/ratchet.rs)). |
+| `AUD-013` | RESOLVED | `static_psk_session_rejects_self_reflection_and_preserves_recv_counter` in [ratchet_tests.rs](../experimental/cipherrep-comms/tests/ratchet_tests.rs). |
+| `AUD-014` | RESOLVED | Widened expiry arithmetic and the `now < sent_at` rejection in [src/retention.rs](../experimental/cipherrep-comms/src/retention.rs); comms tests pass. |
+| `AUD-015` | RESOLVED | B15 machines return `CAPABILITY_UNAVAILABLE` ([lifecycle.rs](../crates/cipherrep-sdk/src/lifecycle.rs)); cases in [test_sdk.py](../sdk/python/cipherrep/test_sdk.py). |
+| `AUD-016` | RESOLVED | `AUD-016` cases in [web-studio.test.mjs](../apps/refapp-web/tests/web-studio.test.mjs). |
+| `AUD-017` | RESOLVED | Set-based duplicate check in the [SDK parser](../crates/cipherrep-sdk/src/json.rs), which the reference CLI shares, and in the [conformance parser](../crates/cipherrep-conformance/src/json.rs); 2,000-key test. |
+| `AUD-018` | RESOLVED | Outcomes are asserted in [model.rs](../crates/cipherrep-lifecycle/tests/model.rs) (with a retention model), [property.rs](../crates/cipherrep-verifier/tests/property.rs) and [fuzz_parser.rs](../crates/cipherrep-conformance/tests/fuzz_parser.rs) (independent freshness faults). |
+| `AUD-019` | RESOLVED | Redacted `Debug` in [types.rs](../crates/cipherrep-sdk/src/types.rs); `debug_formatting_redacts_raw_bytes_on_policy_document_and_presentation_input`. |
+| `AUD-020` | DOCUMENTED, code trade-off kept | Described in [SECURITY_STATUS.md](../experimental/cipherrep-comms/SECURITY_STATUS.md). |
+
+### Section 7 rows
+
+| Checklist item | Status |
+| --- | --- |
+| `tools/validate_schemas.py` with `jsonschema` | DONE. Passed here; CI runs it ([docs validation](../.github/workflows/docs-validation.yml)). |
+| CRITICAL and HIGH findings (`AUD-001` to `AUD-010`) | DONE except `AUD-004`, which is PARTIAL. |
+| MEDIUM and LOW findings (`AUD-011` to `AUD-020`) | DONE. `AUD-020` is documented and not changed in code. |
+| Negative test coverage (`AUD-018`) | DONE for double-free, NUL truncation, deep JSON and combined freshness faults. |
+| Primitives (`D1` to `D5`, `B15`) | Unchanged. Open and out of scope. |

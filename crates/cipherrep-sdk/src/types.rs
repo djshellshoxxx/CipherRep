@@ -5,6 +5,7 @@
 //! never re-exported.
 
 use crate::error::{SdkErrorCode, VerifierStatus};
+use crate::limits::cost;
 
 /// Explicit deployment-defined resource bounds (`contract.v0.json#ResourceLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +233,18 @@ pub struct PresentedBindingInput {
     pub audience_id: String,
 }
 
+/// Answer of a [`ReplayStore`] to a single challenge lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReplayLookup {
+    /// The challenge has not been accepted before.
+    Unseen,
+    /// The challenge was already accepted.
+    Seen,
+    /// The store could not answer. The operation returns no verdict.
+    Unavailable,
+}
+
 /// Caller-supplied read-only challenge replay store for [`crate::check_freshness`].
 ///
 /// The SDK holds no global state; recording accepted challenges is the caller's job.
@@ -239,10 +252,35 @@ pub trait ReplayStore {
     /// True if `challenge_id` has already been accepted by this verifier.
     fn has_seen(&self, challenge_id: &str) -> bool;
 
+    /// Look up `challenge_id`. Stores that can fail override this and return
+    /// [`ReplayLookup::Unavailable`]; the SDK calls this method, not [`Self::has_seen`].
+    fn lookup(&self, challenge_id: &str) -> ReplayLookup {
+        if self.has_seen(challenge_id) {
+            ReplayLookup::Seen
+        } else {
+            ReplayLookup::Unseen
+        }
+    }
+
+    /// True if the store holds an entry that is not a challenge identifier (an empty
+    /// string). Checks then return `INVALID / INVALID_ENCODING`.
+    fn has_malformed_entry(&self) -> bool {
+        false
+    }
+
     /// Optional known count of seen challenges for [`ResourceLimits::max_list_length`] enforcement.
     ///
     /// In-memory list stores ([`SliceReplayStore`], [`VecReplayStore`]) report `Some(len)`.
     fn seen_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// Optional byte-budget cost of the seen challenges for
+    /// [`ResourceLimits::max_input_bytes`] enforcement: the sum of each entry's UTF-8
+    /// length, an empty entry counting as one byte.
+    ///
+    /// In-memory list stores report `Some`; a store returning `None` is not charged.
+    fn seen_bytes(&self) -> Option<usize> {
         None
     }
 }
@@ -259,6 +297,14 @@ impl ReplayStore for SliceReplayStore<'_> {
     fn seen_len(&self) -> Option<usize> {
         Some(self.0.len())
     }
+
+    fn seen_bytes(&self) -> Option<usize> {
+        Some(total_cost(self.0.iter().copied()))
+    }
+
+    fn has_malformed_entry(&self) -> bool {
+        self.0.iter().any(|entry| entry.is_empty())
+    }
 }
 
 /// Owned vector-backed [`ReplayStore`].
@@ -273,6 +319,18 @@ impl ReplayStore for VecReplayStore {
     fn seen_len(&self) -> Option<usize> {
         Some(self.0.len())
     }
+
+    fn seen_bytes(&self) -> Option<usize> {
+        Some(total_cost(self.0.iter().map(String::as_str)))
+    }
+
+    fn has_malformed_entry(&self) -> bool {
+        self.0.iter().any(String::is_empty)
+    }
+}
+
+fn total_cost<'a>(entries: impl Iterator<Item = &'a str>) -> usize {
+    entries.map(cost).fold(0, usize::saturating_add)
 }
 
 /// Presentation timing and challenge fields checked by [`crate::check_freshness`].

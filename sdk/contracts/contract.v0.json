@@ -1,6 +1,6 @@
 {
   "contractId": "cipherrep.sdk",
-  "contractVersion": "0.1.0",
+  "contractVersion": "0.2.0",
   "maturity": "CONTRACT-ONLY",
   "normativeStatus": "PROVISIONAL: draft API contract with noncryptographic reference bindings; not a normative wire or cryptographic specification",
   "sourceSpecs": [
@@ -64,9 +64,10 @@
       "errors": [
         "INVALID_ENCODING",
         "UNSUPPORTED_VERSION",
-        "UNSUPPORTED_CRITICAL_FIELD"
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "INVALID_INPUT"
       ],
-      "notes": "Exact major match only; version checked before critical fields (spec/versioning-and-compatibility.md). Multi-major negotiation undecided.",
+      "notes": "Exact major match only; version checked before critical fields (spec/versioning-and-compatibility.md). Multi-major negotiation undecided. Implemented shape differs: the result is a VerificationResult-like value with status CONTINUE or UNSUPPORTED, not a VersionDecision (README, known shape divergences).",
       "crEng002": {
         "preconditions": "handle is live; claim has major, minor and criticalFields.",
         "cancellation": "Synchronous; not cancellable.",
@@ -126,9 +127,10 @@
       "errors": [
         "INVALID_INPUT",
         "POLICY_MISMATCH",
-        "UNSUPPORTED_CRITICAL_FIELD"
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "INVALID_ENCODING"
       ],
-      "notes": "Mock noncryptographic evaluation for fixtures; does not verify proofs or signatures.",
+      "notes": "Mock noncryptographic evaluation for fixtures; does not verify proofs or signatures. Implemented shape differs: the input is a list of integer ratings, not a PolicyInput, and the result can be VALID with mock=true (README, known shape divergences).",
       "crEng002": {
         "preconditions": "policyHandle is live; input fields present.",
         "cancellation": "Synchronous; not cancellable.",
@@ -240,9 +242,11 @@
       "errors": [
         "INVALID_TRANSITION",
         "INVALID_INPUT",
-        "AUTHORIZATION_ALREADY_CONSUMED"
+        "INVALID_ENCODING",
+        "AUTHORIZATION_ALREADY_CONSUMED",
+        "CAPABILITY_UNAVAILABLE"
       ],
-      "notes": "Transitions must be explicit (spec/lifecycle-contracts.md). An authorization MUST NOT be consumed twice within its defined scope (spec/lifecycle-contracts.md, Authorization); a second consume is rejected with AUTHORIZATION_ALREADY_CONSUMED. Snapshot governance undecided.",
+      "notes": "Transitions must be explicit (spec/lifecycle-contracts.md). An authorization MUST NOT be consumed twice within its defined scope (spec/lifecycle-contracts.md, Authorization); a second consume is rejected with AUTHORIZATION_ALREADY_CONSUMED. Snapshot governance undecided. The snapshot and presentation machines return CAPABILITY_UNAVAILABLE pending B15 (spec/schemas/registry/state-machines.v0.json).",
       "crEng002": {
         "preconditions": "handle is live; event.machine is one of the four lifecycle machines; currentState belongs to that machine.",
         "cancellation": "Synchronous; not cancellable.",
@@ -294,9 +298,10 @@
       },
       "errors": [
         "INVALID_INPUT",
-        "CAPABILITY_UNAVAILABLE"
+        "CAPABILITY_UNAVAILABLE",
+        "INVALID_ENCODING"
       ],
-      "notes": "Each target must report the same status and reason as the Rust reference runner for every fixture.",
+      "notes": "Each target must report the same status and reason as the Rust reference runner for every fixture. Implemented shape differs: the input is a profile label and one fixture document, and the output is one ConformanceResult (README, known shape divergences).",
       "crEng002": {
         "preconditions": "handle is live; fixtureSet names a known fixture set; target is a target enum value.",
         "cancellation": "UNDECIDED [owner: sdk-maintainers]: cancellation of long fixture runs.",
@@ -307,8 +312,544 @@
         "retrySemantics": "Deterministic for identical fixtureSet and target.",
         "unknownOutcomeRecovery": "Not applicable: no state change."
       }
+    },
+    {
+      "id": "check_policy_binding",
+      "purpose": "Check a presented binding against a loaded policy.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "presented": "ref:PresentedBinding"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "UNSUPPORTED_SUITE",
+        "POLICY_MISMATCH",
+        "AUDIENCE_MISMATCH"
+      ],
+      "notes": "A pass is CONTINUE.",
+      "crEng002": {
+        "preconditions": "handles are live; presented has four string fields.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "The four identifiers together are bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "check_freshness",
+      "purpose": "Check a presentation window, snapshot age and replay against caller-supplied time and seen challenges.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "presentation": "ref:FreshnessPresentation",
+        "now": "integer",
+        "seenChallenges": "list:string"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "NOT_YET_VALID",
+        "EXPIRED_PRESENTATION",
+        "STALE_SNAPSHOT",
+        "REPLAYED_CHALLENGE",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. Clock-skew tolerance is undecided. CAPABILITY_UNAVAILABLE reports a Rust replay store that cannot answer. No freshness claim is made (D5).",
+      "crEng002": {
+        "preconditions": "handles are live; now is caller-supplied; the caller records accepted challenges (OD-C4, OD-C5 open).",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "seenChallenges bounded by ResourceLimits.maxListLength; challengeId and seen challenge bytes together by maxInputBytes.",
+        "sideEffects": "None. Reads no clock or environment; seen challenges are supplied by the caller.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_pipeline",
+      "purpose": "Run the noncryptographic gate sequence over one input.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "input": "ref:PipelineInput",
+        "seenChallenges": "list:string"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "UNSUPPORTED_VERSION",
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "UNSUPPORTED_SUITE",
+        "POLICY_MISMATCH",
+        "AUDIENCE_MISMATCH",
+        "NOT_YET_VALID",
+        "EXPIRED_PRESENTATION",
+        "STALE_SNAPSHOT",
+        "REPLAYED_CHALLENGE",
+        "INVALID_TRANSITION",
+        "DUPLICATE_AUTHORIZATION",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. Rating provenance is not checked. The lifecycle gate does not judge whether a final state is eligible.",
+      "crEng002": {
+        "preconditions": "handles are live; the caller supplies now and seenChallenges; snapshot and presentation traces are blocked (B15).",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "criticalFields, lifecycleTraces, all trace events together, ratings and seenChallenges bounded by ResourceLimits.maxListLength; caller strings together by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_retention",
+      "purpose": "Evaluate message expiry and evidence retention rules.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "input": "ref:RetentionInput"
+      },
+      "outputs": {
+        "result": "ref:RetentionResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "POLICY_MISMATCH",
+        "INVALID_TRANSITION"
+      ],
+      "notes": "A pass is CONTINUE. A local model only; nothing is deleted or stored.",
+      "crEng002": {
+        "preconditions": "handle is live; integers are in the safe range.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "recordClass and requestedAction bytes bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_diversity",
+      "purpose": "Compute candidate relationship-diversity metrics and native-issuance eligibility.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "contributions": "list:ref:DiversityContribution",
+        "policy": "ref:DiversityPolicy"
+      },
+      "outputs": {
+        "result": "ref:DiversityResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_ELIGIBILITY",
+        "POLICY_MISMATCH"
+      ],
+      "notes": "A pass is CONTINUE. The metrics are candidates and are not fraud probabilities.",
+      "crEng002": {
+        "preconditions": "handle is live; candidate policy thresholds are caller-supplied.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "contributions bounded by ResourceLimits.maxListLength; counterpartyId and provenance bytes by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "lifecycle_replay",
+      "purpose": "Replay a list of lifecycle events from a machine's initial state.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "machine": "enum:authorization|contribution|snapshot|presentation",
+        "events": "list:string"
+      },
+      "outputs": {
+        "result": "ref:LifecycleReplayResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_TRANSITION",
+        "DUPLICATE_AUTHORIZATION",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. The snapshot and presentation machines return CAPABILITY_UNAVAILABLE pending B15.",
+      "crEng002": {
+        "preconditions": "handle is live; machine is one of the four lifecycle machines.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "events bounded by ResourceLimits.maxListLength; the machine label and events together by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
     }
   ],
+  "symbols": {
+    "init": {
+      "rust": [
+        "init"
+      ],
+      "c-abi": [
+        "cr_init"
+      ],
+      "python": [
+        "init"
+      ],
+      "go": [
+        "Init"
+      ],
+      "wasm-typescript": [
+        "init"
+      ]
+    },
+    "negotiate_version": {
+      "rust": [
+        "negotiate_version"
+      ],
+      "c-abi": [
+        "cr_negotiate_version",
+        "cr_negotiate_version_ex"
+      ],
+      "python": [
+        "negotiate_version"
+      ],
+      "go": [
+        "NegotiateVersion"
+      ],
+      "wasm-typescript": [
+        "negotiateVersion"
+      ]
+    },
+    "load_policy": {
+      "rust": [
+        "load_policy"
+      ],
+      "c-abi": [
+        "cr_policy_load"
+      ],
+      "python": [
+        "load_policy"
+      ],
+      "go": [
+        "LoadPolicy"
+      ],
+      "wasm-typescript": [
+        "loadPolicy"
+      ]
+    },
+    "evaluate_policy": {
+      "rust": [
+        "evaluate_policy"
+      ],
+      "c-abi": [
+        "cr_evaluate_policy",
+        "cr_evaluate_policy_ex"
+      ],
+      "python": [
+        "evaluate_policy"
+      ],
+      "go": [
+        "EvaluatePolicy"
+      ],
+      "wasm-typescript": [
+        "evaluatePolicy"
+      ]
+    },
+    "verify_presentation": {
+      "rust": [
+        "verify_presentation"
+      ],
+      "c-abi": [
+        "cr_verify_presentation"
+      ],
+      "python": [
+        "verify_presentation"
+      ],
+      "go": [
+        "VerifyPresentation"
+      ],
+      "wasm-typescript": [
+        "verifyPresentation"
+      ],
+      "evm": [
+        "verifyPresentation"
+      ]
+    },
+    "validate_credential": {
+      "rust": [
+        "validate_credential"
+      ],
+      "c-abi": [
+        "cr_validate_credential"
+      ],
+      "python": [
+        "validate_credential"
+      ],
+      "go": [
+        "ValidateCredential"
+      ],
+      "wasm-typescript": [
+        "validateCredential"
+      ],
+      "evm": [
+        "validateCredential"
+      ]
+    },
+    "lifecycle_apply_event": {
+      "rust": [
+        "lifecycle_apply_event"
+      ],
+      "c-abi": [
+        "cr_lifecycle_apply_event"
+      ],
+      "python": [
+        "lifecycle_apply_event"
+      ],
+      "go": [
+        "LifecycleApplyEvent"
+      ],
+      "wasm-typescript": [
+        "lifecycleApplyEvent"
+      ]
+    },
+    "handle_release": {
+      "rust": [
+        "handle_release"
+      ],
+      "c-abi": [
+        "cr_handle_free"
+      ],
+      "python": [
+        "handle_release"
+      ],
+      "go": [
+        "HandleRelease"
+      ],
+      "wasm-typescript": [
+        "handleRelease"
+      ]
+    },
+    "conformance_run": {
+      "rust": [
+        "conformance_run"
+      ],
+      "c-abi": [
+        "cr_conformance_run"
+      ],
+      "python": [
+        "conformance_run"
+      ],
+      "go": [
+        "ConformanceRun"
+      ],
+      "wasm-typescript": [
+        "conformanceRun"
+      ]
+    },
+    "check_policy_binding": {
+      "rust": [
+        "check_policy_binding"
+      ],
+      "c-abi": [
+        "cr_check_policy_binding",
+        "cr_check_policy_binding_ex"
+      ],
+      "python": [
+        "check_policy_binding"
+      ],
+      "go": [
+        "CheckPolicyBinding"
+      ],
+      "wasm-typescript": [
+        "checkPolicyBinding"
+      ]
+    },
+    "check_freshness": {
+      "rust": [
+        "check_freshness"
+      ],
+      "c-abi": [
+        "cr_check_freshness",
+        "cr_check_freshness_ex"
+      ],
+      "python": [
+        "check_freshness"
+      ],
+      "go": [
+        "CheckFreshness"
+      ],
+      "wasm-typescript": [
+        "checkFreshness"
+      ]
+    },
+    "evaluate_pipeline": {
+      "rust": [
+        "evaluate_pipeline"
+      ],
+      "c-abi": [
+        "cr_evaluate_pipeline",
+        "cr_evaluate_pipeline_ex"
+      ],
+      "python": [
+        "evaluate_pipeline"
+      ],
+      "go": [
+        "EvaluatePipeline"
+      ],
+      "wasm-typescript": [
+        "evaluatePipeline"
+      ]
+    },
+    "evaluate_retention": {
+      "rust": [
+        "evaluate_retention"
+      ],
+      "c-abi": [
+        "cr_evaluate_retention"
+      ],
+      "python": [
+        "evaluate_retention"
+      ],
+      "go": [
+        "EvaluateRetention"
+      ],
+      "wasm-typescript": [
+        "evaluateRetention"
+      ]
+    },
+    "evaluate_diversity": {
+      "rust": [
+        "evaluate_diversity"
+      ],
+      "c-abi": [
+        "cr_evaluate_diversity"
+      ],
+      "python": [
+        "evaluate_diversity"
+      ],
+      "go": [
+        "EvaluateDiversity"
+      ],
+      "wasm-typescript": [
+        "evaluateDiversity"
+      ]
+    },
+    "lifecycle_replay": {
+      "rust": [
+        "lifecycle_replay"
+      ],
+      "c-abi": [
+        "cr_lifecycle_replay"
+      ],
+      "python": [
+        "lifecycle_replay"
+      ],
+      "go": [
+        "LifecycleReplay"
+      ],
+      "wasm-typescript": [
+        "lifecycleReplay"
+      ]
+    }
+  },
+  "helperSymbols": {
+    "rust": [
+      "policy_release",
+      "negotiate_version_claim",
+      "load_policy_document",
+      "conformance_run_bytes",
+      "evaluate_pipeline_with_provenance",
+      "is_safe_int"
+    ],
+    "c-abi": [
+      "cr_abi_version",
+      "cr_policy_id",
+      "cr_policy_domain_id",
+      "cr_policy_audience_id",
+      "cr_policy_allowed_suite",
+      "cr_policy_info",
+      "cr_client_info",
+      "cr_client_capability",
+      "cr_policy_free",
+      "cr_error_code_str",
+      "cr_error_category",
+      "cr_status_str",
+      "cr_free_buffer"
+    ],
+    "python": [
+      "negotiate_version_claim"
+    ],
+    "go": [
+      "NegotiateVersionClaim",
+      "Error",
+      "Unwrap",
+      "AuthorizesClaim",
+      "String",
+      "GoString",
+      "Close",
+      "SupportedMajor",
+      "Limits",
+      "Capabilities",
+      "PolicyID",
+      "DomainID",
+      "AudienceID",
+      "AllowedSuites",
+      "Threshold",
+      "MinimumCount",
+      "MaxSnapshotAge"
+    ],
+    "wasm-typescript": [
+      "loadWasm",
+      "wasmBackend",
+      "negotiateVersionClaim",
+      "parseStrictIJson"
+    ]
+  },
   "types": {
     "InitConfig": {
       "description": "Explicit verifier configuration. No defaults are read from environment or globals.",
@@ -324,6 +865,10 @@
         "limits": {
           "type": "ref:ResourceLimits",
           "required": true
+        },
+        "knownCriticalFields": {
+          "type": "list:string",
+          "required": false
         }
       }
     },
@@ -484,6 +1029,10 @@
         "checksPassed": {
           "type": "list:string",
           "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": false
         }
       }
     },
@@ -540,6 +1089,267 @@
         "reason": {
           "type": "string?",
           "required": false
+        },
+        "finalState": {
+          "type": "string?",
+          "required": false
+        }
+      }
+    },
+    "GateResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "policyId": {
+          "type": "string?",
+          "required": false
+        },
+        "checksPassed": {
+          "type": "list:string",
+          "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "PresentedBinding": {
+      "fields": {
+        "policyId": {
+          "type": "string",
+          "required": true
+        },
+        "domainId": {
+          "type": "string",
+          "required": true
+        },
+        "suiteId": {
+          "type": "string",
+          "required": true
+        },
+        "audienceId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "FreshnessPresentation": {
+      "fields": {
+        "issuedAt": {
+          "type": "integer",
+          "required": true
+        },
+        "expiresAt": {
+          "type": "integer",
+          "required": true
+        },
+        "snapshotTime": {
+          "type": "integer",
+          "required": true
+        },
+        "challengeId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "LifecycleTrace": {
+      "fields": {
+        "machine": {
+          "type": "enum:authorization|contribution|snapshot|presentation",
+          "required": true
+        },
+        "events": {
+          "type": "list:string",
+          "required": true
+        }
+      }
+    },
+    "PipelineInput": {
+      "fields": {
+        "version": {
+          "type": "ref:VersionClaim",
+          "required": true
+        },
+        "presentedBinding": {
+          "type": "ref:PresentedBinding",
+          "required": true
+        },
+        "presentation": {
+          "type": "ref:FreshnessPresentation",
+          "required": true
+        },
+        "now": {
+          "type": "integer",
+          "required": true
+        },
+        "lifecycleTraces": {
+          "type": "list:ref:LifecycleTrace",
+          "required": false
+        },
+        "ratings": {
+          "type": "list:integer",
+          "required": true
+        }
+      }
+    },
+    "RetentionPolicy": {
+      "fields": {
+        "mode": {
+          "type": "enum:no_expiry|after_send|after_read",
+          "required": true
+        },
+        "ttl": {
+          "type": "integer",
+          "required": false
+        }
+      }
+    },
+    "RetentionInput": {
+      "fields": {
+        "recordClass": {
+          "type": "enum:conversational_message|reputation_evidence",
+          "required": true
+        },
+        "policy": {
+          "type": "ref:RetentionPolicy",
+          "required": true
+        },
+        "sentAt": {
+          "type": "integer",
+          "required": true
+        },
+        "readAt": {
+          "type": "integer",
+          "required": false
+        },
+        "now": {
+          "type": "integer",
+          "required": true
+        },
+        "requestedAction": {
+          "type": "enum:evaluate|purge",
+          "required": true
+        }
+      }
+    },
+    "RetentionResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "state": {
+          "type": "string?",
+          "required": false
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      },
+      "description": "state is retained, expired_purge_eligible or purged."
+    },
+    "DiversityContribution": {
+      "fields": {
+        "counterpartyId": {
+          "type": "string",
+          "required": true
+        },
+        "rating": {
+          "type": "integer",
+          "required": true
+        },
+        "provenance": {
+          "type": "enum:native|imported|legacy|external|wrapped",
+          "required": true
+        }
+      }
+    },
+    "DiversityPolicy": {
+      "fields": {
+        "minUniqueCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "repeatK": {
+          "type": "integer",
+          "required": true
+        },
+        "minRepeatCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "perCounterpartyCap": {
+          "type": "integer",
+          "required": true
+        },
+        "minSaturatedDepth": {
+          "type": "integer",
+          "required": true
+        },
+        "minTotalRatings": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    },
+    "DiversityResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "uniqueCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "repeatCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "saturatedDepth": {
+          "type": "integer",
+          "required": true
+        },
+        "totalRatings": {
+          "type": "integer",
+          "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "LifecycleReplayResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "finalState": {
+          "type": "string?",
+          "required": false
         }
       }
     }
@@ -559,6 +1369,9 @@
       "UNSUPPORTED",
       "STALE",
       "INDETERMINATE"
+    ],
+    "gateStatuses": [
+      "CONTINUE"
     ],
     "codes": [
       {
@@ -773,9 +1586,9 @@
     "cAbi": {
       "outBuffers": "Caller-allocated out buffers with capacity in and length out; or library-allocated buffers released only by the matching explicit free function. Each function documents which applies.",
       "handles": "Opaque handles only; no struct layout is exposed. Handle use after free is undefined behavior at the ABI level and must be rejected by the Rust core where detectable.",
-      "errorStrings": "No secret material in error text. Error details are copied into caller-owned buffers."
+      "errorStrings": "No secret material in error text. The only error text is the static code, category and status labels owned by the library."
     },
-    "threadSafety": "Each handle is not thread-safe unless a target document says otherwise. Shared immutable policy handles may be read concurrently. No implicit locking is promised.",
+    "threadSafety": "PROVISIONAL. Operations only read handles, so calls may run concurrently on one client or one policy, each with its own outputs, where the target document says so. Release must not overlap a use of the same handle: a C ABI caller must ensure this, and a binding that enforces it says so in its target document. No implicit locking is promised at the C ABI.",
     "globalState": "None. No process-wide initialization, registries or caches; every operation depends only on its arguments and explicit handles.",
     "zeroization": {
       "status": "blocked",
@@ -902,6 +1715,48 @@
         "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
       },
       "handle_release": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "check_policy_binding": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "check_freshness": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_pipeline": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_retention": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_diversity": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "lifecycle_replay": {
         "status": "blocked",
         "blockedBy": [
           "D3"

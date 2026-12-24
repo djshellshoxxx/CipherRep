@@ -55,6 +55,14 @@ fn help_version_and_onboarding_start_with_mock_banner() {
         assert!(out.status.success(), "{flag} failed");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(stdout.lines().next(), Some(MOCK_BANNER), "{flag}");
+        if flag.contains('h') {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|l| l == "  onboarding [--json] [--out FILE]"),
+                "help lost its indentation: {stdout}"
+            );
+        }
     }
 
     let onboard_h = run_cli(&["onboarding"]);
@@ -418,6 +426,44 @@ fn cli_exits_nonzero_on_malformed_inputs_and_bad_arguments() {
     assert!(!out.status.success());
 }
 
+// apps/refapp-web's tests require the Studio export to equal this sample byte for byte.
+#[test]
+fn cli_verify_bundle_accepts_the_web_studio_export() {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/studio-export.sample.json");
+    let out = run_cli(&[
+        "verify-bundle",
+        "--input",
+        sample.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "verify-bundle rejected the Web Studio export: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["summary"]["bundle_kind"], "batch");
+    assert_eq!(v["summary"]["item_count"], 25);
+}
+
+#[test]
+fn cli_verify_bundle_rejects_a_studio_export_that_claims_authorization() {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/studio-export.sample.json");
+    let genuine = fs::read_to_string(sample).unwrap();
+    let marker = "\"authorizesClaim\": false";
+    assert!(genuine.contains(marker));
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("cipherrep-refapp-cli-claim-{pid}-{seq}.json"));
+    for forged in ["true", "\"false\"", "null", "0"] {
+        let text = genuine.replacen(marker, &format!("\"authorizesClaim\": {forged}"), 1);
+        fs::write(&path, text).unwrap();
+        let out = run_cli(&["verify-bundle", "--input", path.to_str().unwrap(), "--json"]);
+        assert_eq!(out.status.code(), Some(3), "authorizesClaim: {forged}");
+    }
+    fs::remove_file(&path).unwrap();
+}
+
 #[test]
 fn cli_export_all_scenarios_and_verify_bundle_roundtrip_and_tamper_rejection() {
     let fdir = fixtures_dir();
@@ -556,7 +602,7 @@ fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
     assert!(human.status.success());
     let h_str = String::from_utf8(human.stdout).unwrap();
     assert_eq!(h_str.lines().next(), Some(MOCK_BANNER));
-    assert!(h_str.contains("sdk_contract_version: 0.0.0-provisional"));
+    assert!(h_str.contains("sdk_contract_version: 0.2.0"));
     assert!(h_str.contains("network: false"));
     assert!(h_str.contains("ambient_clock: false"));
     assert!(h_str.contains("ambient_env: false"));
@@ -576,7 +622,7 @@ fn cli_doctor_reports_mock_posture_zero_ambient_capabilities_and_open_gates() {
     assert!(v["status"].is_null());
     assert_eq!(v["summary"]["mode"], "MOCK");
     assert_eq!(v["summary"]["crypto"], "none");
-    assert_eq!(v["summary"]["sdk_contract_version"], "0.0.0-provisional");
+    assert_eq!(v["summary"]["sdk_contract_version"], "0.2.0");
     assert_eq!(v["summary"]["capabilities"]["network"], false);
     assert_eq!(v["summary"]["capabilities"]["ambient_clock"], false);
     assert_eq!(v["summary"]["capabilities"]["ambient_env"], false);
@@ -643,5 +689,156 @@ fn cli_rejects_oversized_input_files_fail_closed_w4_aud_013() {
     assert!(
         chk_stderr.contains("exceeds maximum allowed input size"),
         "expected bounded-read size error for check, got: {chk_stderr}"
+    );
+}
+
+// Runs the README's `check` and `pipeline` examples as written, from the repository root.
+#[test]
+fn documented_check_and_pipeline_commands_run_as_written() {
+    const PREFIX: &str = "cargo run -q -p cipherrep-refapp -- ";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = fs::read_to_string(root.join("crates/cipherrep-refapp/README.md")).unwrap();
+    let help = String::from_utf8(run_cli(&["--help"]).stdout).unwrap();
+    let documented: Vec<&str> = readme
+        .lines()
+        .filter_map(|l| l.strip_prefix(PREFIX))
+        .filter(|l| l.starts_with("check ") || l.starts_with("pipeline "))
+        .collect();
+    assert_eq!(
+        documented,
+        [
+            "check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json",
+            "pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json",
+        ]
+    );
+    for (command, gate) in documented
+        .iter()
+        .zip(["arithmetic_gate: PASS", "pipeline_gate: CONTINUE"])
+    {
+        assert!(
+            help.contains(&format!("cipherrep-refapp {command}\n")),
+            "--help does not show `{command}`"
+        );
+        let out = bin()
+            .args(command.split_whitespace())
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains(gate), "{command}: {stdout}");
+    }
+}
+
+/// A pipe whose reader is already gone, so the first write fails.
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+#[test]
+fn cli_stops_quietly_when_the_reader_closed_the_pipe() {
+    let out = bin().arg("doctor").stdout(closed_pipe()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+
+    for (args, code) in [(&["run-scenario"][..], 2), (&["run-fixture", "nope"], 1)] {
+        let status = bin().args(args).stderr(closed_pipe()).status().unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_reports_an_unwritable_stdout_as_an_io_error() {
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+
+    let out = bin().arg("doctor").stdout(full()).output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.lines().next(), Some(MOCK_BANNER));
+    assert!(
+        stderr.contains("error: i/o error: unable to write output"),
+        "{stderr}"
+    );
+
+    let status = bin().arg("run-scenario").stderr(full()).status().unwrap();
+    assert_eq!(status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_handles_arguments_that_are_not_utf8() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let bad = OsStr::from_bytes(b"\xff");
+    let usage: &[&[&OsStr]] = &[
+        &[bad],
+        &["doctor".as_ref(), bad],
+        &["run-scenario".as_ref(), bad],
+        &["pseudonym-preview".as_ref(), "--domain".as_ref(), bad],
+        &["check".as_ref(), "--major".as_ref(), bad],
+    ];
+    for args in usage {
+        let out = bin().args(*args).output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("error: usage error:"), "{stderr}");
+    }
+
+    // File names are not text on Unix, so path arguments are passed through as given.
+    let guard = TempFileGuard::new("non-utf8");
+    let mut name = guard.path().as_os_str().to_owned().into_vec();
+    name.extend_from_slice(b"-\xff.json");
+    let file = TempFileGuard(PathBuf::from(OsString::from_vec(name)));
+    let written = bin()
+        .args([
+            "run-fixture",
+            "arithmetic-spec-pass-1800-of-20",
+            "--json",
+            "--out",
+        ])
+        .arg(file.path())
+        .arg("--fixtures-dir")
+        .arg(fixtures_dir())
+        .output()
+        .unwrap();
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let read = bin()
+        .args(["verify-bundle", "--input"])
+        .arg(file.path())
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+
+    fs::copy(
+        fixtures_dir().join("pipeline/pipe-all-gates-pass-continue.json"),
+        file.path(),
+    )
+    .unwrap();
+    let fixture = bin().arg("run-fixture").arg(file.path()).output().unwrap();
+    assert!(
+        fixture.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixture.stderr)
     );
 }

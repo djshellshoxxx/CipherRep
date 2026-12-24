@@ -1,0 +1,32 @@
+# ciborium comparison oracle for the dCBOR experiment (DR-0006 section 8).
+# Its own `[workspace]`, so the hand-written prototype and the root workspace keep no dependency on it.
+# Qualification status: experimental-unqualified. Owner gate D4 is open and this does not decide it.
+
+[workspace]
+
+[package]
+name = "cipherrep-dcbor-oracle"
+description = "ciborium comparison oracle for the dCBOR experiment (experimental-unqualified, does not decide D4 or DR-0005)."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+# owner has not selected a license
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+ciborium = { version = "=0.2.2", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

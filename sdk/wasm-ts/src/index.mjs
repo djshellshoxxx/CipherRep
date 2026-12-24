@@ -23,8 +23,10 @@ export async function loadWasm({ moduleOrPath } = {}) {
       const binding = await import('../pkg/cipherrep_wasm.js');
       await binding.default(moduleOrPath === undefined ? undefined : { module_or_path: moduleOrPath });
       runtime = binding;
-    } catch {
-      throw sdkError('CAPABILITY_UNAVAILABLE', 'Rust/WASM artifact is unavailable or could not be initialized');
+    } catch (cause) {
+      const error = sdkError('CAPABILITY_UNAVAILABLE', 'Rust/WASM artifact is unavailable or could not be initialized');
+      Object.defineProperty(error, 'cause', { value: cause, writable: true, configurable: true });
+      throw error;
     }
   })();
   try { await loading; } finally { loading = undefined; }
@@ -55,8 +57,12 @@ function translate(action) {
   }
 }
 
+// JSON writes NaN and Infinity as null, which reads as an absent value. No request member is a
+// boolean, so false is refused in every place.
+const refuseNonFinite = (_key, value) => (typeof value === 'number' && !Number.isFinite(value) ? false : value);
+
 function encode(value) {
-  try { return JSON.stringify(value) ?? 'null'; }
+  try { return JSON.stringify(value, refuseNonFinite) ?? 'null'; }
   catch { throw sdkError('INVALID_INPUT', 'request cannot be represented by the binding transport'); }
 }
 
@@ -147,8 +153,15 @@ export function negotiateVersion(handle, major, minor, criticalFields = []) {
   return call(handle, 'negotiateVersion', { major, minor, criticalFields });
 }
 
+const CLAIM_MEMBERS = Object.freeze(['major', 'minor', 'criticalFields']);
+
 export function negotiateVersionClaim(handle, claim) {
   if (!claim || typeof claim !== 'object') throw sdkError('INVALID_INPUT', 'claim must be an object');
+  // Rust never sees the claim object, so a misspelled member is rejected here.
+  // A member set to undefined is absent, as in the JSON transport of other inputs.
+  if (Object.keys(claim).some((key) => !CLAIM_MEMBERS.includes(key) && claim[key] !== undefined)) {
+    throw sdkError('INVALID_ENCODING', 'version claim has an unknown member');
+  }
   const decision = negotiateVersion(handle, claim.major, claim.minor, claim.criticalFields);
   return Object.freeze({ accepted: decision.status === 'CONTINUE', reasonCode: decision.reason });
 }
@@ -173,6 +186,11 @@ export function checkFreshness(handle, policy, presentation, now, seenChallenges
 
 export function lifecycleApplyEvent(handle, event) {
   return call(handle, 'lifecycleApplyEvent', event);
+}
+
+/** Replay events from the machine's initial state; Rust owns states and verdicts. */
+export function lifecycleReplay(handle, machine, events) {
+  return call(handle, 'lifecycleReplay', { machine, events });
 }
 
 export function evaluatePipeline(handle, policy, input, seenChallenges = []) {

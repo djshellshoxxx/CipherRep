@@ -140,7 +140,7 @@ Legend: **Req** = requirement keyword and status. **Outcome** = expected status/
 |---|---|
 | Asset at risk | Build artifacts, cryptographic libraries, parser libraries, test vectors. |
 | Attacker capability assumed | Malicious or vulnerable third-party package; altered build input. |
-| Requirement | **MUST** (PROPOSED): dependencies are declared, pinned and reviewed with SBOM and license review before distribution. **MUST** (PROPOSED): no cryptographic algorithm or library is selected by this document. Source of this requirement: CR-ENG-001 MOD-10 on the PR10 branch (not on main). |
+| Requirement | **MUST** (PROPOSED): dependencies are declared, pinned and reviewed with SBOM and license review before distribution. **MUST** (PROPOSED): no cryptographic algorithm or library is selected by this document. Source of this requirement: [CR-ENG-001](../docs/engineering/CR-ENG-001-modular-portability.md) MOD-10. |
 | Verifier outcome expected | Not a verifier outcome. New code needed (no runtime on main). |
 | Existing fixtures | None. **GAP**. Blocker: **D3** (suite selection), owner license decision (`docs/` and CR-ENG-002 license UNDECIDED, per R3 record). |
 | Residual risk | Unknown vulnerabilities; no test suite proves immunity. |

@@ -1,0 +1,19 @@
+{
+  "fixture_version": "0.1",
+  "fixture_id": "life-unknown-member",
+  "profile": "P05-lifecycle",
+  "kind": "lifecycle-mock",
+  "input": {
+    "machine": "authorization",
+    "events": [
+      "issued",
+      "consumed"
+    ],
+    "epoch": 1
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "notes": "A legal trace with an extra input member. Unknown members fail closed before replay."
+}

@@ -70,6 +70,9 @@ fn ident_list(j: Option<&Json>, absent_is_empty: bool) -> Option<Vec<Identifier<
 #[must_use]
 pub fn r0_arithmetic(input: Option<&Json>) -> Option<Outcome> {
     let input = input?;
+    if !only_keys(input, &["ratings", "threshold", "minimum_count"]) {
+        return None;
+    }
     let Json::Array(items) = input.get("ratings")? else {
         return None;
     };
@@ -93,8 +96,16 @@ pub fn r0_arithmetic(input: Option<&Json>) -> Option<Outcome> {
 #[must_use]
 pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
     let input = input?;
+    if !only_keys(input, &["local", "message"]) {
+        return None;
+    }
     let local = input.get("local")?;
     let message = input.get("message")?;
+    if !(only_keys(local, &["major", "known_critical"])
+        && only_keys(message, &["major", "minor", "critical"]))
+    {
+        return None;
+    }
     let local_major = uint(local.get("major"))?;
     let known = ident_list(local.get("known_critical"), true)?;
     let msg_major = uint(message.get("major"))?;
@@ -109,8 +120,18 @@ pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
 #[must_use]
 pub fn p02_policy_binding(input: Option<&Json>) -> Option<Outcome> {
     let input = input?;
+    if !only_keys(input, &["verifier", "presentation"]) {
+        return None;
+    }
     let v = input.get("verifier")?;
     let p = input.get("presentation")?;
+    if !(only_keys(
+        v,
+        &["policy_id", "domain_id", "allowed_suites", "audience_id"],
+    ) && only_keys(p, &["policy_id", "domain_id", "suite_id", "audience_id"]))
+    {
+        return None;
+    }
     let suites = ident_list(v.get("allowed_suites"), false)?;
     let verifier = VerifierPolicy::new(
         ident(v.get("policy_id"))?,
@@ -140,9 +161,20 @@ impl ChallengeStore for SeenChallenges<'_> {
 #[must_use]
 pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
     let input = input?;
+    if !only_keys(input, &["now", "verifier", "presentation"]) {
+        return None;
+    }
     let now = instant(input.get("now"))?;
     let v = input.get("verifier")?;
     let p = input.get("presentation")?;
+    if !(only_keys(v, &["max_snapshot_age", "seen_challenges"])
+        && only_keys(
+            p,
+            &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
+        ))
+    {
+        return None;
+    }
     let max_age = uint(v.get("max_snapshot_age"))?;
     let seen = ident_list(v.get("seen_challenges"), false)?;
     let presentation = Presentation::new(
@@ -167,6 +199,9 @@ pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
 #[must_use]
 pub fn p05_lifecycle(input: Option<&Json>) -> Option<(Outcome, Option<&'static str>)> {
     let input = input?;
+    if !only_keys(input, &["machine", "events"]) {
+        return None;
+    }
     let Json::Str(machine) = input.get("machine")? else {
         return None;
     };
@@ -518,4 +553,21 @@ pub fn p11_diversity_confidence(input: Option<&Json>) -> Option<Outcome> {
     }
 
     Some(evaluate_diversity(&contributions, &policy).outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_rejects_unknown_member() {
+        let text = |s: &str| Json::Str(s.to_owned());
+        let mut members = vec![
+            ("machine".to_owned(), text("authorization")),
+            ("events".to_owned(), Json::Array(vec![text("issued")])),
+        ];
+        assert!(p05_lifecycle(Some(&Json::Object(members.clone()))).is_some());
+        members.push(("epoch".to_owned(), Json::Int(1)));
+        assert!(p05_lifecycle(Some(&Json::Object(members))).is_none());
+    }
 }

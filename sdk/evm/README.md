@@ -16,3 +16,7 @@ Status: **CONTRACT-ONLY / BLOCKED** (per [targets/evm.md](../contracts/targets/e
 - The interface preserves the five distinct primary verifier statuses (`VALID`, `INVALID`,
   `UNSUPPORTED`, `STALE`, `INDETERMINATE`) so future implementations do not collapse them into
   a single boolean or generic revert.
+- `UNSPECIFIED` comes first so that an unset or default-initialised outcome never reads as
+  `VALID`. It is not a sixth verdict and authorises nothing.
+- [test_interface.py](test_interface.py) checks this ordering against the C header:
+  `python3 -I sdk/evm/test_interface.py`. It reads the source text and does not compile Solidity.

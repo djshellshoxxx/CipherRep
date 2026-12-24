@@ -1,0 +1,66 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-python",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "cipherrep/__init__.py"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-ffi"
+    ],
+    "external": []
+  },
+  "capabilities": [
+    "env",
+    "ffi",
+    "filesystem"
+  ],
+  "targets": [
+    "python",
+    "linux"
+  ],
+  "build": {
+    "command": "python3 -m pip wheel --no-deps --no-index ./sdk/python",
+    "deterministic": false
+  },
+  "test": {
+    "command": "python3 -I -m unittest discover -s sdk/python/cipherrep"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "pyproject.toml",
+      "build_backend/cipherrep_build.py",
+      "cipherrep/__init__.py",
+      "cipherrep/_ffi.py",
+      "cipherrep/py.typed",
+      "cipherrep/README.md",
+      "cipherrep.module.json"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention",
+      "P11-diversity-confidence"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

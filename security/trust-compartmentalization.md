@@ -1,6 +1,6 @@
 # Trust and compartmentalization matrix (PROPOSED)
 
-> **Status:** Planning draft; every rule below is **PROPOSED**. Role set is taken from `spec/protocol.md:13-19` (`spec/trust-model.md:7` asks for trust assumptions per role); `storage providers` and `application operators` are not protocol roles on main and are marked OPTIONAL / UNDECIDED. Software compartments follow CR-SEC-001, which exists only on the PR10 branch and is not present on main; it is referenced by name, not linked. Logical compartments are not isolation boundaries. AI-assisted drafting; not an independent audit.
+> **Status:** Planning draft; every rule below is **PROPOSED**. Role set is taken from `spec/protocol.md:13-19` (`spec/trust-model.md:7` asks for trust assumptions per role); `storage providers` and `application operators` are not protocol roles on main and are marked OPTIONAL / UNDECIDED. Software compartments follow [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md). Logical compartments are not isolation boundaries. AI-assisted drafting; not an independent audit.
 
 ## Related
 
@@ -33,7 +33,7 @@ Gaps in this matrix: storage and operator roles need entries in `spec/trust-mode
 
 ## 2. Least-privilege and compartmentalization rules
 
-Rules are PROPOSED and derive from CR-SEC-001 (PR10 branch) SEC-01 to SEC-14. None is a claim of containment.
+Rules are PROPOSED and derive from CR-SEC-001 SEC-01 to SEC-14. None is a claim of containment.
 
 - **R-C1 Blast radius.** Compromise of one role or compartment must not grant authority over an unrelated role. Example: holder compromise must not grant issuer signing or custodian share access.
 - **R-C2 No hidden admin authority.** No role, operator or service account holds ambient administrator authority over another role's keys, policy or snapshots (SEC-12). Each privileged action names its identity and authorization.

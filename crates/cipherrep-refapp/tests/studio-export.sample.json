@@ -1,0 +1,582 @@
+{
+  "schema": "refapp-mock-v0",
+  "mode": "MOCK",
+  "crypto": "none",
+  "suite_id": null,
+  "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+  "operation": "run-scenario",
+  "scenario_count": 25,
+  "fixture_backed_count": 20,
+  "gap_count": 5,
+  "scenarios": [
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-001",
+      "status": null,
+      "fixture_id": "arithmetic-spec-pass-1800-of-20",
+      "profile": "R0-arithmetic",
+      "arithmetic_gate": "PASS",
+      "blocking_decisions": [
+        "D1",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "checks_passed": [
+        "mock_r0_arithmetic"
+      ],
+      "summary": {
+        "scenario_title": "Threshold met (boundary)",
+        "category": "R0-arithmetic",
+        "policyId": "r0-demo",
+        "authorizesClaim": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-002",
+      "status": "INVALID",
+      "fixture_id": "arithmetic-spec-fail-1799-of-20",
+      "profile": "R0-arithmetic",
+      "reason": "POLICY_MISMATCH",
+      "summary": {
+        "scenario_title": "Threshold not met (one point short)",
+        "category": "R0-arithmetic",
+        "policyId": "r0-demo",
+        "authorizesClaim": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-003",
+      "status": "INVALID",
+      "fixture_id": "arithmetic-min-count-not-met",
+      "profile": "R0-arithmetic",
+      "reason": "POLICY_MISMATCH",
+      "summary": {
+        "scenario_title": "Minimum count not met",
+        "category": "R0-arithmetic",
+        "policyId": "r0-demo",
+        "authorizesClaim": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-004",
+      "status": "INVALID",
+      "fixture_id": "arithmetic-empty-set-fails",
+      "profile": "R0-arithmetic",
+      "reason": "POLICY_MISMATCH",
+      "summary": {
+        "scenario_title": "Empty set",
+        "category": "R0-arithmetic",
+        "policyId": "r0-demo",
+        "authorizesClaim": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-005",
+      "status": "STALE",
+      "fixture_id": "fresh-snapshot-too-old",
+      "profile": "P02-freshness",
+      "reason": "STALE_SNAPSHOT",
+      "summary": {
+        "scenario_title": "Stale snapshot",
+        "category": "P02-freshness"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-006",
+      "status": "STALE",
+      "fixture_id": "fresh-expiry-boundary-expired",
+      "profile": "P02-freshness",
+      "reason": "EXPIRED_PRESENTATION",
+      "summary": {
+        "scenario_title": "Expired presentation",
+        "category": "P02-freshness"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-007",
+      "status": "INVALID",
+      "fixture_id": "fresh-replayed-challenge",
+      "profile": "P02-freshness",
+      "reason": "REPLAYED_CHALLENGE",
+      "summary": {
+        "scenario_title": "Replayed challenge",
+        "category": "P02-freshness"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-008",
+      "status": "INVALID",
+      "fixture_id": "fresh-not-yet-valid",
+      "profile": "P02-freshness",
+      "reason": "NOT_YET_VALID",
+      "summary": {
+        "scenario_title": "Presentation dated in the future",
+        "category": "P02-freshness"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-009",
+      "status": "UNSUPPORTED",
+      "fixture_id": "gate-unknown-major-higher",
+      "profile": "P06-version-gate",
+      "reason": "UNSUPPORTED_VERSION",
+      "summary": {
+        "scenario_title": "Unsupported version, higher major",
+        "category": "P06-version-gate",
+        "accepted": false,
+        "reasonCode": "UNSUPPORTED_VERSION"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-010",
+      "status": "UNSUPPORTED",
+      "fixture_id": "gate-unknown-major-lower-no-downgrade",
+      "profile": "P06-version-gate",
+      "reason": "UNSUPPORTED_VERSION",
+      "summary": {
+        "scenario_title": "Unsupported version, lower major (no downgrade)",
+        "category": "P06-version-gate",
+        "accepted": false,
+        "reasonCode": "UNSUPPORTED_VERSION"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-011",
+      "status": "UNSUPPORTED",
+      "fixture_id": "gate-unknown-critical-field",
+      "profile": "P06-version-gate",
+      "reason": "UNSUPPORTED_CRITICAL_FIELD",
+      "summary": {
+        "scenario_title": "Unknown critical field",
+        "category": "P06-version-gate",
+        "accepted": false,
+        "reasonCode": "UNSUPPORTED_CRITICAL_FIELD"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-012",
+      "status": "UNSUPPORTED",
+      "fixture_id": "policy-suite-not-allowed",
+      "profile": "P02-policy-binding",
+      "reason": "UNSUPPORTED_SUITE",
+      "summary": {
+        "scenario_title": "Unsupported suite",
+        "category": "P02-policy-binding",
+        "policyId": "market-trade-v1"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-013",
+      "status": "INVALID",
+      "fixture_id": "policy-id-mismatch",
+      "profile": "P02-policy-binding",
+      "reason": "POLICY_MISMATCH",
+      "summary": {
+        "scenario_title": "Policy mismatch (policy id)",
+        "category": "P02-policy-binding",
+        "policyId": "market-trade-v1"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-014",
+      "status": "INVALID",
+      "fixture_id": "policy-audience-mismatch",
+      "profile": "P02-policy-binding",
+      "reason": "AUDIENCE_MISMATCH",
+      "summary": {
+        "scenario_title": "Audience mismatch",
+        "category": "P02-policy-binding",
+        "policyId": "market-trade-v1"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-015",
+      "status": null,
+      "fixture_id": "life-auth-issue-revoke",
+      "profile": "P05-lifecycle",
+      "lifecycle_gate": "CONTINUE",
+      "final_state": "revoked",
+      "gap": "GAP-R",
+      "blocking_decisions": [
+        "D5"
+      ],
+      "gate_pending": [
+        "D5-revocation-and-freshness-policy"
+      ],
+      "summary": {
+        "scenario_title": "Authorization issued then revoked",
+        "category": "P05-lifecycle",
+        "nextState": "revoked",
+        "idempotentReplay": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-016",
+      "status": null,
+      "fixture_id": "life-auth-expire-then-revoke",
+      "profile": "P05-lifecycle",
+      "reason": "INVALID_TRANSITION",
+      "lifecycle_gate": "INVALID",
+      "summary": {
+        "scenario_title": "Revoke after expiry is refused",
+        "category": "P05-lifecycle",
+        "sdk_error_alias": null
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-017",
+      "status": null,
+      "fixture_id": "life-auth-double-consume",
+      "profile": "P05-lifecycle",
+      "reason": "DUPLICATE_AUTHORIZATION",
+      "lifecycle_gate": "INVALID",
+      "summary": {
+        "scenario_title": "Authorization consumed twice",
+        "category": "P05-lifecycle",
+        "sdk_error_alias": "AUTHORIZATION_ALREADY_CONSUMED"
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-018",
+      "status": null,
+      "fixture_id": "life-auth-issue-expire",
+      "profile": "P05-lifecycle",
+      "lifecycle_gate": "CONTINUE",
+      "final_state": "expired",
+      "gap": "GAP-R",
+      "blocking_decisions": [
+        "D5"
+      ],
+      "gate_pending": [
+        "D5-revocation-and-freshness-policy"
+      ],
+      "summary": {
+        "scenario_title": "Authorization expires unused",
+        "category": "P05-lifecycle",
+        "nextState": "expired",
+        "idempotentReplay": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-019",
+      "status": null,
+      "fixture_id": "life-contrib-included-revoked",
+      "profile": "P05-lifecycle",
+      "lifecycle_gate": "CONTINUE",
+      "final_state": "revoked",
+      "gap": "GAP-R",
+      "blocking_decisions": [
+        "D5"
+      ],
+      "gate_pending": [
+        "D5-revocation-and-freshness-policy"
+      ],
+      "summary": {
+        "scenario_title": "Included contribution later revoked",
+        "category": "P05-lifecycle",
+        "nextState": "revoked",
+        "idempotentReplay": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-020",
+      "status": "INVALID",
+      "fixture_id": "arithmetic-rating-out-of-range-high",
+      "profile": "R0-arithmetic",
+      "reason": "INVALID_ENCODING",
+      "summary": {
+        "scenario_title": "Rating out of range",
+        "category": "R0-arithmetic",
+        "policyId": "r0-demo",
+        "authorizesClaim": false
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-021",
+      "status": null,
+      "gap": "GAP-D",
+      "blocking_decisions": [
+        "D1",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "summary": {
+        "scenario_title": "Omitted rating (incomplete snapshot)",
+        "category": "GAP",
+        "suggested_status": null,
+        "suggested_reason": "INCOMPLETE_SNAPSHOT",
+        "sdk_gate_result": {
+          "blocked": true,
+          "status": "INDETERMINATE",
+          "reason": "CAPABILITY_UNAVAILABLE",
+          "gate_pending": "D3_D4_CRYPTOGRAPHIC_VERIFICATION"
+        }
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-022",
+      "status": null,
+      "gap": "GAP-R",
+      "blocking_decisions": [
+        "D5",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D5-revocation-and-freshness-policy",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "summary": {
+        "scenario_title": "Credential revoked",
+        "category": "GAP",
+        "suggested_status": null,
+        "suggested_reason": "REVOKED_CREDENTIAL",
+        "sdk_gate_result": {
+          "blocked": true,
+          "status": "INDETERMINATE",
+          "reason": "CAPABILITY_UNAVAILABLE",
+          "gate_pending": "D3_D4_CREDENTIAL_VALIDATION"
+        }
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-023",
+      "status": null,
+      "gap": "GAP-C",
+      "blocking_decisions": [
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "summary": {
+        "scenario_title": "Invalid signature or proof",
+        "category": "GAP",
+        "suggested_status": null,
+        "suggested_reason": "INVALID_SIGNATURE / INVALID_PROOF",
+        "sdk_gate_result": {
+          "blocked": true,
+          "status": "INDETERMINATE",
+          "reason": "CAPABILITY_UNAVAILABLE",
+          "gate_pending": "D3_D4_CRYPTOGRAPHIC_VERIFICATION"
+        }
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-024",
+      "status": null,
+      "gap": "GAP-C",
+      "blocking_decisions": [
+        "D1",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D1-eligible-set-completeness",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "summary": {
+        "scenario_title": "Aggregate does not match committed set",
+        "category": "GAP",
+        "suggested_status": null,
+        "suggested_reason": "AGGREGATE_MISMATCH",
+        "sdk_gate_result": {
+          "blocked": true,
+          "status": "INDETERMINATE",
+          "reason": "CAPABILITY_UNAVAILABLE",
+          "gate_pending": "D3_D4_CRYPTOGRAPHIC_VERIFICATION"
+        }
+      }
+    },
+    {
+      "schema": "refapp-mock-v0",
+      "mode": "MOCK",
+      "crypto": "none",
+      "suite_id": null,
+      "banner": "MOCK OUTPUT: NOT A CIPHERREP PROOF. NO CRYPTOGRAPHY. SYNTHETIC DATA.",
+      "operation": "run-scenario",
+      "scenario_id": "DS-025",
+      "status": null,
+      "gap": "GAP-T",
+      "blocking_decisions": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "gate_pending": [
+        "D2-trust-model-and-custodians",
+        "D3-cryptographic-verification",
+        "D4-canonical-wire"
+      ],
+      "summary": {
+        "scenario_title": "Trust data unavailable",
+        "category": "GAP",
+        "suggested_status": "INDETERMINATE",
+        "suggested_reason": "TRUST_DATA_UNAVAILABLE",
+        "sdk_gate_result": {
+          "blocked": true,
+          "status": "INDETERMINATE",
+          "reason": "CAPABILITY_UNAVAILABLE",
+          "gate_pending": "D3_D4_CRYPTOGRAPHIC_VERIFICATION"
+        }
+      }
+    }
+  ]
+}

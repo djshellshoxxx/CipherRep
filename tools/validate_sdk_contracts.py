@@ -2,10 +2,10 @@
 """SDK contract validator (noncryptographic, stdlib only).
 
 Checks the language-neutral SDK contract under sdk/contracts/:
-  * contract.v0.json validates against contract.v0.schema.json. tools/requirements.txt
-    does not exist, so a stdlib subset of JSON Schema is implemented here. Supported
-    keywords: type, required, properties, additionalProperties(false), items, enum,
-    const, pattern, minLength, minItems, $ref into #/$defs. Duplicate JSON keys fail.
+  * contract.v0.json validates against contract.v0.schema.json with a stdlib subset of
+    JSON Schema. Supported keywords: type, required, properties, additionalProperties
+    (false or a schema), items, enum, const, pattern, minLength, minItems, $ref into
+    #/$defs. Duplicate JSON keys fail.
   * every error code referenced by an operation exists in the errorModel, and every
     errorModel code is either in the reason list of spec/verifier-outcomes.md or is
     flagged "proposed": true. Explicit spec status mappings are cross-checked.
@@ -19,7 +19,9 @@ Checks the language-neutral SDK contract under sdk/contracts/:
   * targetOverrides only narrow an operation (add blockers); the effective status per
     target is checked against that target's operation table row.
   * every target doc in sdk/contracts/targets/ has the required sections and one table row
-    per operation whose status and blocker cells match the effective contract status.
+    per operation whose status and blocker cells match the effective contract status. A
+    non-evm target doc must not claim that no crate, package, module or header exists.
+  * the error code and operation tables in sdk/API_SPEC.md match the contract.
 Exit status is 1 on any finding (fail closed). Use --root DIR to validate a copy, for
 mutation tests. Contains no cryptographic code.
 """
@@ -33,16 +35,20 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_REL = "sdk/contracts/contract.v0.json"
 SCHEMA_REL = "sdk/contracts/contract.v0.schema.json"
 README_REL = "sdk/contracts/README.md"
+API_SPEC_REL = "sdk/API_SPEC.md"
 TARGET_DIR_REL = "sdk/contracts/targets"
 OUTCOMES_REL = "spec/verifier-outcomes.md"
 
 STATUSES = ("VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE")
 CATEGORIES = ("INVALID_INPUT", "UNSUPPORTED", "STALE", "INDETERMINATE", "CONFLICT", "CAPABILITY_UNAVAILABLE")
+GATE_STATUSES = ("CONTINUE",)  # a passed gate; never a verifier status
 MAPPING_STATUSES = ("explicit-in-spec", "implied-by-status-definition", "undecided", "sdk-only")
 MATURITY_LABELS = ("CONTRACT-ONLY", "PROVISIONAL")
 REQUIRED_OPERATIONS = (
     "init", "negotiate_version", "load_policy", "evaluate_policy", "verify_presentation",
     "validate_credential", "lifecycle_apply_event", "conformance_run", "handle_release",
+    "check_policy_binding", "check_freshness", "evaluate_pipeline", "evaluate_retention",
+    "evaluate_diversity", "lifecycle_replay",
 )
 REQUIRED_ERRORS = {
     "lifecycle_apply_event": ("AUTHORIZATION_ALREADY_CONSUMED",),  # spec/lifecycle-contracts.md: MUST NOT consume twice
@@ -169,6 +175,8 @@ def check_schema(value, schema, root, where, findings):
                 check_schema(sub, props[key], root, f"{where}.{key}", findings)
             elif schema.get("additionalProperties") is False:
                 findings.append(f"{where}: unexpected key '{key}'")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                check_schema(sub, schema["additionalProperties"], root, f"{where}.{key}", findings)
 
 
 def check_type_expr(expr, type_names, where, findings):
@@ -260,7 +268,13 @@ def check_creng(op, where, findings):
 
 def check_error_model(contract, spec_codes, findings):
     codes = {}
-    entries = contract.get("errorModel", {}).get("codes", [])
+    model = contract.get("errorModel", {})
+    if model.get("gateStatuses") != list(GATE_STATUSES):
+        findings.append(f"{CONTRACT_REL}: errorModel.gateStatuses must equal {list(GATE_STATUSES)}")
+    for gate in GATE_STATUSES:
+        if gate in model.get("verifierStatuses", []):
+            findings.append(f"{CONTRACT_REL}: gate status {gate} must not be in errorModel.verifierStatuses")
+    entries = model.get("codes", [])
     for i, entry in enumerate(entries):
         code = entry.get("code")
         where = f"errorModel.codes[{i}] ({code})"
@@ -399,6 +413,7 @@ def check_contract(root, findings):
     return contract
 
 
+STALE_ABSENCE_RE = re.compile(r"No (crate|package|module|header)\b[^.]*exists")
 ROW_RE = re.compile(r"^\|\s*`([a-z_]+)`\s*\|([^|\n]*)\|([^|\n]*)\|\s*$", re.M)
 
 
@@ -434,6 +449,8 @@ def check_targets(root, contract, findings):
                     findings.append(f"{rel}: row for `{oid}` blockers {sorted(got)} do not match contract {sorted(want_blockers)}")
             elif cell_blockers != "none" or want_blockers:
                 findings.append(f"{rel}: row for `{oid}` must show no blockers")
+        if name != "evm" and STALE_ABSENCE_RE.search(text):
+            findings.append(f"{rel}: claims that a shipped crate, package, module or header does not exist")
         if "CONTRACT-ONLY" not in text:
             findings.append(f"{rel}: must state maturity label CONTRACT-ONLY")
 
@@ -451,6 +468,42 @@ def check_readme(root, findings):
         findings.append(f"{README_REL}: missing Mermaid dependency diagram")
 
 
+API_CODE_ROW_RE = re.compile(r"^\| `([A-Z_]+)` \| `([A-Z_]+)` \| (?:`([A-Z_]+)`|`null` \([^)]*\)) \|", re.M)
+API_OP_ROW_RE = re.compile(r"^\| `([a-z_]+)` \| ([a-z]+) \| ([^|\n]+?) \|", re.M)
+
+
+def markdown_section(text, heading):
+    """Body under the heading line that starts with `heading`, up to the next heading."""
+    m = re.search(rf"^{re.escape(heading)}[^\n]*\n(.*?)(?=^#|\Z)", text, re.M | re.S)
+    return "" if m is None else m.group(1)
+
+
+def check_api_spec(root, contract, findings):
+    """The hand-copied tables in sdk/API_SPEC.md must match the contract."""
+    try:
+        text = (root / API_SPEC_REL).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        findings.append(f"{API_SPEC_REL}: unreadable: {exc}")
+        return
+    want = [(e.get("code"), e.get("category"), e.get("verifierStatus"))
+            for e in contract.get("errorModel", {}).get("codes", [])]
+    got = [(code, category, status or None) for code, category, status
+           in API_CODE_ROW_RE.findall(markdown_section(text, "### Contract error codes"))]
+    if got != want:
+        differing = sorted({str(row[0]) for row in set(got) ^ set(want)})
+        findings.append(f"{API_SPEC_REL}: error code table differs from errorModel.codes "
+                        f"({', '.join(differing) or 'order or duplicate rows'})")
+    heading = f"## Operations (PROVISIONAL, contract {contract.get('contractVersion')})"
+    rows = API_OP_ROW_RE.findall(markdown_section(text, heading))
+    listed = sorted((oid, status, blockers) for oid, status, blockers in rows)
+    expected = sorted((op.get("id"), op.get("status"), ", ".join(op.get("blockedBy", [])) or "none")
+                      for op in contract.get("operations", []))
+    if listed != expected:
+        differing = sorted({str(row[0]) for row in set(listed) ^ set(expected)})
+        findings.append(f"{API_SPEC_REL}: table under '{heading}' differs from the contract operations "
+                        f"({', '.join(differing) or 'duplicate rows'})")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root to validate")
@@ -460,6 +513,8 @@ def main(argv=None):
     contract = check_contract(root, findings)
     check_targets(root, contract, findings)
     check_readme(root, findings)
+    if contract is not None:
+        check_api_spec(root, contract, findings)
     for f in findings:
         print(f"FINDING: {f}")
     n_ops = len((contract or {}).get("operations", []))

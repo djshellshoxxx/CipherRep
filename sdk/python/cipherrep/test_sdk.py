@@ -1,10 +1,12 @@
-"""Unit and 166-fixture conformance tests for the CipherRep Python C-ABI binding."""
+"""Unit and 177-fixture conformance tests for the CipherRep Python C-ABI binding."""
 
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -339,11 +341,11 @@ class PythonSdkTests(unittest.TestCase):
             self.assertEqual(vc_ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
             self.assertEqual(vc_ctx.exception.blocked_by, ("D3", "D4"))
 
-    def test_conformance_matches_all_166_fixtures(self) -> None:
+    def test_conformance_matches_all_fixtures(self) -> None:
         files = sorted(
             p for p in FIXTURES_DIR.rglob("*.json") if "schema" not in p.relative_to(FIXTURES_DIR).parts
         )
-        self.assertEqual(len(files), 166)
+        self.assertEqual(len(files), 177)
         with cr.init(default_config()) as handle:
             for path in files:
                 raw = path.read_bytes()
@@ -832,6 +834,395 @@ class PythonSdkTests(unittest.TestCase):
         with cr.init(tight) as handle:
             with self.assertRaises(cr.InvalidInputError):
                 cr.evaluate_diversity(handle, rows, policy)
+
+
+class ReadmePolicyTests(unittest.TestCase):
+    def test_first_program_policy_loads(self) -> None:
+        readme = (REPO_ROOT / "sdk" / "README.md").read_text(encoding="utf-8")
+        _, heading, section = readme.partition("\n## First program\n")
+        self.assertTrue(heading, "sdk/README.md has no First program section")
+        document = section.partition("```json\n")[2].partition("```")[0]
+        client = cr.init(default_config())
+        try:
+            policy = cr.load_policy(client, document)
+            try:
+                self.assertEqual(policy.policy_id, json.loads(document)["policy_id"])
+            finally:
+                policy.close()
+        finally:
+            client.close()
+
+
+class NativeFaultTests(unittest.TestCase):
+    """A library fault must not be reported as bad caller input."""
+
+    def test_internal_and_unknown_values_raise_native_library_error(self) -> None:
+        with cr.init(default_config()) as handle:
+            lib = handle._lib
+            for rc in (-2, -1, 999):
+                with self.assertRaises(cr.NativeLibraryError) as ctx:
+                    cr._raise_for_rc(lib, rc)
+                self.assertEqual(ctx.exception.rc, rc)
+                self.assertNotIsInstance(ctx.exception, cr.CipherRepError)
+            for decode in (cr._decode_error_code, cr._decode_category):
+                with self.assertRaises(cr.NativeLibraryError):
+                    decode(lib, 999)
+            with self.assertRaises(cr.NativeLibraryError):
+                cr._decode_status(999)
+            with self.assertRaises(cr.NativeLibraryError):
+                cr._decode_checks(0x20)
+
+    def test_unknown_retention_state_label_is_a_native_library_error(self) -> None:
+        request = cr.RetentionInput(
+            record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+            policy=cr.ExpiryPolicy.after_send(60),
+            sent_at=1000,
+            now=1060,
+            requested_action=cr.RetentionAction.PURGE,
+        )
+        with cr.init(default_config()) as handle:
+            with mock.patch.object(cr, "consume_utf8_buffer", return_value="archived"):
+                with self.assertRaises(cr.NativeLibraryError):
+                    cr.evaluate_retention(handle, request)
+
+    def test_limits_apply_before_the_version_number_range(self) -> None:
+        config = cr.ClientConfig(supported_major=1, limits=cr.ResourceLimits(1024, 0), capabilities=[])
+        with cr.init(config) as handle:
+            for major, minor in ((cr.MAX_SAFE_INT + 1, 0), (1, -(1 << 70))):
+                with self.assertRaises(cr.InvalidInputError) as over:
+                    cr.negotiate_version(handle, major, minor, ["policy-id"])
+                self.assertEqual(over.exception.code, cr.ErrorCode.INVALID_INPUT)
+                with self.assertRaises(cr.InvalidInputError) as unsafe:
+                    cr.negotiate_version(handle, major, minor)
+                self.assertEqual(unsafe.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
+    def test_internal_panic_code_from_an_operation(self) -> None:
+        with cr.init(default_config()) as handle:
+            with mock.patch.object(handle._lib, "cr_negotiate_version_ex", return_value=-2):
+                with self.assertRaises(cr.NativeLibraryError):
+                    cr.negotiate_version(handle, 1, 0)
+
+
+class LoadFailureTests(unittest.TestCase):
+    def assert_unavailable(self, *needles: str, **kwargs: str) -> None:
+        with self.assertRaises(cr.CapabilityUnavailableError) as ctx:
+            cr.init(default_config(), **kwargs)
+        self.assertEqual(ctx.exception.code, cr.ErrorCode.CAPABILITY_UNAVAILABLE)
+        for needle in needles:
+            self.assertIn(needle, str(ctx.exception))
+
+    def test_missing_library(self) -> None:
+        self.assert_unavailable("no-such-libcipherrep.so", library_path="/nonexistent/no-such-libcipherrep.so")
+
+    def test_missing_symbol(self) -> None:
+        class OldLibrary:
+            """Has the version function and nothing else."""
+
+            def __init__(self) -> None:
+                self.cr_abi_version = mock.Mock(return_value=_ffi.CR_ABI_VERSION)
+
+        with mock.patch.object(ctypes, "CDLL", return_value=OldLibrary()):
+            self.assert_unavailable("old.so", "cr_init", library_path="old.so")
+
+    def test_wrong_abi_version(self) -> None:
+        fake = mock.MagicMock()
+        fake.cr_abi_version.return_value = 0x00000002
+        with mock.patch.object(ctypes, "CDLL", return_value=fake):
+            self.assert_unavailable("other.so", "0x00000002", library_path="other.so")
+
+
+class ResultDetailTests(unittest.TestCase):
+    """checks_passed and policy_id match what the Rust facade reports."""
+
+    def assert_detail(self, result: cr.VerificationResult, checks: tuple[str, ...], policy_id: str | None) -> None:
+        self.assertEqual(result.checks_passed, checks, result)
+        self.assertEqual(result.policy_id, policy_id, result)
+
+    def test_checks_passed_and_policy_id_for_every_operation(self) -> None:
+        pid = "market-trade-v1"
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            self.assert_detail(cr.negotiate_version(handle, 1, 0), ("version_gate",), None)
+            self.assert_detail(cr.negotiate_version(handle, 2, 0), (), None)
+
+            self.assert_detail(cr.evaluate_policy(handle, policy, [90] * 20), ("mock_r0_arithmetic",), pid)
+            self.assert_detail(cr.evaluate_policy(handle, policy, [1] * 20), (), pid)
+
+            binding = cr.PresentedBinding(pid, "marketplace.trade", "suite-a", "verifier-1")
+            bad_binding = cr.PresentedBinding(pid, "marketplace.trade", "suite-x", "verifier-1")
+            self.assert_detail(cr.check_policy_binding(handle, policy, binding), ("policy_binding",), pid)
+            self.assert_detail(cr.check_policy_binding(handle, policy, bad_binding), (), pid)
+
+            presentation = cr.FreshnessPresentation(1000, 2000, 1450, "c-new")
+            self.assert_detail(cr.check_freshness(handle, policy, presentation, 1500), ("freshness",), pid)
+            self.assert_detail(cr.check_freshness(handle, policy, presentation, 2000), (), pid)
+
+            stages = ("version_gate", "policy_binding", "freshness")
+            traces = [cr.PipelineLifecycleTrace(cr.LifecycleMachine.AUTHORIZATION, ["issued", "consumed"])]
+            for given, checks in (
+                (traces, (*stages, "lifecycle", "mock_r0_arithmetic")),
+                ([], (*stages, "mock_r0_arithmetic")),
+            ):
+                for rating, expected in ((90, checks), (1, ())):
+                    pipeline = cr.PipelineInput(
+                        cr.VersionClaim(1, 0), binding, presentation, 1500, [rating] * 20, given
+                    )
+                    self.assert_detail(cr.evaluate_pipeline(handle, policy, pipeline), expected, pid)
+
+    def test_detail_and_result_structs_differ_in_size(self) -> None:
+        self.assertNotEqual(ctypes.sizeof(_ffi.CrVerificationDetail), ctypes.sizeof(_ffi.CrVerificationResult))
+
+    def test_new_fields_are_defaulted(self) -> None:
+        result = cr.VerificationResult(cr.VerifierStatus.CONTINUE, None)
+        self.assertEqual((result.checks_passed, result.policy_id), ((), None))
+
+
+class LifecycleReplayTests(unittest.TestCase):
+    def test_replay_matches_lifecycle_fixtures(self) -> None:
+        ran = 0
+        with cr.init(default_config()) as handle:
+            for path in sorted(FIXTURES_DIR.rglob("*.json")):
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                if doc.get("profile") != "P05-lifecycle" or doc["fixture_id"] == "life-unknown-member":
+                    continue  # a typed call has no place for an extra member
+                machine = doc["input"]["machine"]
+                if machine not in ("authorization", "contribution"):
+                    continue
+                got = cr.lifecycle_replay(handle, machine, doc["input"]["events"])
+                want = doc["expected"]
+                self.assertEqual(got.status.value, want["status"], str(path))
+                self.assertEqual(got.reason.value if got.reason else None, want.get("reason"), str(path))
+                self.assertEqual(got.final_state, want.get("final_state"), str(path))
+                ran += 1
+        self.assertGreater(ran, 0)
+
+    def test_a_single_string_is_not_a_list_of_strings(self) -> None:
+        # Python would iterate its characters, so a replayed challenge would not be found.
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c-old")
+        base = cr.PipelineInput(
+            version=cr.VersionClaim(major=1, minor=0),
+            presented_binding=cr.PresentedBinding("market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"),
+            presentation=pres,
+            now=1500,
+            ratings=[95, 95],
+            lifecycle_traces=[],
+        )
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            for run in (
+                lambda seen: cr.check_freshness(handle, policy, pres, 1500, seen),
+                lambda seen: cr.evaluate_pipeline(handle, policy, base, seen),
+            ):
+                self.assertEqual(run(["c-old"]).reason, cr.ErrorCode.REPLAYED_CHALLENGE)
+                for bad in ("c-old", "", b"c-old", b""):
+                    with self.subTest(bad=bad), self.assertRaises(cr.InvalidInputError) as ctx:
+                        run(bad)
+                    self.assertEqual(ctx.exception.code, cr.ErrorCode.INVALID_ENCODING)
+            for bad in ("issued", "", b"issued", b""):
+                trace = cr.PipelineLifecycleTrace(machine=cr.LifecycleMachine.AUTHORIZATION, events=bad)
+                for call in (
+                    lambda: cr.evaluate_pipeline(handle, policy, dataclasses.replace(base, lifecycle_traces=[trace])),
+                    lambda: cr.negotiate_version(handle, 1, 0, bad),
+                    lambda: cr.init(dataclasses.replace(default_config(), capabilities=bad)),
+                    lambda: cr.init(dataclasses.replace(default_config(), known_critical_fields=bad)),
+                ):
+                    with self.subTest(bad=bad), self.assertRaises(cr.InvalidInputError):
+                        call()
+                replay = cr.lifecycle_replay(handle, cr.LifecycleMachine.AUTHORIZATION, bad)
+                self.assertEqual(
+                    (replay.status, replay.reason, replay.final_state),
+                    (cr.VerifierStatus.INVALID, cr.ErrorCode.INVALID_ENCODING, None),
+                )
+
+    def test_one_shot_iterators_are_refused(self) -> None:
+        # An iterator is empty when it is used again, so the second call would check nothing.
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c-old")
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+
+            def pipeline(traces) -> cr.VerificationResult:
+                return cr.evaluate_pipeline(
+                    handle,
+                    policy,
+                    cr.PipelineInput(
+                        version=cr.VersionClaim(major=1, minor=0),
+                        presented_binding=cr.PresentedBinding(
+                            "market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"
+                        ),
+                        presentation=pres,
+                        now=1500,
+                        ratings=[95] * 20,
+                        lifecycle_traces=traces,
+                    ),
+                )
+
+            refused = cr.PipelineLifecycleTrace("authorization", ("issued", "consumed", "consumed"))
+            self.assertEqual(pipeline((refused,)).reason, cr.ErrorCode.DUPLICATE_AUTHORIZATION)
+            for call in (
+                lambda: pipeline(iter([refused])),
+                lambda: pipeline([cr.PipelineLifecycleTrace("authorization", iter(["issued"]))]),
+                lambda: cr.check_freshness(handle, policy, pres, 1500, (c for c in ["c-old"])),
+                lambda: cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, map(str, ["unknown"]))),
+                lambda: cr.lifecycle_replay(handle, "authorization", iter(["issued"])),
+            ):
+                with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
+                    call()
+                self.assertEqual(ctx.exception.code, cr.ErrorCode.INVALID_ENCODING)
+            for seen in (("c-old",), {"c-old"}, {"c-old": 1}.keys()):
+                self.assertEqual(
+                    cr.check_freshness(handle, policy, pres, 1500, seen).reason, cr.ErrorCode.REPLAYED_CHALLENGE
+                )
+
+    def test_a_handle_of_the_other_kind_is_refused(self) -> None:
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c")
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            for call in (
+                lambda: cr.negotiate_version(policy, 1, 0),
+                lambda: cr.load_policy(policy, SAMPLE_POLICY),
+                lambda: cr.lifecycle_replay(policy, "authorization"),
+                lambda: cr.evaluate_policy(policy, handle, [95]),
+                lambda: cr.evaluate_policy(handle, handle, [95]),
+                lambda: cr.check_freshness(handle, handle, pres, 1500),
+                lambda: cr.negotiate_version(None, 1, 0),
+            ):
+                with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
+                    call()
+                self.assertIn("must be a", str(ctx.exception))
+
+    def test_replay_outcomes_and_failures(self) -> None:
+        with cr.init(default_config()) as handle:
+            empty = cr.lifecycle_replay(handle, cr.LifecycleMachine.AUTHORIZATION)
+            self.assertEqual((empty.status, empty.final_state), (cr.VerifierStatus.CONTINUE, "created"))
+
+            double = cr.lifecycle_replay(
+                handle, cr.LifecycleMachine.AUTHORIZATION, ["issued", "consumed", "consumed"]
+            )
+            self.assertEqual(double.status, cr.VerifierStatus.INVALID)
+            self.assertEqual(double.reason, cr.ErrorCode.DUPLICATE_AUTHORIZATION)
+            self.assertIsNone(double.final_state)
+
+            for machine in (cr.LifecycleMachine.SNAPSHOT, cr.LifecycleMachine.PRESENTATION):
+                with self.assertRaises(cr.CapabilityUnavailableError) as ctx:
+                    cr.lifecycle_replay(handle, machine, [])
+                self.assertEqual(ctx.exception.blocked_by, ("B15",))
+
+            for machine, events in (("nonsense", []), ("authorization", ["issued"] * 10_001)):
+                with self.assertRaises(cr.InvalidInputError) as ictx:
+                    cr.lifecycle_replay(handle, machine, events)
+                self.assertEqual(ictx.exception.code, cr.ErrorCode.INVALID_INPUT)
+
+
+class MetadataTests(unittest.TestCase):
+    def test_client_metadata(self) -> None:
+        with cr.init(default_config()) as handle:
+            self.assertEqual(handle.supported_major, 1)
+            self.assertEqual(handle.limits, cr.ResourceLimits(1024 * 1024, 10_000))
+            self.assertEqual(handle.capabilities, ("clock", "storage"))
+
+    def test_policy_metadata_round_trips_multibyte_ids(self) -> None:
+        for suites in ([], ["suite-\u00e9", "\u65b9\u5f0f-b"]):
+            document = {
+                "policy_id": "pol-\u00fc",
+                "domain_id": "dom-\u5e02\u5834",
+                "audience_id": "aud-\U0001f512",
+                "allowed_suites": suites,
+                "threshold": 75,
+                "minimum_count": 3,
+                "max_snapshot_age": 0,
+            }
+            with cr.init(default_config()) as handle, cr.load_policy(handle, json.dumps(document)) as policy:
+                for name in ("policy_id", "domain_id", "audience_id", "threshold", "minimum_count", "max_snapshot_age"):
+                    self.assertEqual(getattr(policy, name), document[name], name)
+                self.assertEqual(policy.allowed_suites, tuple(suites))
+
+    def test_negotiate_version_claim(self) -> None:
+        with cr.init(default_config()) as handle:
+            self.assertEqual(
+                cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, ["audience"])),
+                cr.VersionDecision(True, None),
+            )
+            self.assertEqual(
+                cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, ["unknown"])),
+                cr.VersionDecision(False, cr.ErrorCode.UNSUPPORTED_CRITICAL_FIELD),
+            )
+        with self.assertRaises(cr.InvalidInputError):
+            cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0))
+
+    def test_known_profiles_match_the_rust_facade(self) -> None:
+        source = (REPO_ROOT / "crates" / "cipherrep-sdk" / "src" / "conformance.rs").read_text(encoding="utf-8")
+        block = source.split("pub const KNOWN_PROFILES: &[&str] = &[", 1)[1].split("];", 1)[0]
+        self.assertEqual(list(cr.KNOWN_PROFILES), block.split('"')[1::2])
+
+
+class HandleThreadingTests(unittest.TestCase):
+    def test_close_waits_for_a_call_in_flight(self) -> None:
+        handle = cr.init(default_config())
+        freed = threading.Event()
+        real_free = handle._free
+
+        def tracking_free(ptr: object) -> None:
+            freed.set()
+            real_free(ptr)
+
+        handle._free = tracking_free
+        with handle._borrow():
+            closer = threading.Thread(target=handle.close)
+            closer.start()
+            self.assertFalse(freed.wait(0.2))
+        closer.join(5)
+        self.assertFalse(closer.is_alive())
+        self.assertTrue(freed.is_set())
+        with self.assertRaises(cr.InvalidInputError):
+            cr.negotiate_version(handle, 1, 0)
+
+    def test_interrupted_close_can_be_retried(self) -> None:
+        handle = cr.init(default_config())
+        freed: list[object] = []
+        real_free = handle._free
+
+        def tracking_free(ptr: object) -> None:
+            freed.append(ptr)
+            real_free(ptr)
+
+        handle._free = tracking_free
+        with mock.patch.object(handle._cond, "wait_for", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                handle.close()
+        self.assertEqual(freed, [])
+        with self.assertRaises(cr.InvalidInputError):
+            cr.negotiate_version(handle, 1, 0)
+        handle.close()
+        handle.close()
+        self.assertEqual(len(freed), 1)
+
+    def test_close_while_other_threads_call(self) -> None:
+        for target in ("client", "policy"):
+            handle = cr.init(default_config())
+            policy = cr.load_policy(handle, SAMPLE_POLICY)
+            started = threading.Barrier(5)
+            unexpected: list[BaseException] = []
+
+            def worker() -> None:
+                started.wait()
+                try:
+                    for _ in range(2000):
+                        result = cr.evaluate_policy(handle, policy, [90] * 20)
+                        if result.status is not cr.VerifierStatus.VALID:
+                            raise AssertionError(result)
+                except cr.InvalidInputError as exc:
+                    if "already been closed" not in str(exc):
+                        unexpected.append(exc)
+                except BaseException as exc:  # noqa: BLE001 - report it on the main thread
+                    unexpected.append(exc)
+
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            started.wait()
+            (handle if target == "client" else policy).close()
+            for thread in threads:
+                thread.join(60)
+                self.assertFalse(thread.is_alive())
+            self.assertEqual(unexpected, [])
+            policy.close()
+            handle.close()
 
 
 if __name__ == "__main__":

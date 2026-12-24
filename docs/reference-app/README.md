@@ -1,6 +1,10 @@
 # CipherRep reference application: plan
 
-> **MATURITY: PLAN-ONLY.** This directory contains planning documents only. No application code exists. Nothing here is normative. Every item is **PROPOSED** unless it is quoted from an existing repository file.
+> **MATURITY: PLAN-ONLY.** This directory contains planning documents. Nothing here is normative. Every item is **PROPOSED** unless it is quoted from an existing repository file.
+
+## Current state
+
+The plan text was written before any application code existed. Since then, the noncryptographic web studio in [apps/refapp-web](../../apps/refapp-web/README.md) has been added. It runs on the `cipherrep-wasm` binding over the SDK facade, within the narrow scope accepted in [ADR-0011](../adr/0011-rust-wasm-binding.md). The repository also holds the [cipherrep-refapp](../../crates/cipherrep-refapp) CLI crate and C, Python and Go bindings (see [sdk](../../sdk/README.md)). Statements in this directory that no application code or binding exists are historical. This note moves no roadmap stage and accepts no other proposal.
 
 ## Purpose
 
@@ -13,7 +17,7 @@ Plan a CLI and library reference application for CipherRep. The app would show, 
 - **No cryptography.** No primitive, proof system, commitment, signature, key or encoding is selected or implemented. Decisions D3 and D4 are open.
 - **No real ratings or personal data.** All inputs are synthetic and labelled MOCK.
 - **No invented reputation formula.** The only arithmetic is the R0 profile in [spec/reputation-arithmetic-v0.md](../../spec/reputation-arithmetic-v0.md).
-- **No SDK binding.** The app does not implement any target in `sdk/contracts/targets/`.
+- **No SDK binding (historical).** The plan itself implements no target in `sdk/contracts/targets/`. See "Current state" for the binding accepted later.
 - **No promotion to normative.** Anything here that looks like a requirement is a proposal for review.
 
 ## Files in this directory
@@ -43,7 +47,7 @@ The plan cannot move past the stage noted for each item without an owner decisio
 | D5 | Leakage, freshness and revocation policy (including revocation trust source) | decision register, PLAN.md | Scenarios DS-015, DS-018, DS-019, DS-022; any privacy claim |
 | L | Software license. [README.md](../../README.md) states "License has not yet been selected." | README.md | Any public release; R-F |
 | W | Dependency policy for the app's CLI (any parser or library). Requires a `THIRD-PARTY-NOTICES.md` entry and a license check | PROPOSED here; [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) | R-B |
-| A | Layer for the app crate. The PROVISIONAL map cites ADR-0010, which is not on this branch | [crates/layers.json](../../crates/layers.json) | R-B |
+| A | Layer for the app crate. The PROVISIONAL map cites [ADR-0010](../adr/0010-rust-workspace-crate-layout.md), which is PROPOSED and not accepted | [crates/layers.json](../../crates/layers.json) | R-B |
 | M | Mock output banner wording and the rule that a real-mode envelope is a different schema | PROPOSED in [architecture.md](architecture.md) | R-B |
 | LC | Field that carries a lifecycle `INVALID` result. PROPOSED default: `lifecycle_gate`, never `status` | PROPOSED in [architecture.md](architecture.md), section 5.1, rule 7 | R-B |
 ## How to check this plan

@@ -3,7 +3,7 @@
  * Contains ZERO protocol logic and uses ZERO inline style attributes (CSP-strict).
  */
 
-import { MOCK_BANNER } from "./sdk-bridge.mjs";
+import { MOCK_BANNER, SdkError, buildMockEnvelope } from "./sdk-bridge.mjs";
 
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -35,6 +35,38 @@ export function clearNode(node) {
   while (node.firstChild) {
     node.removeChild(node.firstChild);
   }
+}
+
+/** At this width a row table pins only its first column, which then also holds the row button. */
+export const PHONE_QUERY = "(max-width: 600px)";
+
+/**
+ * Re-render without losing keyboard focus. If `render` removed or disabled the focused control, focus
+ * moves to the control with the same data-focus-key, or else to `container`.
+ */
+export function preserveFocus(container, render) {
+  const active = document.activeElement;
+  const key = active && container.contains(active) ? active.getAttribute("data-focus-key") : null;
+  render();
+  if (!key || (active.isConnected && !active.disabled)) return;
+  const next = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (next && !next.disabled) {
+    next.focus();
+  } else {
+    container.setAttribute("tabindex", "-1");
+    container.focus();
+  }
+}
+
+export function bringIntoView(node) {
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  node.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+}
+
+// For a result below a table of rows: stay with the rows while the heading and verdict can be seen.
+export function revealResult(node) {
+  const verdict = node.querySelector(".result-header") ?? node;
+  if (verdict.getBoundingClientRect().bottom > window.innerHeight) bringIntoView(node);
 }
 
 export function badge(label, tone = "neutral") {
@@ -137,6 +169,66 @@ export function renderEnvelopeResult(container, envelope, { heading = "Evaluatio
   container.appendChild(mockNotice);
   container.appendChild(headerRow);
   container.appendChild(pre);
+}
+
+/** NaN for an empty or unparseable number field, so that Rust rejects it. */
+export const intField = (input) => input.valueAsNumber;
+
+/** Mark the fields the browser itself can tell are empty or out of range; `failed` false clears them. */
+export function markInvalidFields(inputs, failed) {
+  for (const input of inputs) {
+    const bad = input.type === "number" ? Number.isNaN(input.valueAsNumber) || !input.validity.valid : input.value === "";
+    if (failed && bad) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+}
+
+/** The page's own rating rule, a whole number from 0 to 100. `-1` when every entry passes it. */
+export const firstBadRating = (entries) =>
+  entries.findIndex((entry) => !/^-?\d+$/.test(entry.trim()) || Number(entry) < 0 || Number(entry) > 100);
+
+/** A line under `input` that names its bad entry. Set "" to clear it. User text only ever goes in as text. */
+export function fieldNote(input) {
+  const node = el("p", { id: `${input.id}-note`, class: "field-note", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+      if (message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", node.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    },
+  };
+}
+
+/** A neutral line for a rejection the page cannot trace to one input. */
+export function inputHint() {
+  const node = el("p", { class: "callout input-hint", hidden: true });
+  return {
+    node,
+    set(message) {
+      node.textContent = message;
+      node.hidden = !message;
+    },
+  };
+}
+
+/** "entry 3: 9O" for the first bad entry of a comma-separated list, else "". Blank text is an empty list. */
+export function badRatingNote(text) {
+  const entries = text.trim() ? text.split(",") : [];
+  const at = firstBadRating(entries);
+  return at < 0 ? "" : `Not a whole number from 0 to 100, entry ${at + 1}: ${entries[at].trim() || "(empty)"}`;
+}
+
+/** Replace a result box with an SDK rejection; anything that is not an SDK error is rethrown. */
+export function renderSdkError(container, err) {
+  if (!(err instanceof SdkError)) throw err;
+  renderEnvelopeResult(container, buildMockEnvelope({ status: "INVALID", reason: err.code, note: err.message, authorizesClaim: false }), { heading: "Input Rejected" });
 }
 
 export function downloadJsonFile(filename, dataObject) {

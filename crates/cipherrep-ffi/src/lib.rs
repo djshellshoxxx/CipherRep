@@ -23,8 +23,8 @@ use cipherrep_sdk::{
     RetentionInput, RetentionResult, SdkErrorCode, SliceReplayStore, SnapshotRef,
     VerificationResult, VerifierStatus, VersionClaim, check_freshness, check_policy_binding,
     conformance_run_bytes, evaluate_diversity, evaluate_pipeline, evaluate_policy,
-    evaluate_retention, init, is_safe_int, lifecycle_apply_event, load_policy, negotiate_version,
-    validate_credential, verify_presentation,
+    evaluate_retention, init, is_safe_int, lifecycle_apply_event, lifecycle_replay, load_policy,
+    negotiate_version, validate_credential, verify_presentation,
 };
 
 /// Packed C ABI version (`0x0000_0001` = v0.0.1).
@@ -47,6 +47,21 @@ pub const CR_EXPIRY_AFTER_SEND: i32 = 1;
 
 /// Retention expiry policy mode: expires at half-open boundary `now >= read_at + ttl`.
 pub const CR_EXPIRY_AFTER_READ: i32 = 2;
+
+/// Passed-check bit for the `"version_gate"` label.
+pub const CR_CHECK_VERSION_GATE: u32 = 0x01;
+
+/// Passed-check bit for the `"policy_binding"` label.
+pub const CR_CHECK_POLICY_BINDING: u32 = 0x02;
+
+/// Passed-check bit for the `"freshness"` label.
+pub const CR_CHECK_FRESHNESS: u32 = 0x04;
+
+/// Passed-check bit for the `"lifecycle"` label.
+pub const CR_CHECK_LIFECYCLE: u32 = 0x08;
+
+/// Passed-check bit for the `"mock_r0_arithmetic"` label.
+pub const CR_CHECK_MOCK_R0: u32 = 0x10;
 
 /// Opaque verifier client handle (incomplete type in C).
 pub struct CrClient {
@@ -116,6 +131,67 @@ pub struct CrVerificationResult {
     pub reason: i32,
     /// `1` when produced by noncryptographic mock evaluation, `0` otherwise (`bool` in C11).
     pub mock: u8,
+}
+
+/// [`CrVerificationResult`] plus passed checks, filled by the `*_ex` functions.
+#[repr(C)]
+pub struct CrVerificationDetail {
+    /// Must equal `sizeof(cr_verification_detail_t)`.
+    pub struct_size: usize,
+    /// Outcome status (`CR_STATUS_*`).
+    pub status: i32,
+    /// Reason code (`0` if none, else `CR_ERR_*`).
+    pub reason: i32,
+    /// `CR_CHECK_*` bits; `0` unless the call passed.
+    pub checks_passed: u32,
+    /// `1` when produced by noncryptographic mock evaluation, `0` otherwise (`bool` in C11).
+    pub mock: u8,
+    /// Zeroed on output. Keeps this struct a different size from [`CrVerificationResult`], so
+    /// the `struct_size` check rejects one passed where the other is expected.
+    pub reserved: [u32; 2],
+}
+
+/// Result of [`cr_lifecycle_replay`].
+#[repr(C)]
+pub struct CrLifecycleReplayResult {
+    /// Must equal `sizeof(cr_lifecycle_replay_result_t)`.
+    pub struct_size: usize,
+    /// `CR_STATUS_CONTINUE` or `CR_STATUS_INVALID`; never `CR_STATUS_VALID`.
+    pub status: i32,
+    /// Reason code (`0` if absent, else `CR_ERR_*`).
+    pub reason: i32,
+    /// Final state label, else NULL buffer; release with [`cr_free_buffer`].
+    pub final_state: CrBuffer,
+}
+
+/// Client configuration reported by [`cr_client_info`].
+#[repr(C)]
+pub struct CrClientInfo {
+    /// Must equal `sizeof(cr_client_info_t)`.
+    pub struct_size: usize,
+    /// Supported protocol major version.
+    pub supported_major: u64,
+    /// Configured maximum input length in bytes.
+    pub max_input_bytes: u64,
+    /// Configured maximum list length.
+    pub max_list_length: u64,
+    /// Number of declared capability labels.
+    pub capability_count: usize,
+}
+
+/// Policy values reported by [`cr_policy_info`].
+#[repr(C)]
+pub struct CrPolicyInfo {
+    /// Must equal `sizeof(cr_policy_info_t)`.
+    pub struct_size: usize,
+    /// R0 threshold.
+    pub threshold: i64,
+    /// R0 minimum rating count.
+    pub minimum_count: i64,
+    /// Maximum acceptable snapshot age in ticks.
+    pub max_snapshot_age: u64,
+    /// Number of allowed suite labels.
+    pub allowed_suite_count: usize,
 }
 
 /// Presented policy binding fields passed to [`cr_check_policy_binding`].
@@ -413,7 +489,18 @@ impl_sized_ffi_struct!(
     CrPresentationInput,
     CrCredentialInput,
     CrConformanceResult,
+    CrVerificationDetail,
+    CrLifecycleReplayResult,
+    CrClientInfo,
+    CrPolicyInfo,
 );
+
+// The header lets one client or policy be shared by concurrent calls.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<CrClient>();
+    assert_send_sync::<CrPolicy>();
+};
 
 fn is_aligned_for<T>(raw: *const T) -> bool {
     (raw as usize).is_multiple_of(align_of::<T>())
@@ -722,6 +809,108 @@ unsafe fn write_verification_result(out: *mut CrVerificationResult, res: &Verifi
     }
 }
 
+fn checks_mask(checks: &[String]) -> Result<u32, i32> {
+    checks.iter().try_fold(0, |mask, label| {
+        let bit = match label.as_str() {
+            "version_gate" => CR_CHECK_VERSION_GATE,
+            "policy_binding" => CR_CHECK_POLICY_BINDING,
+            "freshness" => CR_CHECK_FRESHNESS,
+            "lifecycle" => CR_CHECK_LIFECYCLE,
+            "mock_r0_arithmetic" => CR_CHECK_MOCK_R0,
+            // A label with no bit is a library defect; dropping it would under-report.
+            _ => return Err(CR_ERR_INTERNAL_PANIC),
+        };
+        Ok(mask | bit)
+    })
+}
+
+/// Out-struct shapes a verification outcome can be written to.
+trait VerificationOut: SizedFfiStruct {
+    /// # Safety
+    /// `out` must have passed `checked_out_struct_ptr`.
+    unsafe fn init(out: *mut Self);
+
+    /// # Safety
+    /// `out` must have passed `checked_out_struct_ptr`.
+    unsafe fn write(out: *mut Self, res: &VerificationResult) -> Result<(), i32>;
+}
+
+impl VerificationOut for CrVerificationResult {
+    unsafe fn init(out: *mut Self) {
+        // SAFETY: Forwarded caller contract.
+        unsafe { init_verification_result(out) };
+    }
+
+    unsafe fn write(out: *mut Self, res: &VerificationResult) -> Result<(), i32> {
+        // SAFETY: Forwarded caller contract.
+        unsafe { write_verification_result(out, res) };
+        Ok(())
+    }
+}
+
+unsafe fn write_verification_detail_fields(
+    out: *mut CrVerificationDetail,
+    status: i32,
+    reason: i32,
+    checks_passed: u32,
+    mock: bool,
+) {
+    // SAFETY: Caller validated `out` via `checked_out_struct_ptr`.
+    unsafe {
+        ptr::addr_of_mut!((*out).status).write(status);
+        ptr::addr_of_mut!((*out).reason).write(reason);
+        ptr::addr_of_mut!((*out).checks_passed).write(checks_passed);
+        ptr::addr_of_mut!((*out).mock).write(u8::from(mock));
+        ptr::addr_of_mut!((*out).reserved).write([0; 2]);
+    }
+}
+
+impl VerificationOut for CrVerificationDetail {
+    unsafe fn init(out: *mut Self) {
+        // SAFETY: Forwarded caller contract.
+        unsafe { write_verification_detail_fields(out, 0, 0, 0, false) };
+    }
+
+    unsafe fn write(out: *mut Self, res: &VerificationResult) -> Result<(), i32> {
+        let checks = checks_mask(&res.checks_passed)?;
+        // SAFETY: Forwarded caller contract.
+        unsafe {
+            write_verification_detail_fields(
+                out,
+                res.status.numeric_code(),
+                res.reason.map_or(0, SdkErrorCode::numeric_code),
+                checks,
+                res.mock,
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Validate and clear `out_result`, run one operation and write its outcome.
+///
+/// # Safety
+/// `out_result` must satisfy the `checked_out_struct_ptr` contract.
+unsafe fn emit_verification<T: VerificationOut>(
+    out_result: *mut T,
+    op: impl FnOnce() -> Result<VerificationResult, i32>,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: `checked_out_struct_ptr` validates non-NULL, alignment, and `struct_size` without `&mut`.
+        let out = match unsafe { checked_out_struct_ptr(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe { T::init(out) };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        match op().and_then(|res| unsafe { T::write(out, &res) }) {
+            Ok(()) => CR_OK,
+            Err(code) => code,
+        }
+    })
+}
+
 unsafe fn write_lifecycle_result(
     out: *mut CrLifecycleResult,
     next_state: CrBuffer,
@@ -909,6 +1098,61 @@ pub unsafe extern "C" fn cr_handle_free(handle: *mut CrClient) {
     }));
 }
 
+/// Copy a string owned by a handle into a caller buffer (the [`cr_policy_id`] protocol).
+///
+/// `select` returning `None` (index out of range) yields `CR_ERR_INVALID_INPUT`.
+///
+/// # Safety
+/// `handle` must be NULL or live; `out_len` must be NULL or writable; a non-NULL `out_buf`
+/// must point to at least `out_cap` writable bytes.
+unsafe fn copy_handle_str<T>(
+    handle: *const T,
+    out_buf: *mut c_char,
+    out_cap: usize,
+    out_len: *mut usize,
+    select: impl FnOnce(&T) -> Option<&str>,
+) -> i32 {
+    ffi_guard(|| {
+        let len_slot = match checked_out_ptr(out_len) {
+            Ok(slot) => slot,
+            Err(code) => return code,
+        };
+        // SAFETY: `len_slot` is non-NULL, aligned, and writable; `ptr::write` avoids forming `&mut`.
+        unsafe { len_slot.write(0) };
+
+        // SAFETY: `checked_handle_ref` validates non-NULL and alignment.
+        let owner = match unsafe { checked_handle_ref(handle) } {
+            Ok(h) => h,
+            Err(code) => return code,
+        };
+        let Some(text) = select(owner) else {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        };
+        let bytes = text.as_bytes();
+        if bytes.contains(&0) {
+            return SdkErrorCode::InvalidEncoding.numeric_code();
+        }
+        let Some(required) = bytes.len().checked_add(1) else {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        };
+        if required > isize::MAX as usize {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        }
+        if out_buf.is_null() || out_cap < required {
+            // SAFETY: `len_slot` validated by `checked_out_ptr`.
+            unsafe { len_slot.write(required) };
+            return CR_ERR_BUFFER_TOO_SMALL;
+        }
+        // SAFETY: `out_buf` is non-NULL and has capacity >= `bytes.len() + 1` bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf.cast::<u8>(), bytes.len());
+            *out_buf.add(bytes.len()) = 0;
+            len_slot.write(bytes.len());
+        }
+        CR_OK
+    })
+}
+
 /// Parse and bind a UTF-8 I-JSON policy document into an opaque policy handle.
 ///
 /// Rejects embedded NUL (`\0`) bytes inside policy identifiers with
@@ -981,42 +1225,170 @@ pub unsafe extern "C" fn cr_policy_id(
     out_cap: usize,
     out_len: *mut usize,
 ) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        copy_handle_str(policy, out_buf, out_cap, out_len, |p| {
+            Some(p.inner.policy_id())
+        })
+    }
+}
+
+/// Copy the bound domain ID using the [`cr_policy_id`] buffer protocol.
+///
+/// # Safety
+/// Same contract as [`cr_policy_id`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_policy_domain_id(
+    policy: *const CrPolicy,
+    out_buf: *mut c_char,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        copy_handle_str(policy, out_buf, out_cap, out_len, |p| {
+            Some(p.inner.domain_id())
+        })
+    }
+}
+
+/// Copy the bound audience ID using the [`cr_policy_id`] buffer protocol.
+///
+/// # Safety
+/// Same contract as [`cr_policy_id`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_policy_audience_id(
+    policy: *const CrPolicy,
+    out_buf: *mut c_char,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        copy_handle_str(policy, out_buf, out_cap, out_len, |p| {
+            Some(p.inner.audience_id())
+        })
+    }
+}
+
+/// Copy the allowed suite label at `index` using the [`cr_policy_id`] buffer protocol.
+///
+/// An out-of-range `index` returns `CR_ERR_INVALID_INPUT` with `*out_len == 0`.
+///
+/// # Safety
+/// Same contract as [`cr_policy_id`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_policy_allowed_suite(
+    policy: *const CrPolicy,
+    index: usize,
+    out_buf: *mut c_char,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        copy_handle_str(policy, out_buf, out_cap, out_len, |p| {
+            p.inner.allowed_suites().get(index).map(String::as_str)
+        })
+    }
+}
+
+/// Report the numeric values bound to a policy and its allowed suite count.
+///
+/// # Safety
+/// `policy` must be a live handle; `out_info` must be writable with a matching `struct_size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_policy_info(
+    policy: *const CrPolicy,
+    out_info: *mut CrPolicyInfo,
+) -> i32 {
     ffi_guard(|| {
-        let len_slot = match checked_out_ptr(out_len) {
-            Ok(slot) => slot,
+        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
+        let out = match unsafe { checked_out_struct_ptr(out_info) } {
+            Ok(o) => o,
             Err(code) => return code,
         };
-        // SAFETY: `len_slot` is non-NULL, aligned, and writable; `ptr::write` avoids forming `&mut`.
-        unsafe { len_slot.write(0) };
-
-        // SAFETY: `checked_handle_ref` validates non-NULL and alignment.
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe {
+            ptr::addr_of_mut!((*out).threshold).write(0);
+            ptr::addr_of_mut!((*out).minimum_count).write(0);
+            ptr::addr_of_mut!((*out).max_snapshot_age).write(0);
+            ptr::addr_of_mut!((*out).allowed_suite_count).write(0);
+        }
+        // SAFETY: Pointer and alignment checks precede dereference.
         let pol = match unsafe { checked_handle_ref(policy) } {
             Ok(p) => &p.inner,
             Err(code) => return code,
         };
-        let id_bytes = pol.policy_id().as_bytes();
-        if id_bytes.contains(&0) {
-            return SdkErrorCode::InvalidEncoding.numeric_code();
-        }
-        let Some(required) = id_bytes.len().checked_add(1) else {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        };
-        if required > isize::MAX as usize {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        if out_buf.is_null() || out_cap < required {
-            // SAFETY: `len_slot` validated by `checked_out_ptr`.
-            unsafe { len_slot.write(required) };
-            return CR_ERR_BUFFER_TOO_SMALL;
-        }
-        // SAFETY: `out_buf` is non-NULL and has capacity >= `id_bytes.len() + 1` bytes.
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
         unsafe {
-            ptr::copy_nonoverlapping(id_bytes.as_ptr(), out_buf.cast::<u8>(), id_bytes.len());
-            *out_buf.add(id_bytes.len()) = 0;
-            len_slot.write(id_bytes.len());
+            ptr::addr_of_mut!((*out).threshold).write(pol.threshold());
+            ptr::addr_of_mut!((*out).minimum_count).write(pol.minimum_count());
+            ptr::addr_of_mut!((*out).max_snapshot_age).write(pol.max_snapshot_age());
+            ptr::addr_of_mut!((*out).allowed_suite_count).write(pol.allowed_suites().len());
         }
         CR_OK
     })
+}
+
+/// Report a client's supported major version, limits and capability count.
+///
+/// # Safety
+/// `handle` must be a live handle; `out_info` must be writable with a matching `struct_size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_client_info(
+    handle: *const CrClient,
+    out_info: *mut CrClientInfo,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
+        let out = match unsafe { checked_out_struct_ptr(out_info) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe {
+            ptr::addr_of_mut!((*out).supported_major).write(0);
+            ptr::addr_of_mut!((*out).max_input_bytes).write(0);
+            ptr::addr_of_mut!((*out).max_list_length).write(0);
+            ptr::addr_of_mut!((*out).capability_count).write(0);
+        }
+        // SAFETY: Pointer and alignment checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe {
+            ptr::addr_of_mut!((*out).supported_major).write(client.supported_major());
+            ptr::addr_of_mut!((*out).max_input_bytes).write(client.max_input_bytes() as u64);
+            ptr::addr_of_mut!((*out).max_list_length).write(client.max_list_length() as u64);
+            ptr::addr_of_mut!((*out).capability_count).write(client.capabilities().len());
+        }
+        CR_OK
+    })
+}
+
+/// Copy the declared capability label at `index` using the [`cr_policy_id`] buffer protocol.
+///
+/// An out-of-range `index` returns `CR_ERR_INVALID_INPUT` with `*out_len == 0`.
+///
+/// # Safety
+/// `handle` must be a live client handle; `out_buf` and `out_len` as for [`cr_policy_id`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_client_capability(
+    handle: *const CrClient,
+    index: usize,
+    out_buf: *mut c_char,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        copy_handle_str(handle, out_buf, out_cap, out_len, |c| {
+            c.inner.capabilities().get(index).map(String::as_str)
+        })
+    }
 }
 
 /// Release a policy handle allocated by [`cr_policy_load`]. NULL is a no-op.
@@ -1034,6 +1406,28 @@ pub unsafe extern "C" fn cr_policy_free(policy: *mut CrPolicy) {
     }));
 }
 
+/// # Safety
+/// Same pointer contract as [`cr_negotiate_version`], excluding `out_result`.
+unsafe fn negotiate_version_inner(
+    handle: *const CrClient,
+    major: i64,
+    minor: i64,
+    critical_fields: *const *const c_char,
+    critical_count: usize,
+) -> Result<VerificationResult, i32> {
+    // SAFETY: `checked_handle_ref` validates non-NULL and alignment.
+    let client = &unsafe { checked_handle_ref(handle) }?.inner;
+    let mut remaining_bytes = client.max_input_bytes();
+    let crits = read_c_str_array_budget(
+        critical_fields,
+        critical_count,
+        client.max_list_length(),
+        &mut remaining_bytes,
+    )?;
+    let refs: Vec<&str> = crits.iter().map(String::as_str).collect();
+    negotiate_version(client, major, minor, &refs).map_err(|err| err.code().numeric_code())
+}
+
 /// Negotiate an incoming protocol version and critical field list.
 ///
 /// # Safety
@@ -1048,40 +1442,52 @@ pub unsafe extern "C" fn cr_negotiate_version(
     critical_count: usize,
     out_result: *mut CrVerificationResult,
 ) -> i32 {
-    ffi_guard(|| {
-        // SAFETY: `checked_out_struct_ptr` validates non-NULL, alignment, and `struct_size` without `&mut`.
-        let out = match unsafe { checked_out_struct_ptr(out_result) } {
-            Ok(o) => o,
-            Err(code) => return code,
-        };
-        // SAFETY: `out` validated by `checked_out_struct_ptr`.
-        unsafe { init_verification_result(out) };
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            negotiate_version_inner(handle, major, minor, critical_fields, critical_count)
+        })
+    }
+}
 
-        // SAFETY: `checked_handle_ref` validates non-NULL and alignment.
-        let client = match unsafe { checked_handle_ref(handle) } {
-            Ok(c) => &c.inner,
-            Err(code) => return code,
-        };
-        let mut remaining_bytes = client.max_input_bytes();
-        let crits = match read_c_str_array_budget(
-            critical_fields,
-            critical_count,
-            client.max_list_length(),
-            &mut remaining_bytes,
-        ) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        let refs: Vec<&str> = crits.iter().map(String::as_str).collect();
-        match negotiate_version(client, major, minor, &refs) {
-            Ok(res) => {
-                // SAFETY: `out` validated by `checked_out_struct_ptr`.
-                unsafe { write_verification_result(out, &res) };
-                CR_OK
-            }
-            Err(err) => err.code().numeric_code(),
-        }
-    })
+/// [`cr_negotiate_version`] that also reports the passed checks.
+///
+/// # Safety
+/// Same contract as [`cr_negotiate_version`], with `out_result` a `CrVerificationDetail`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_negotiate_version_ex(
+    handle: *const CrClient,
+    major: i64,
+    minor: i64,
+    critical_fields: *const *const c_char,
+    critical_count: usize,
+    out_result: *mut CrVerificationDetail,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            negotiate_version_inner(handle, major, minor, critical_fields, critical_count)
+        })
+    }
+}
+
+/// # Safety
+/// Same pointer contract as [`cr_evaluate_policy`], excluding `out_result`.
+unsafe fn evaluate_policy_inner(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    ratings: *const i64,
+    ratings_len: usize,
+) -> Result<VerificationResult, i32> {
+    // SAFETY: Pointer and alignment checks precede dereference.
+    let client = &unsafe { checked_handle_ref(handle) }?.inner;
+    let pol = &unsafe { checked_handle_ref(policy) }?.inner;
+    if ratings_len > client.max_list_length() {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `checked_slice` validates non-NULL, alignment, and `isize::MAX` byte-length bound.
+    let ratings_slice = unsafe { checked_slice(ratings, ratings_len) }?;
+    evaluate_policy(client, pol, ratings_slice).map_err(|err| err.code().numeric_code())
 }
 
 /// Evaluate the noncryptographic MOCK R0 arithmetic policy over `ratings`.
@@ -1097,41 +1503,74 @@ pub unsafe extern "C" fn cr_evaluate_policy(
     ratings_len: usize,
     out_result: *mut CrVerificationResult,
 ) -> i32 {
-    ffi_guard(|| {
-        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
-        let out = match unsafe { checked_out_struct_ptr(out_result) } {
-            Ok(o) => o,
-            Err(code) => return code,
-        };
-        // SAFETY: `out` validated by `checked_out_struct_ptr`.
-        unsafe { init_verification_result(out) };
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            evaluate_policy_inner(handle, policy, ratings, ratings_len)
+        })
+    }
+}
 
-        // SAFETY: Pointer and alignment checks precede dereference.
-        let client = match unsafe { checked_handle_ref(handle) } {
-            Ok(c) => &c.inner,
-            Err(code) => return code,
+/// [`cr_evaluate_policy`] that also reports the passed checks.
+///
+/// # Safety
+/// Same contract as [`cr_evaluate_policy`], with `out_result` a `CrVerificationDetail`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_evaluate_policy_ex(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    ratings: *const i64,
+    ratings_len: usize,
+    out_result: *mut CrVerificationDetail,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            evaluate_policy_inner(handle, policy, ratings, ratings_len)
+        })
+    }
+}
+
+/// # Safety
+/// Same pointer contract as [`cr_check_policy_binding`], excluding `out_result`.
+unsafe fn check_policy_binding_inner(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    presented: *const CrPresentedBinding,
+) -> Result<VerificationResult, i32> {
+    // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+    let client = &unsafe { checked_handle_ref(handle) }?.inner;
+    let pol = &unsafe { checked_handle_ref(policy) }?.inner;
+    let p = unsafe { checked_struct_ref(presented) }?;
+    let mut remaining_bytes = client.max_input_bytes();
+    let fields = [p.policy_id, p.domain_id, p.suite_id, p.audience_id]
+        .map(|field| read_c_str_budget(field, &mut remaining_bytes));
+    // A NULL or over-limit field is the caller's error even when another is bad UTF-8.
+    let invalid_encoding = SdkErrorCode::InvalidEncoding.numeric_code();
+    if let Some(&code) = fields
+        .iter()
+        .filter_map(|field| field.as_ref().err())
+        .find(|&&code| code != invalid_encoding)
+    {
+        return Err(code);
+    }
+    let [Ok(policy_id), Ok(domain_id), Ok(suite_id), Ok(audience_id)] = fields else {
+        let res = VerificationResult {
+            status: VerifierStatus::Invalid,
+            reason: Some(SdkErrorCode::InvalidEncoding),
+            policy_id: Some(pol.policy_id().to_owned()),
+            checks_passed: Vec::new(),
+            mock: true,
         };
-        let pol = match unsafe { checked_handle_ref(policy) } {
-            Ok(p) => &p.inner,
-            Err(code) => return code,
-        };
-        if ratings_len > client.max_list_length() {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `checked_slice` validates non-NULL, alignment, and `isize::MAX` byte-length bound.
-        let ratings_slice = match unsafe { checked_slice(ratings, ratings_len) } {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        match evaluate_policy(client, pol, ratings_slice) {
-            Ok(res) => {
-                // SAFETY: `out` validated by `checked_out_struct_ptr`.
-                unsafe { write_verification_result(out, &res) };
-                CR_OK
-            }
-            Err(err) => err.code().numeric_code(),
-        }
-    })
+        return Ok(res);
+    };
+    let input = PresentedBindingInput {
+        policy_id,
+        domain_id,
+        suite_id,
+        audience_id,
+    };
+    check_policy_binding(client, pol, &input).map_err(|err| err.code().numeric_code())
 }
 
 /// Check presentation policy binding against a loaded policy handle.
@@ -1145,61 +1584,69 @@ pub unsafe extern "C" fn cr_check_policy_binding(
     presented: *const CrPresentedBinding,
     out_result: *mut CrVerificationResult,
 ) -> i32 {
-    ffi_guard(|| {
-        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
-        let out = match unsafe { checked_out_struct_ptr(out_result) } {
-            Ok(o) => o,
-            Err(code) => return code,
-        };
-        // SAFETY: `out` validated by `checked_out_struct_ptr`.
-        unsafe { init_verification_result(out) };
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            check_policy_binding_inner(handle, policy, presented)
+        })
+    }
+}
 
-        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
-        let client = match unsafe { checked_handle_ref(handle) } {
-            Ok(c) => &c.inner,
-            Err(code) => return code,
-        };
-        let pol = match unsafe { checked_handle_ref(policy) } {
-            Ok(p) => &p.inner,
-            Err(code) => return code,
-        };
-        let p = match unsafe { checked_struct_ref(presented) } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        let mut remaining_bytes = client.max_input_bytes();
-        let (Ok(policy_id), Ok(domain_id), Ok(suite_id), Ok(audience_id)) = (
-            read_c_str_budget(p.policy_id, &mut remaining_bytes),
-            read_c_str_budget(p.domain_id, &mut remaining_bytes),
-            read_c_str_budget(p.suite_id, &mut remaining_bytes),
-            read_c_str_budget(p.audience_id, &mut remaining_bytes),
-        ) else {
-            let res = VerificationResult {
-                status: VerifierStatus::Invalid,
-                reason: Some(SdkErrorCode::InvalidEncoding),
-                policy_id: None,
-                checks_passed: Vec::new(),
-                mock: true,
-            };
-            // SAFETY: `out` validated by `checked_out_struct_ptr`.
-            unsafe { write_verification_result(out, &res) };
-            return CR_OK;
-        };
-        let input = PresentedBindingInput {
-            policy_id,
-            domain_id,
-            suite_id,
-            audience_id,
-        };
-        match check_policy_binding(client, pol, &input) {
-            Ok(res) => {
-                // SAFETY: `out` validated by `checked_out_struct_ptr`.
-                unsafe { write_verification_result(out, &res) };
-                CR_OK
-            }
-            Err(err) => err.code().numeric_code(),
-        }
-    })
+/// [`cr_check_policy_binding`] that also reports the passed checks.
+///
+/// # Safety
+/// Same contract as [`cr_check_policy_binding`], with `out_result` a `CrVerificationDetail`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_check_policy_binding_ex(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    presented: *const CrPresentedBinding,
+    out_result: *mut CrVerificationDetail,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            check_policy_binding_inner(handle, policy, presented)
+        })
+    }
+}
+
+/// # Safety
+/// Same pointer contract as [`cr_check_freshness`], excluding `out_result`.
+unsafe fn check_freshness_inner(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    presentation: *const CrFreshnessPresentation,
+    now: i64,
+    seen_challenges: *const *const c_char,
+    seen_count: usize,
+) -> Result<VerificationResult, i32> {
+    // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+    let client = &unsafe { checked_handle_ref(handle) }?.inner;
+    let pol = &unsafe { checked_handle_ref(policy) }?.inner;
+    let p = unsafe { checked_struct_ref(presentation) }?;
+    let mut remaining_bytes = client.max_input_bytes();
+    let seen = read_c_str_array_budget(
+        seen_challenges,
+        seen_count,
+        client.max_list_length(),
+        &mut remaining_bytes,
+    )?;
+    let seen_refs: Vec<&str> = seen.iter().map(String::as_str).collect();
+    let challenge_id = match read_c_str_budget(p.challenge_id, &mut remaining_bytes) {
+        Ok(s) => s,
+        // The core rejects the empty ID as INVALID / INVALID_ENCODING.
+        Err(code) if code == SdkErrorCode::InvalidEncoding.numeric_code() => String::new(),
+        Err(code) => return Err(code),
+    };
+    let pres = FreshnessPresentation {
+        issued_at: p.issued_at,
+        expires_at: p.expires_at,
+        snapshot_time: p.snapshot_time,
+        challenge_id,
+    };
+    let store = SliceReplayStore(&seen_refs);
+    check_freshness(client, pol, &pres, now, &store).map_err(|err| err.code().numeric_code())
 }
 
 /// Check presentation freshness and replay against caller-supplied `now` and `seen_challenges`.
@@ -1217,57 +1664,48 @@ pub unsafe extern "C" fn cr_check_freshness(
     seen_count: usize,
     out_result: *mut CrVerificationResult,
 ) -> i32 {
-    ffi_guard(|| {
-        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
-        let out = match unsafe { checked_out_struct_ptr(out_result) } {
-            Ok(o) => o,
-            Err(code) => return code,
-        };
-        // SAFETY: `out` validated by `checked_out_struct_ptr`.
-        unsafe { init_verification_result(out) };
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            check_freshness_inner(
+                handle,
+                policy,
+                presentation,
+                now,
+                seen_challenges,
+                seen_count,
+            )
+        })
+    }
+}
 
-        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
-        let client = match unsafe { checked_handle_ref(handle) } {
-            Ok(c) => &c.inner,
-            Err(code) => return code,
-        };
-        let pol = match unsafe { checked_handle_ref(policy) } {
-            Ok(p) => &p.inner,
-            Err(code) => return code,
-        };
-        let p = match unsafe { checked_struct_ref(presentation) } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        let mut remaining_bytes = client.max_input_bytes();
-        let seen = match read_c_str_array_budget(
-            seen_challenges,
-            seen_count,
-            client.max_list_length(),
-            &mut remaining_bytes,
-        ) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        let seen_refs: Vec<&str> = seen.iter().map(String::as_str).collect();
-        let challenge_id =
-            read_c_str_budget(p.challenge_id, &mut remaining_bytes).unwrap_or_default();
-        let pres = FreshnessPresentation {
-            issued_at: p.issued_at,
-            expires_at: p.expires_at,
-            snapshot_time: p.snapshot_time,
-            challenge_id,
-        };
-        let store = SliceReplayStore(&seen_refs);
-        match check_freshness(client, pol, &pres, now, &store) {
-            Ok(res) => {
-                // SAFETY: `out` validated by `checked_out_struct_ptr`.
-                unsafe { write_verification_result(out, &res) };
-                CR_OK
-            }
-            Err(err) => err.code().numeric_code(),
-        }
-    })
+/// [`cr_check_freshness`] that also reports the passed checks.
+///
+/// # Safety
+/// Same contract as [`cr_check_freshness`], with `out_result` a `CrVerificationDetail`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_check_freshness_ex(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    presentation: *const CrFreshnessPresentation,
+    now: i64,
+    seen_challenges: *const *const c_char,
+    seen_count: usize,
+    out_result: *mut CrVerificationDetail,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            check_freshness_inner(
+                handle,
+                policy,
+                presentation,
+                now,
+                seen_challenges,
+                seen_count,
+            )
+        })
+    }
 }
 
 /// Apply one explicit lifecycle event to a state machine instance.
@@ -1339,6 +1777,226 @@ pub unsafe extern "C" fn cr_lifecycle_apply_event(
     })
 }
 
+/// # Safety
+/// Same pointer contract as [`cr_evaluate_pipeline`], excluding `out_result`.
+unsafe fn evaluate_pipeline_inner(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    input: *const CrPipelineInput,
+    seen_challenges: *const CrStr,
+    seen_count: usize,
+) -> Result<VerificationResult, i32> {
+    // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
+    let client = &unsafe { checked_handle_ref(handle) }?.inner;
+    let pol = &unsafe { checked_handle_ref(policy) }?.inner;
+    let inp = unsafe { checked_struct_ref(input) }?;
+
+    let max_list = client.max_list_length();
+    let mut remaining_bytes = client.max_input_bytes();
+
+    if seen_count > max_list
+        || inp.critical_count > max_list
+        || inp.lifecycle_traces_count > max_list
+        || inp.ratings_len > max_list
+    {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+
+    let critical_fields = read_cr_str_array_budget(
+        inp.critical_fields,
+        inp.critical_count,
+        max_list,
+        &mut remaining_bytes,
+    )?;
+    let policy_id = read_cr_str_budget(inp.policy_id, &mut remaining_bytes)?;
+    let domain_id = read_cr_str_budget(inp.domain_id, &mut remaining_bytes)?;
+    let suite_id = read_cr_str_budget(inp.suite_id, &mut remaining_bytes)?;
+    let audience_id = read_cr_str_budget(inp.audience_id, &mut remaining_bytes)?;
+    let challenge_id = read_cr_str_budget(inp.challenge_id, &mut remaining_bytes)?;
+    let seen =
+        read_cr_str_array_budget(seen_challenges, seen_count, max_list, &mut remaining_bytes)?;
+
+    // Each lifecycle trace consumes at least 1 byte for its `machine` CrStr.
+    if inp.lifecycle_traces_count > remaining_bytes {
+        return Err(SdkErrorCode::InvalidInput.numeric_code());
+    }
+    // SAFETY: `checked_struct_array` checks count <= max_list, alignment, bounds, and
+    // EVERY element's `struct_size` before allocating.
+    let trace_refs = unsafe {
+        checked_struct_array(inp.lifecycle_traces, inp.lifecycle_traces_count, max_list)
+    }?;
+
+    // Pre-allocation aggregate DoS guard (W4-AUD-005): cap total lifecycle events across ALL
+    // traces at `max_list` AND verify minimum byte accounting fits within `remaining_bytes`
+    // BEFORE allocating `lifecycle_traces` or any per-trace `Vec<String>`.
+    let mut total_events: usize = 0;
+    let mut min_traces_budget: usize = 0;
+    for trace in &trace_refs {
+        let Some(next_events) = total_events.checked_add(trace.events_count) else {
+            return Err(SdkErrorCode::InvalidInput.numeric_code());
+        };
+        if next_events > max_list {
+            return Err(SdkErrorCode::InvalidInput.numeric_code());
+        }
+        total_events = next_events;
+
+        let machine_cost = trace.machine.len.max(1);
+        let Some(step_cost) = machine_cost.checked_add(trace.events_count) else {
+            return Err(SdkErrorCode::InvalidInput.numeric_code());
+        };
+        let Some(next_budget) = min_traces_budget.checked_add(step_cost) else {
+            return Err(SdkErrorCode::InvalidInput.numeric_code());
+        };
+        if next_budget > remaining_bytes {
+            return Err(SdkErrorCode::InvalidInput.numeric_code());
+        }
+        min_traces_budget = next_budget;
+    }
+
+    let mut lifecycle_traces = Vec::with_capacity(trace_refs.len());
+    let mut unknown_machine = false;
+    for trace in trace_refs {
+        let machine_str = read_cr_str_budget(trace.machine, &mut remaining_bytes)?;
+        let events = read_cr_str_array_budget(
+            trace.events,
+            trace.events_count,
+            max_list,
+            &mut remaining_bytes,
+        )?;
+        if let Some(machine) = LifecycleMachine::from_label(&machine_str) {
+            lifecycle_traces.push(PipelineLifecycleTrace { machine, events });
+        } else {
+            unknown_machine = true;
+        }
+    }
+
+    // SAFETY: `checked_slice` validates non-NULL (for len > 0), alignment, and `isize::MAX`.
+    let ratings_slice = unsafe { checked_slice(inp.ratings, inp.ratings_len) }?;
+
+    if unknown_machine || seen.iter().any(String::is_empty) {
+        let res = VerificationResult {
+            status: VerifierStatus::Invalid,
+            reason: Some(SdkErrorCode::InvalidEncoding),
+            policy_id: Some(pol.policy_id().to_owned()),
+            checks_passed: Vec::new(),
+            mock: true,
+        };
+        return Ok(res);
+    }
+
+    let sdk_input = PipelineInput {
+        version: VersionClaim {
+            major: inp.version_major,
+            minor: inp.version_minor,
+            critical_fields,
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id,
+            domain_id,
+            suite_id,
+            audience_id,
+        },
+        presentation: FreshnessPresentation {
+            issued_at: inp.issued_at,
+            expires_at: inp.expires_at,
+            snapshot_time: inp.snapshot_time,
+            challenge_id,
+        },
+        now: inp.now,
+        lifecycle_traces,
+        ratings: ratings_slice.to_vec(),
+    };
+    let seen_refs: Vec<&str> = seen.iter().map(String::as_str).collect();
+    let store = SliceReplayStore(&seen_refs);
+
+    match evaluate_pipeline(client, pol, &sdk_input, &store) {
+        Ok(res) => {
+            // Non-overclaim defense-in-depth: P10 pipeline must never emit CR_STATUS_VALID.
+            if matches!(res.status, VerifierStatus::Valid) {
+                return Err(CR_ERR_INTERNAL_PANIC);
+            }
+            Ok(res)
+        }
+        Err(err) => Err(err.code().numeric_code()),
+    }
+}
+
+/// Replay events from a lifecycle machine's initial state.
+///
+/// `machine` and `events` share one `max_input_bytes` budget. An unknown machine returns
+/// `CR_ERR_INVALID_INPUT`; `snapshot` and `presentation` return
+/// `CR_ERR_CAPABILITY_UNAVAILABLE` (B15). On success, `out_result->final_state` is
+/// library-allocated (or `{ NULL, 0 }` when absent) and MUST be released via
+/// [`cr_free_buffer`]. Never emits `CR_STATUS_VALID`.
+///
+/// # Safety
+/// `handle` must be live; `machine` and each of the `events_count` views in `events` must be
+/// readable; `out_result` must be writable with a matching `struct_size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_lifecycle_replay(
+    handle: *const CrClient,
+    machine: CrStr,
+    events: *const CrStr,
+    events_count: usize,
+    out_result: *mut CrLifecycleReplayResult,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
+        let out = match unsafe { checked_out_struct_ptr(out_result) } {
+            Ok(o) => o,
+            Err(code) => return code,
+        };
+        // SAFETY: `out` validated by `checked_out_struct_ptr`.
+        unsafe {
+            ptr::addr_of_mut!((*out).status).write(0);
+            ptr::addr_of_mut!((*out).reason).write(0);
+            ptr::addr_of_mut!((*out).final_state).write(empty_buffer());
+        }
+
+        // SAFETY: Pointer and alignment checks precede dereference.
+        let client = match unsafe { checked_handle_ref(handle) } {
+            Ok(c) => &c.inner,
+            Err(code) => return code,
+        };
+        let mut remaining_bytes = client.max_input_bytes();
+        let machine_str = match read_cr_str_budget(machine, &mut remaining_bytes) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let Some(machine) = LifecycleMachine::from_label(&machine_str) else {
+            return SdkErrorCode::InvalidInput.numeric_code();
+        };
+        let events = match read_cr_str_array_budget(
+            events,
+            events_count,
+            client.max_list_length(),
+            &mut remaining_bytes,
+        ) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let refs: Vec<&str> = events.iter().map(String::as_str).collect();
+        match lifecycle_replay(client, machine, &refs) {
+            Ok(res) => {
+                // Non-overclaim defense-in-depth: replay never emits CR_STATUS_VALID.
+                if matches!(res.status, VerifierStatus::Valid) {
+                    return CR_ERR_INTERNAL_PANIC;
+                }
+                // SAFETY: `out` validated by `checked_out_struct_ptr`.
+                unsafe {
+                    ptr::addr_of_mut!((*out).status).write(res.status.numeric_code());
+                    ptr::addr_of_mut!((*out).reason)
+                        .write(res.reason.map_or(0, SdkErrorCode::numeric_code));
+                    ptr::addr_of_mut!((*out).final_state)
+                        .write(res.final_state.map_or_else(empty_buffer, alloc_utf8_buffer));
+                }
+                CR_OK
+            }
+            Err(err) => err.code().numeric_code(),
+        }
+    })
+}
+
 /// Evaluate the full P10 noncryptographic verification pipeline against a loaded [`CrPolicy`]
 /// and caller-supplied `seen_challenges`.
 ///
@@ -1361,199 +2019,33 @@ pub unsafe extern "C" fn cr_evaluate_pipeline(
     seen_count: usize,
     out_result: *mut CrVerificationResult,
 ) -> i32 {
-    ffi_guard(|| {
-        // SAFETY: `checked_out_struct_ptr` validates pointers and `struct_size` without `&mut`.
-        let out = match unsafe { checked_out_struct_ptr(out_result) } {
-            Ok(o) => o,
-            Err(code) => return code,
-        };
-        // SAFETY: `out` validated by `checked_out_struct_ptr`.
-        unsafe { init_verification_result(out) };
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            evaluate_pipeline_inner(handle, policy, input, seen_challenges, seen_count)
+        })
+    }
+}
 
-        // SAFETY: Pointer, alignment, and `struct_size` checks precede dereference.
-        let client = match unsafe { checked_handle_ref(handle) } {
-            Ok(c) => &c.inner,
-            Err(code) => return code,
-        };
-        let pol = match unsafe { checked_handle_ref(policy) } {
-            Ok(p) => &p.inner,
-            Err(code) => return code,
-        };
-        let inp = match unsafe { checked_struct_ref(input) } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-
-        let max_list = client.max_list_length();
-        let mut remaining_bytes = client.max_input_bytes();
-
-        if seen_count > max_list
-            || inp.critical_count > max_list
-            || inp.lifecycle_traces_count > max_list
-            || inp.ratings_len > max_list
-        {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-
-        let critical_fields = match read_cr_str_array_budget(
-            inp.critical_fields,
-            inp.critical_count,
-            max_list,
-            &mut remaining_bytes,
-        ) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        let policy_id = match read_cr_str_budget(inp.policy_id, &mut remaining_bytes) {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        let domain_id = match read_cr_str_budget(inp.domain_id, &mut remaining_bytes) {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        let suite_id = match read_cr_str_budget(inp.suite_id, &mut remaining_bytes) {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        let audience_id = match read_cr_str_budget(inp.audience_id, &mut remaining_bytes) {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        let challenge_id = match read_cr_str_budget(inp.challenge_id, &mut remaining_bytes) {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        let seen = match read_cr_str_array_budget(
-            seen_challenges,
-            seen_count,
-            max_list,
-            &mut remaining_bytes,
-        ) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-
-        // Each lifecycle trace consumes at least 1 byte for its `machine` CrStr.
-        if inp.lifecycle_traces_count > remaining_bytes {
-            return SdkErrorCode::InvalidInput.numeric_code();
-        }
-        // SAFETY: `checked_struct_array` checks count <= max_list, alignment, bounds, and
-        // EVERY element's `struct_size` before allocating.
-        let trace_refs = match unsafe {
-            checked_struct_array(inp.lifecycle_traces, inp.lifecycle_traces_count, max_list)
-        } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-
-        // Pre-allocation aggregate DoS guard (W4-AUD-005): cap total lifecycle events across ALL
-        // traces at `max_list` AND verify minimum byte accounting fits within `remaining_bytes`
-        // BEFORE allocating `lifecycle_traces` or any per-trace `Vec<String>`.
-        let mut total_events: usize = 0;
-        let mut min_traces_budget: usize = 0;
-        for trace in &trace_refs {
-            let Some(next_events) = total_events.checked_add(trace.events_count) else {
-                return SdkErrorCode::InvalidInput.numeric_code();
-            };
-            if next_events > max_list {
-                return SdkErrorCode::InvalidInput.numeric_code();
-            }
-            total_events = next_events;
-
-            let machine_cost = trace.machine.len.max(1);
-            let Some(step_cost) = machine_cost.checked_add(trace.events_count) else {
-                return SdkErrorCode::InvalidInput.numeric_code();
-            };
-            let Some(next_budget) = min_traces_budget.checked_add(step_cost) else {
-                return SdkErrorCode::InvalidInput.numeric_code();
-            };
-            if next_budget > remaining_bytes {
-                return SdkErrorCode::InvalidInput.numeric_code();
-            }
-            min_traces_budget = next_budget;
-        }
-
-        let mut lifecycle_traces = Vec::with_capacity(trace_refs.len());
-        let mut unknown_machine = false;
-        for trace in trace_refs {
-            let machine_str = match read_cr_str_budget(trace.machine, &mut remaining_bytes) {
-                Ok(s) => s,
-                Err(code) => return code,
-            };
-            let events = match read_cr_str_array_budget(
-                trace.events,
-                trace.events_count,
-                max_list,
-                &mut remaining_bytes,
-            ) {
-                Ok(v) => v,
-                Err(code) => return code,
-            };
-            if let Some(machine) = LifecycleMachine::from_label(&machine_str) {
-                lifecycle_traces.push(PipelineLifecycleTrace { machine, events });
-            } else {
-                unknown_machine = true;
-            }
-        }
-
-        // SAFETY: `checked_slice` validates non-NULL (for len > 0), alignment, and `isize::MAX`.
-        let ratings_slice = match unsafe { checked_slice(inp.ratings, inp.ratings_len) } {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-
-        if unknown_machine || seen.iter().any(String::is_empty) {
-            let res = VerificationResult {
-                status: VerifierStatus::Invalid,
-                reason: Some(SdkErrorCode::InvalidEncoding),
-                policy_id: Some(pol.policy_id().to_owned()),
-                checks_passed: Vec::new(),
-                mock: true,
-            };
-            // SAFETY: `out` validated by `checked_out_struct_ptr`.
-            unsafe { write_verification_result(out, &res) };
-            return CR_OK;
-        }
-
-        let sdk_input = PipelineInput {
-            version: VersionClaim {
-                major: inp.version_major,
-                minor: inp.version_minor,
-                critical_fields,
-            },
-            presented_binding: PresentedBindingInput {
-                policy_id,
-                domain_id,
-                suite_id,
-                audience_id,
-            },
-            presentation: FreshnessPresentation {
-                issued_at: inp.issued_at,
-                expires_at: inp.expires_at,
-                snapshot_time: inp.snapshot_time,
-                challenge_id,
-            },
-            now: inp.now,
-            lifecycle_traces,
-            ratings: ratings_slice.to_vec(),
-        };
-        let seen_refs: Vec<&str> = seen.iter().map(String::as_str).collect();
-        let store = SliceReplayStore(&seen_refs);
-
-        match evaluate_pipeline(client, pol, &sdk_input, &store) {
-            Ok(res) => {
-                // Non-overclaim defense-in-depth: P10 pipeline must never emit CR_STATUS_VALID.
-                if matches!(res.status, VerifierStatus::Valid) {
-                    return CR_ERR_INTERNAL_PANIC;
-                }
-                // SAFETY: `out` validated by `checked_out_struct_ptr`.
-                unsafe { write_verification_result(out, &res) };
-                CR_OK
-            }
-            Err(err) => err.code().numeric_code(),
-        }
-    })
+/// [`cr_evaluate_pipeline`] that also reports the passed checks.
+///
+/// # Safety
+/// Same contract as [`cr_evaluate_pipeline`], with `out_result` a `CrVerificationDetail`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cr_evaluate_pipeline_ex(
+    handle: *const CrClient,
+    policy: *const CrPolicy,
+    input: *const CrPipelineInput,
+    seen_challenges: *const CrStr,
+    seen_count: usize,
+    out_result: *mut CrVerificationDetail,
+) -> i32 {
+    // SAFETY: Forwarded caller contract.
+    unsafe {
+        emit_verification(out_result, || {
+            evaluate_pipeline_inner(handle, policy, input, seen_challenges, seen_count)
+        })
+    }
 }
 
 /// Evaluate CR-COM-001 message expiry and evidence retention rules (`CR-COM-retention`).
@@ -2078,6 +2570,24 @@ mod tests {
             assert_eq!(got_code, code.as_str());
             assert_eq!(got_cat, code.category().as_str());
         }
+    }
+
+    #[test]
+    fn check_labels_map_to_bits_and_unknown_labels_fail() {
+        let labels = [
+            "version_gate",
+            "policy_binding",
+            "freshness",
+            "lifecycle",
+            "mock_r0_arithmetic",
+        ]
+        .map(str::to_owned);
+        assert_eq!(checks_mask(&labels), Ok(0x1f));
+        assert_eq!(checks_mask(&[]), Ok(0));
+        assert_eq!(
+            checks_mask(&["later_gate".to_owned()]),
+            Err(CR_ERR_INTERNAL_PANIC)
+        );
     }
 
     #[test]

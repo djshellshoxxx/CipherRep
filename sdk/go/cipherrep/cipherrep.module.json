@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-go",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "cipherrep.go"
+  ],
+  "dependencies": {
+    "workspace": [
+      "cipherrep-ffi"
+    ],
+    "external": []
+  },
+  "capabilities": [
+    "ffi"
+  ],
+  "targets": [
+    "go",
+    "linux"
+  ],
+  "build": {
+    "command": "go build ./...",
+    "deterministic": false
+  },
+  "test": {
+    "command": "go test ./..."
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "go.mod",
+      "cipherrep.go",
+      "link_default.go",
+      "link_pkgconfig.go",
+      "cipherrep.h",
+      "README.md",
+      "cipherrep.module.json"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [
+      "R0-arithmetic",
+      "P06-version-gate",
+      "P02-policy-binding",
+      "P02-freshness",
+      "P05-lifecycle",
+      "P10-pipeline",
+      "CR-COM-retention",
+      "P11-diversity-confidence"
+    ],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "policy-id",
+    "lifecycle-event",
+    "verifier-outcome"
+  ],
+  "qualification": "provisional"
+}

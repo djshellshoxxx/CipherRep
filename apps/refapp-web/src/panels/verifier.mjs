@@ -8,10 +8,9 @@ import {
   init,
   negotiate_version,
   load_policy,
+  mockPolicyDocument,
   check_policy_binding,
   check_freshness,
-  lifecycle_apply_event,
-  evaluate_policy,
   evaluatePipeline,
   verify_presentation,
   validate_credential,
@@ -19,7 +18,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
-import { el, clearNode, renderEnvelopeResult, badge } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge, bringIntoView, badRatingNote, fieldNote, inputHint } from "../ui-components.mjs";
 
 const GATE_PRESETS = [
   "DS-005",
@@ -81,13 +80,14 @@ export function runP10Inspection({
   const lifecycleTraces = machine === "none" ? [] : [{ machine, events }];
 
   const handle = init({
-    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    supportedMajor: localMajor,
     capabilities: ["mock-verifier"],
     limits: { maxInputBytes: 65536, maxListLength: 256 },
     knownCriticalFields: ["policy-id", "audience"],
   });
 
   let envelope;
+  let haltSummary = null;
   const stages = [
     { label: "1. Version Gate (P06)", badgeText: "PENDING", tone: "neutral" },
     { label: "2. Policy Binding (P02)", badgeText: "PENDING", tone: "neutral" },
@@ -115,7 +115,7 @@ export function runP10Inspection({
     } catch (err) {
       if (!(err instanceof SdkError) || !["INVALID_INPUT", "INVALID_ENCODING"].includes(err.code)) throw err;
       return {
-        envelope: buildMockEnvelope({ status: "INVALID", reason: "INVALID_INPUT", authorizesClaim: false, note: err.message }),
+        envelope: buildMockEnvelope({ status: "INVALID", reason: err.code, authorizesClaim: false, note: err.message }),
         stages: stages.map((stage) => ({ ...stage, badgeText: "SKIPPED" })),
       };
     }
@@ -144,47 +144,21 @@ export function runP10Inspection({
         seenChallenges
       );
 
-      // Reflect exact SDK precedence outcome across stages using SDK stage ops
+      // The SDK names the passed checks only on CONTINUE. It does not report which
+      // stage halted a pipeline, so no stage is attributed here.
       if (envelope.pipeline_gate === "CONTINUE") {
-        stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
-        stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
-        stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
-        stages[3] = { ...stages[3], badgeText: machine === "none" ? "SKIPPED" : "CONTINUE", tone: machine === "none" ? "neutral" : "success" };
-        stages[4] = { ...stages[4], badgeText: "PASS -> CONTINUE", tone: "success" };
+        const names = ["version_gate", "policy_binding", "freshness", "lifecycle", "mock_r0_arithmetic"];
+        names.forEach((name, idx) => {
+          stages[idx] = envelope.checksPassed.includes(name)
+            ? { ...stages[idx], badgeText: name === "mock_r0_arithmetic" ? "PASS -> CONTINUE" : "CONTINUE", tone: "success" }
+            : { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
+        });
         stages[5] = { ...stages[5], badgeText: "gate_pending: D3, D4", tone: "gap" };
       } else {
-        const vRes = negotiate_version(handle, { major: msgMajor, minor: msgMinor, criticalFields });
-        const pRes = check_policy_binding(policyHandle, {
-          policy_id: presPolicyId,
-          domain_id: presDomainId,
-          audience_id: presAudienceId,
-          suite_id: presSuiteId,
+        stages.forEach((stage, idx) => {
+          stages[idx] = { ...stage, badgeText: "not reported", tone: "neutral" };
         });
-        const fRes = check_freshness(handle, {
-          now,
-          verifier: { max_snapshot_age: maxSnapshotAge, seen_challenges: seenChallenges },
-          presentation: {
-            issued_at: issuedAt,
-            expires_at: expiresAt,
-            snapshot_time: snapshotTime,
-            challenge_id: challengeId,
-          },
-        });
-        const lRes = machine === "none" ? { lifecycle_gate: "CONTINUE" } : lifecycle_apply_event(handle, { machine, events });
-        const rRes = evaluate_policy(policyHandle, { ratings, threshold, minimum_count: minimumCount });
-        const checks = [vRes.accepted, pRes.status === null, fRes.status === null, lRes.lifecycle_gate === "CONTINUE", rRes.arithmetic_gate === "PASS"];
-        let failed = false;
-        for (let idx = 0; idx < 5; idx++) {
-          if (failed) {
-            stages[idx] = { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
-          } else if (!checks[idx]) {
-            stages[idx] = { ...stages[idx], badgeText: `${envelope.status}: ${envelope.reason}`, tone: "danger" };
-            failed = true;
-          } else {
-            stages[idx] = { ...stages[idx], badgeText: idx === 4 ? "PASS" : "CONTINUE", tone: "success" };
-          }
-        }
-        stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
+        haltSummary = `SDK halted: ${envelope.status} / ${envelope.reason}`;
       }
     } catch (err) {
       if (!(err instanceof SdkError) || err.code !== "CAPABILITY_UNAVAILABLE" || !err.blockedBy.includes("B15")) throw err;
@@ -204,7 +178,7 @@ export function runP10Inspection({
     handle_release(handle);
   }
 
-  return { envelope, stages };
+  return { envelope, stages, haltSummary };
 }
 
 export function runVerifierInspection({
@@ -232,7 +206,7 @@ export function runVerifierInspection({
   const allowedSuites = parseAllowedSuites(allowedSuitesText);
 
   const handle = init({
-    supportedMajor: Number.isInteger(localMajor) && localMajor >= 0 ? localMajor : 1,
+    supportedMajor: localMajor,
     capabilities: ["mock-verifier"],
     limits: { maxInputBytes: 65536, maxListLength: 256 },
     knownCriticalFields: ["policy-id", "audience"],
@@ -242,7 +216,7 @@ export function runVerifierInspection({
   try {
     const { policyHandle } = load_policy(handle, {
       encoding: "json-utf8",
-      document: JSON.stringify({
+      document: mockPolicyDocument({
         policy_id: verPolicyId,
         domain_id: verDomainId,
         audience_id: verAudienceId,
@@ -251,6 +225,8 @@ export function runVerifierInspection({
       }),
     });
     try {
+      // Gates run one at a time, in precedence order, so the challenge is recorded
+      // only after the freshness check has passed.
       const versionEnv = negotiate_version(handle, {
         major: msgMajor,
         minor: msgMinor,
@@ -370,11 +346,24 @@ export function initVerifierPanel(container, announce) {
   const p10ThresholdInp = el("input", { id: "vf-p10-threshold", type: "number", class: "field-input", value: "90", min: "0", max: "100" });
   const p10MinCountInp = el("input", { id: "vf-p10-mincount", type: "number", class: "field-input", value: "20", min: "1" });
 
+  const ratingsNote = fieldNote(p10RatingsInp);
+  const hint = inputHint();
+
+  const configInputs = [
+    localMajorInp, msgMajorInp, msgMinorInp, verPolicyInp, verDomainInp, verAudienceInp,
+    presPolicyInp, presDomainInp, presAudienceInp, presSuiteInp, nowInp, iatInp, expInp,
+    snapInp, maxAgeInp, cidInp, p10ThresholdInp, p10MinCountInp,
+  ];
+
   const storeView = el("div", { class: "store-view" });
   const pipelineStageView = el("div", { class: "sub-box" });
   const outputBox = el("div", { class: "result-panel" });
 
   function renderStoreView() {
+    preserveFocus(storeView, renderStore);
+  }
+
+  function renderStore() {
     clearNode(storeView);
     const ids = challengeStore.list();
     storeView.appendChild(
@@ -383,6 +372,7 @@ export function initVerifierPanel(container, announce) {
         el("button", {
           type: "button",
           class: "btn btn-secondary",
+          "data-focus-key": "store:reset",
           text: "Reset ChallengeStore to [c-old]",
           onClick: () => {
             challengeStore.clear();
@@ -395,7 +385,7 @@ export function initVerifierPanel(container, announce) {
     );
   }
 
-  function renderPipelineStages(stages) {
+  function renderPipelineStages(stages, haltSummary) {
     clearNode(pipelineStageView);
     pipelineStageView.appendChild(el("h4", { text: "P10 Stage-by-Stage Precedence" }));
     const list = el(
@@ -409,37 +399,51 @@ export function initVerifierPanel(container, announce) {
       )
     );
     pipelineStageView.appendChild(list);
+    if (haltSummary) pipelineStageView.appendChild(el("p", { class: "muted", text: haltSummary }));
+  }
+
+  // The result box is below the whole form, so a click has to bring it into view.
+  function showResult() {
+    bringIntoView(outputBox);
+  }
+
+  // A bad rating is named under its field, so after a pipeline run that is what must be on screen.
+  function showPipelineResult() {
+    bringIntoView(ratingsNote.node.hidden ? outputBox : p10RatingsInp.parentElement);
+  }
+
+  // Call after markInvalidFields: the hint is only for a rejection that left nothing marked.
+  function explain(reason, check, ratingNote = "") {
+    ratingsNote.set(ratingNote);
+    const located = ratingNote || configInputs.some((input) => input.hasAttribute("aria-invalid"));
+    hint.set(reason === "INVALID_ENCODING" && !located ? check : "");
+  }
+
+  const PIPELINE_CHECK = "Check the lifecycle events, the ratings and the number fields.";
+  const GATE_CHECK = "Check the number fields, the IDs and the critical fields.";
+
+  // Only SDK errors are reported as rejected input; renderSdkError rethrows the rest.
+  function rejectInput(err, check, ratingNote) {
+    renderSdkError(outputBox, err);
+    markInvalidFields(configInputs, true);
+    explain(err.code, check, ratingNote);
+    announce(`Input rejected: ${err.code}`);
   }
 
   function runP10Pipeline() {
-    const { envelope, stages } = runP10Inspection({
-      localMajor: Number(localMajorInp.value),
-      msgMajor: Number(msgMajorInp.value),
-      msgMinor: Number(msgMinorInp.value),
-      criticalFields: parseCsvList(msgCriticalInp.value),
-      verPolicyId: verPolicyInp.value,
-      verDomainId: verDomainInp.value,
-      verAudienceId: verAudienceInp.value,
-      allowedSuitesText: verSuitesInp.value,
-      presPolicyId: presPolicyInp.value,
-      presDomainId: presDomainInp.value,
-      presAudienceId: presAudienceInp.value,
-      presSuiteId: presSuiteInp.value,
-      now: Number(nowInp.value),
-      issuedAt: Number(iatInp.value),
-      expiresAt: Number(expInp.value),
-      snapshotTime: Number(snapInp.value),
-      maxSnapshotAge: Number(maxAgeInp.value),
-      challengeId: cidInp.value,
-      machine: p10MachineSel.value,
-      events: parseCsvList(p10EventsInp.value),
-      ratings: parseIntList(p10RatingsInp.value),
-      threshold: p10ThresholdInp.valueAsNumber,
-      minimumCount: p10MinCountInp.valueAsNumber,
-      seenChallenges: challengeStore.list(),
-    });
+    let inspection;
+    try {
+      inspection = inspectP10();
+    } catch (err) {
+      clearNode(pipelineStageView);
+      rejectInput(err, PIPELINE_CHECK, badRatingNote(p10RatingsInp.value));
+      return;
+    }
+    const { envelope, stages, haltSummary } = inspection;
+    markInvalidFields(configInputs, envelope.status !== null);
+    explain(envelope.reason, PIPELINE_CHECK, badRatingNote(p10RatingsInp.value));
 
-    renderPipelineStages(stages);
+    renderPipelineStages(stages, haltSummary);
     renderEnvelopeResult(outputBox, envelope, {
       heading: "P10 End-to-End Noncryptographic Pipeline Output",
     });
@@ -450,11 +454,11 @@ export function initVerifierPanel(container, announce) {
     );
   }
 
-  function runFullInspection({ recordChallenge = false } = {}) {
-    const envelope = runVerifierInspection({
-      localMajor: Number(localMajorInp.value),
-      msgMajor: Number(msgMajorInp.value),
-      msgMinor: Number(msgMinorInp.value),
+  function inspectP10() {
+    return runP10Inspection({
+      localMajor: intField(localMajorInp),
+      msgMajor: intField(msgMajorInp),
+      msgMinor: intField(msgMinorInp),
       criticalFields: parseCsvList(msgCriticalInp.value),
       verPolicyId: verPolicyInp.value,
       verDomainId: verDomainInp.value,
@@ -464,15 +468,31 @@ export function initVerifierPanel(container, announce) {
       presDomainId: presDomainInp.value,
       presAudienceId: presAudienceInp.value,
       presSuiteId: presSuiteInp.value,
-      now: Number(nowInp.value),
-      issuedAt: Number(iatInp.value),
-      expiresAt: Number(expInp.value),
-      snapshotTime: Number(snapInp.value),
-      maxSnapshotAge: Number(maxAgeInp.value),
+      now: intField(nowInp),
+      issuedAt: intField(iatInp),
+      expiresAt: intField(expInp),
+      snapshotTime: intField(snapInp),
+      maxSnapshotAge: intField(maxAgeInp),
       challengeId: cidInp.value,
-      challengeStore,
-      recordChallenge,
+      machine: p10MachineSel.value,
+      events: parseCsvList(p10EventsInp.value),
+      ratings: parseIntList(p10RatingsInp.value),
+      threshold: intField(p10ThresholdInp),
+      minimumCount: intField(p10MinCountInp),
+      seenChallenges: challengeStore.list(),
     });
+  }
+
+  function runFullInspection({ recordChallenge = false } = {}) {
+    let envelope;
+    try {
+      envelope = inspectFull(recordChallenge);
+    } catch (err) {
+      rejectInput(err, GATE_CHECK);
+      return;
+    }
+    markInvalidFields(configInputs, Boolean(envelope.status));
+    explain(envelope.reason, GATE_CHECK);
 
     renderStoreView();
     renderEnvelopeResult(outputBox, envelope, {
@@ -481,7 +501,34 @@ export function initVerifierPanel(container, announce) {
     announce(`Verifier result: ${envelope.status || "CONTINUE"} ${envelope.reason || ""}`);
   }
 
+  function inspectFull(recordChallenge) {
+    return runVerifierInspection({
+      localMajor: intField(localMajorInp),
+      msgMajor: intField(msgMajorInp),
+      msgMinor: intField(msgMinorInp),
+      criticalFields: parseCsvList(msgCriticalInp.value),
+      verPolicyId: verPolicyInp.value,
+      verDomainId: verDomainInp.value,
+      verAudienceId: verAudienceInp.value,
+      allowedSuitesText: verSuitesInp.value,
+      presPolicyId: presPolicyInp.value,
+      presDomainId: presDomainInp.value,
+      presAudienceId: presAudienceInp.value,
+      presSuiteId: presSuiteInp.value,
+      now: intField(nowInp),
+      issuedAt: intField(iatInp),
+      expiresAt: intField(expInp),
+      snapshotTime: intField(snapInp),
+      maxSnapshotAge: intField(maxAgeInp),
+      challengeId: cidInp.value,
+      challengeStore,
+      recordChallenge,
+    });
+  }
+
   function resetP10Defaults() {
+    markInvalidFields(configInputs, false);
+    explain(null, "");
     localMajorInp.value = "1";
     msgMajorInp.value = "1";
     msgMinorInp.value = "0";
@@ -539,6 +586,7 @@ export function initVerifierPanel(container, announce) {
     const env = evaluateScenario(sc);
     renderStoreView();
     renderEnvelopeResult(outputBox, env, { heading: `${sc.id}: ${sc.title}` });
+    showResult();
     announce(`Loaded preset ${sc.id}: ${env.status} ${env.reason || ""}`);
   }
 
@@ -550,9 +598,11 @@ export function initVerifierPanel(container, announce) {
     });
     try {
       const env = validate_credential(handle, { credentialBytes: new Uint8Array([1, 2, 3]) });
+      hint.set("");
       renderEnvelopeResult(outputBox, env, {
         heading: "validate_credential (Fail-Closed D3/D4 Gate)",
       });
+      showResult();
       announce("validate_credential blocked pending D3 and D4");
     } finally {
       handle_release(handle);
@@ -597,8 +647,10 @@ export function initVerifierPanel(container, announce) {
               text: `${sc.id} (${sc.gap}): ${sc.title}`,
               onClick: () => {
                 const env = evaluateScenario(sc);
+                hint.set("");
                 renderEnvelopeResult(outputBox, env, { heading: `${sc.id} — ${sc.gap}` });
-                announce(`${sc.id} blocked by ${sc.blockedBy.join(", ")}`);
+                showResult();
+                announce(`${sc.id} blocked by ${env.blockedBy.join(", ")}`);
               },
             });
           }),
@@ -642,13 +694,19 @@ export function initVerifierPanel(container, announce) {
           type: "button",
           class: "btn btn-primary",
           text: "Run Pre-Gates + verify_presentation (Dry Run)",
-          onClick: () => runFullInspection({ recordChallenge: false }),
+          onClick: () => {
+            runFullInspection({ recordChallenge: false });
+            showResult();
+          },
         }),
         el("button", {
           type: "button",
           class: "btn btn-secondary",
           text: "Run & Record Challenge in ChallengeStore (Test Replay)",
-          onClick: () => runFullInspection({ recordChallenge: true }),
+          onClick: () => {
+            runFullInspection({ recordChallenge: true });
+            showResult();
+          },
         }),
       ]),
     ])
@@ -670,7 +728,7 @@ export function initVerifierPanel(container, announce) {
         el("div", { class: "field-group" }, [el("label", { for: "vf-p10-events", text: "Lifecycle Events (CSV)" }), p10EventsInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-p10-threshold", text: "R0 Threshold T [0..100]" }), p10ThresholdInp]),
         el("div", { class: "field-group" }, [el("label", { for: "vf-p10-mincount", text: "R0 Minimum Count M (>= 1)" }), p10MinCountInp]),
-        el("div", { class: "field-group field-span" }, [el("label", { for: "vf-p10-ratings", text: "R0 Synthetic Ratings (CSV in [0, 100])" }), p10RatingsInp]),
+        el("div", { class: "field-group field-span" }, [el("label", { for: "vf-p10-ratings", text: "R0 Synthetic Ratings (CSV in [0, 100])" }), p10RatingsInp, ratingsNote.node]),
       ]),
       el("div", { class: "button-row" }, [
         el("button", {
@@ -678,7 +736,10 @@ export function initVerifierPanel(container, announce) {
           type: "button",
           class: "btn btn-primary",
           text: "Run Full P10 Pipeline",
-          onClick: runP10Pipeline,
+          onClick: () => {
+            runP10Pipeline();
+            showPipelineResult();
+          },
         }),
         el("button", {
           type: "button",
@@ -687,6 +748,7 @@ export function initVerifierPanel(container, announce) {
           onClick: () => {
             resetP10Defaults();
             runP10Pipeline();
+            showPipelineResult();
           },
         }),
         el("button", {
@@ -698,6 +760,7 @@ export function initVerifierPanel(container, announce) {
             p10MachineSel.value = "authorization";
             p10EventsInp.value = "issued, consumed, consumed";
             runP10Pipeline();
+            showPipelineResult();
           },
         }),
         el("button", {
@@ -708,6 +771,7 @@ export function initVerifierPanel(container, announce) {
             resetP10Defaults();
             p10RatingsInp.value = [...Array(19).fill(90), 89].join(", ");
             runP10Pipeline();
+            showPipelineResult();
           },
         }),
       ]),
@@ -715,6 +779,7 @@ export function initVerifierPanel(container, announce) {
     ])
   );
 
+  container.appendChild(hint.node);
   container.appendChild(outputBox);
   renderStoreView();
   runP10Pipeline();

@@ -1,0 +1,23 @@
+# CipherRep C ABI: PROVISIONAL / NONCRYPTOGRAPHIC reference protocol.
+# UNLICENSED, not for redistribution. See share/cipherrep/LICENSE-STATUS.
+get_filename_component(_cipherrep_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+if(NOT TARGET CipherRep::cipherrep)
+  add_library(CipherRep::cipherrep SHARED IMPORTED)
+  # The library has no SONAME. Without IMPORTED_NO_SONAME the absolute
+  # install path would be recorded in the consumer's DT_NEEDED.
+  set_target_properties(CipherRep::cipherrep PROPERTIES
+    IMPORTED_LOCATION "${_cipherrep_prefix}/lib/libcipherrep_ffi.so"
+    IMPORTED_NO_SONAME TRUE
+    INTERFACE_INCLUDE_DIRECTORIES "${_cipherrep_prefix}/include")
+endif()
+
+if(NOT TARGET CipherRep::cipherrep_static)
+  add_library(CipherRep::cipherrep_static STATIC IMPORTED)
+  set_target_properties(CipherRep::cipherrep_static PROPERTIES
+    IMPORTED_LOCATION "${_cipherrep_prefix}/lib/libcipherrep_ffi.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${_cipherrep_prefix}/include"
+    INTERFACE_LINK_LIBRARIES "@STATIC_LINK_LIBRARIES@")
+endif()
+
+unset(_cipherrep_prefix)

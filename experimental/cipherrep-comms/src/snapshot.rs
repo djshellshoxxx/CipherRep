@@ -26,6 +26,16 @@
 //!   append-only record-count monotonicity (`record_count >= min_record_count`) with NO expiry
 //!   clock, proving that restoring an older or purged vault snapshot can never expire, truncate,
 //!   or modify immutable reputation evidence records.
+//!
+//! ## Size limits and visible metadata
+//!
+//! One snapshot holds at most [`MAX_SNAPSHOT_RECORDS`] records and [`MAX_SNAPSHOT_PAYLOAD_LEN`]
+//! encoded bytes. Both compartments enforce these limits when a record is added.
+//!
+//! Messages stored with a padding block size stay padded inside the payload. The holder of a
+//! snapshot still sees the suite, the generation, the record count and the total length, which is
+//! the sum of the padded message sizes, the exact sizes of messages stored without padding, and
+//! the size of each record's retention and padding fields.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -37,7 +47,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{
     AES_GCM_NONCE_LEN, IntoBoxedSecretKey, MAX_PLAINTEXT_LEN, PlaintextBuf, SecretKey, TAG_LEN,
-    XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, validate_block_size,
+    XCHACHA_NONCE_LEN, aead_decrypt, aead_encrypt, unpad_checked, validate_block_size,
 };
 use crate::error::CommsError;
 use crate::retention::{
@@ -51,11 +61,72 @@ pub const VAULT_SNAPSHOT_DOMAIN: &str = "cipherrep.exp.comms.v0.vault-snapshot";
 /// Canonical domain label for encrypted immutable evidence ledger snapshots.
 pub const EVIDENCE_SNAPSHOT_DOMAIN: &str = "cipherrep.exp.comms.v0.evidence-snapshot";
 /// Maximum number of records accepted in a single snapshot (DoS bound).
+///
+/// [`VaultCompartment`] and [`EvidenceLedger`] enforce this limit when a record is added, so
+/// neither can grow into a state that [`VaultCompartment::export_snapshot`] or
+/// [`EvidenceLedger::export_snapshot`] refuses.
 pub const MAX_SNAPSHOT_RECORDS: usize = 65_536;
+/// Maximum encoded size in bytes of all records in a single snapshot (16 MiB), enforced when a
+/// record is added like [`MAX_SNAPSHOT_RECORDS`].
+pub const MAX_SNAPSHOT_PAYLOAD_LEN: usize = MAX_PLAINTEXT_LEN;
 /// Maximum encrypted snapshot ciphertext length in bytes (16 MiB payload + 16-byte Poly1305 tag).
-const MAX_SNAPSHOT_CIPHERTEXT_LEN: usize = MAX_PLAINTEXT_LEN + TAG_LEN;
+const MAX_SNAPSHOT_CIPHERTEXT_LEN: usize = MAX_SNAPSHOT_PAYLOAD_LEN + TAG_LEN;
 /// Maximum length of an evidence record's `domain_id` string in bytes (64 KiB).
 const MAX_EVIDENCE_DOMAIN_LEN: usize = 65_536;
+/// Vault payload header: `storage_counter` (8) + `record_count` (8).
+pub(crate) const VAULT_PAYLOAD_HEADER_LEN: usize = 16;
+/// Evidence payload header: `record_count` (8).
+pub(crate) const EVIDENCE_PAYLOAD_HEADER_LEN: usize = 8;
+
+/// Encoded size of one vault record whose stored body (padded plaintext) is `body_len` bytes.
+///
+/// Independent of the read state, so marking a message as read never changes the snapshot size.
+pub(crate) fn vault_record_len(
+    retention: RetentionPolicy,
+    padding_block_size: Option<usize>,
+    body_len: usize,
+) -> usize {
+    let retention_len = retention.to_canonical_bytes().len();
+    let pad_len: usize = if padding_block_size.is_some() { 5 } else { 1 };
+    // id, sent_at, read flag and read_at, retention length, body length.
+    (16usize + 8 + 9 + 1 + 4)
+        .saturating_add(retention_len)
+        .saturating_add(pad_len)
+        .saturating_add(body_len)
+}
+
+/// Encoded size of one evidence record, rejecting an oversized `domain_id`.
+pub(crate) fn evidence_record_len(record: &ReputationEvidenceRecord) -> Result<usize, CommsError> {
+    if record.domain_id.len() > MAX_EVIDENCE_DOMAIN_LEN {
+        return Err(CommsError::PlaintextTooLarge);
+    }
+    // evidence_id, recorded_at, domain_id length, payload_digest, opaque_payload length.
+    Ok((16usize + 8 + 4 + 32 + 4)
+        .saturating_add(record.domain_id.len())
+        .saturating_add(record.opaque_payload.len()))
+}
+
+/// Checks that a compartment holding `stored_records` records of `stored_len` encoded bytes stays
+/// exportable after adding one of `record_len` bytes, and returns the new encoded total.
+///
+/// A record too large for any snapshot is [`CommsError::PlaintextTooLarge`]; one that only fails
+/// because of what is already stored is [`CommsError::CompartmentFull`].
+pub(crate) fn admit_record(
+    header_len: usize,
+    stored_records: usize,
+    stored_len: usize,
+    record_len: usize,
+) -> Result<usize, CommsError> {
+    let capacity = MAX_SNAPSHOT_PAYLOAD_LEN - header_len;
+    if record_len > capacity {
+        return Err(CommsError::PlaintextTooLarge);
+    }
+    let total = stored_len.saturating_add(record_len);
+    if stored_records >= MAX_SNAPSHOT_RECORDS || total > capacity {
+        return Err(CommsError::CompartmentFull);
+    }
+    Ok(total)
+}
 
 /// Summary returned by [`VaultCompartment::import_snapshot`] and
 /// [`VaultCompartment::restore_messages_from_snapshot`].
@@ -65,7 +136,8 @@ pub struct VaultRestoreReport {
     pub generation: u64,
     /// Number of non-expired conversational messages remaining in the restored vault.
     pub restored_count: usize,
-    /// Number of expired conversational messages immediately zeroized and purged during restore.
+    /// Number of conversational messages purged during restore, because they expired or because
+    /// [`VaultCompartment::remove_message`] removed them after they were read.
     pub purged_on_restore: usize,
 }
 
@@ -663,16 +735,9 @@ fn decode_vault_records<'a>(
             return Err(CommsError::InvalidSnapshot);
         }
         let sent_at = reader.read_u64_be()?;
-        let has_read_at = reader.read_u8()?;
-        let read_at = match has_read_at {
-            0 => None,
-            1 => {
-                let ts = reader.read_u64_be()?;
-                if ts < sent_at {
-                    return Err(CommsError::InvalidSnapshot);
-                }
-                Some(ts)
-            }
+        let read_at = match (reader.read_u8()?, reader.read_u64_be()?) {
+            (0, 0) => None,
+            (1, ts) if ts >= sent_at => Some(ts),
             _ => return Err(CommsError::InvalidSnapshot),
         };
 
@@ -692,12 +757,13 @@ fn decode_vault_records<'a>(
             _ => return Err(CommsError::InvalidSnapshot),
         };
 
-        let pt_len_u32 = reader.read_u32_be()?;
-        let pt_len = usize::try_from(pt_len_u32).map_err(|_| CommsError::InvalidSnapshot)?;
-        if pt_len > MAX_PLAINTEXT_LEN {
-            return Err(CommsError::PlaintextTooLarge);
+        let body_len =
+            usize::try_from(reader.read_u32_be()?).map_err(|_| CommsError::InvalidSnapshot)?;
+        let body = reader.read_bytes(body_len)?;
+        if let Some(bs) = padding_block_size {
+            // The body is re-sealed as is, so reject padding that could not be removed later.
+            let _ = unpad_checked(body, bs).map_err(|_| CommsError::InvalidSnapshot)?;
         }
-        let pt_slice = reader.read_bytes(pt_len)?;
 
         decoded.push(RestoredMessageInput {
             id,
@@ -705,7 +771,7 @@ fn decode_vault_records<'a>(
             sent_at,
             read_at,
             padding_block_size,
-            plaintext: pt_slice,
+            body,
         });
     }
 
@@ -764,11 +830,14 @@ impl VaultCompartment {
     ///
     /// - Skips any record already expired at `export_now` **before** decrypting or serializing
     ///   it (`W4-AUD-011`).
-    /// - Persists the monotonic `storage_counter` inside the authenticated payload so restored
-    ///   vaults never reuse per-message `(key, nonce)` pairs across restarts (`W4-AUD-001`).
+    /// - Persists the monotonic `storage_counter` inside the authenticated payload (`W4-AUD-001`).
+    ///   Restored vaults continue from it, but it cannot account for messages stored after the
+    ///   export; uniqueness across vaults comes from the random salt each vault instance draws.
     /// - Dispatches the exact AEAD primitive selected by `suite` (`XChaCha20-Poly1305` or
     ///   `AES-256-GCM`) and fails closed with [`CommsError::UnsupportedSuite`] for non-forward-secret
     ///   suites (`W4-AUD-011`).
+    /// - Keeps each message padded to its `padding_block_size`, so the snapshot length does not
+    ///   reveal the exact plaintext length of padded messages.
     /// - Exports **only** conversational messages; [`EvidenceLedger`] records are never bundled
     ///   inside a vault snapshot (`CR-COM-001` compartment separation).
     /// - Serializes into a single exact-sized [`PlaintextBuf`] with zero heap reallocations so
@@ -792,27 +861,15 @@ impl VaultCompartment {
         let record_count = u64::try_from(records.len()).map_err(|_| CommsError::InvalidSnapshot)?;
 
         // Precompute exact payload length so PlaintextBuf never reallocates sensitive heap bytes.
-        let mut total_len: usize = 16; // storage_counter (8) + record_count (8)
+        let mut total_len = VAULT_PAYLOAD_HEADER_LEN;
         for rec in &records {
-            let retention_len = rec.retention.to_canonical_bytes().len();
-            let read_len: usize = if rec.read_at.is_some() { 9 } else { 1 };
-            let pad_len: usize = if rec.padding_block_size.is_some() {
-                5
-            } else {
-                1
-            };
-            total_len = total_len
-                .checked_add(16) // id
-                .and_then(|n| n.checked_add(8)) // sent_at
-                .and_then(|n| n.checked_add(read_len))
-                .and_then(|n| n.checked_add(1)) // retention_len
-                .and_then(|n| n.checked_add(retention_len))
-                .and_then(|n| n.checked_add(pad_len))
-                .and_then(|n| n.checked_add(4)) // plaintext_len
-                .and_then(|n| n.checked_add(rec.plaintext.len()))
-                .ok_or(CommsError::PlaintextTooLarge)?;
+            total_len = total_len.saturating_add(vault_record_len(
+                rec.retention,
+                rec.padding_block_size,
+                rec.body.len(),
+            ));
         }
-        if total_len > MAX_PLAINTEXT_LEN {
+        if total_len > MAX_SNAPSHOT_PAYLOAD_LEN {
             return Err(CommsError::PlaintextTooLarge);
         }
 
@@ -824,13 +881,8 @@ impl VaultCompartment {
             for rec in &records {
                 writer.write_bytes(&rec.id.0)?;
                 writer.write_u64_be(rec.sent_at)?;
-                match rec.read_at {
-                    Some(ts) => {
-                        writer.write_u8(1)?;
-                        writer.write_u64_be(ts)?;
-                    }
-                    None => writer.write_u8(0)?,
-                }
+                writer.write_u8(u8::from(rec.read_at.is_some()))?;
+                writer.write_u64_be(rec.read_at.unwrap_or(0))?;
                 let retention_bytes = rec.retention.to_canonical_bytes();
                 let retention_len_u8 =
                     u8::try_from(retention_bytes.len()).map_err(|_| CommsError::InvalidSnapshot)?;
@@ -844,10 +896,10 @@ impl VaultCompartment {
                     }
                     None => writer.write_u8(0)?,
                 }
-                let pt_len_u32 = u32::try_from(rec.plaintext.len())
-                    .map_err(|_| CommsError::PlaintextTooLarge)?;
-                writer.write_u32_be(pt_len_u32)?;
-                writer.write_bytes(rec.plaintext.as_slice())?;
+                let body_len_u32 =
+                    u32::try_from(rec.body.len()).map_err(|_| CommsError::PlaintextTooLarge)?;
+                writer.write_u32_be(body_len_u32)?;
+                writer.write_bytes(rec.body.as_slice())?;
             }
             writer.finish_exact()?;
         }
@@ -893,8 +945,9 @@ impl VaultCompartment {
     /// - Rejects unsupported snapshot suites ([`CommsError::UnsupportedSuite`], `W4-AUD-011`).
     /// - Rejects backup rollback (`snapshot.generation < min_accepted_generation`) with
     ///   [`CommsError::SnapshotRollbackRejected`].
-    /// - Restores the persisted `storage_counter` strictly before re-sealing so per-message
-    ///   `(key, nonce)` pairs never collide across restarts (`W4-AUD-001`).
+    /// - Draws a fresh random instance salt from `rng` before re-sealing, so per-message
+    ///   `(key, nonce)` pairs do not repeat those of the exported vault or of another restore of
+    ///   the same snapshot, even for messages stored after the export (`W4-AUD-001`).
     /// - Filters out messages expired at `restore_now` **before** deriving per-message storage
     ///   keys or AEAD-sealing them (`W4-AUD-011`), zeroizing the decoded snapshot buffer on exit.
     /// - Re-seals surviving messages directly into heap-pinned `Box<StoredMessage>` entries
@@ -905,11 +958,15 @@ impl VaultCompartment {
         storage_key: impl IntoBoxedSecretKey,
         min_accepted_generation: u64,
         restore_now: u64,
+        rng: &mut impl CryptoRngCore,
     ) -> Result<(Self, VaultRestoreReport), CommsError> {
+        let mut instance_salt = [0u8; 32];
+        rng.fill_bytes(&mut instance_salt);
         Self::import_snapshot_boxed(
             snapshot,
             backup_key,
             storage_key.into_boxed_secret_key(),
+            instance_salt,
             min_accepted_generation,
             restore_now,
         )
@@ -919,6 +976,7 @@ impl VaultCompartment {
         snapshot: &EncryptedVaultSnapshot,
         backup_key: &SecretKey,
         storage_key: Box<SecretKey>,
+        instance_salt: [u8; 32],
         min_accepted_generation: u64,
         restore_now: u64,
     ) -> Result<(Self, VaultRestoreReport), CommsError> {
@@ -929,7 +987,8 @@ impl VaultCompartment {
             decrypt_vault_snapshot_payload(snapshot, backup_key, min_accepted_generation)?;
         let decoded = decode_vault_records(&payload, snapshot.record_count)?;
 
-        let mut vault = Self::new_with_evidence_boxed(storage_key, EvidenceLedger::default())?;
+        let mut vault =
+            Self::new_with_evidence_boxed(storage_key, instance_salt, EvidenceLedger::default())?;
         vault.set_storage_counter_monotonic(decoded.storage_counter);
         let mut purged_on_restore = 0usize;
         for input in &decoded.records {
@@ -957,6 +1016,15 @@ impl VaultCompartment {
     /// Transactionally restores conversational messages from `snapshot` into an existing
     /// [`VaultCompartment`], filtering out messages expired at `restore_now` before sealing,
     /// while **never** modifying, expiring, or deleting records in `self.evidence_ledger()`.
+    ///
+    /// A snapshot copy never makes a read message unread again: the earliest first-read time known
+    /// to this vault or the snapshot applies, including for `AfterRead` messages this vault has
+    /// already expired. One that was removed with [`VaultCompartment::remove_message`] after it was
+    /// read is left out and counted in `purged_on_restore`, also before its deadline. That record is
+    /// held in memory and covers the most recent
+    /// [`MAX_SNAPSHOT_RECORDS`] such messages. It does not survive a restart, so
+    /// [`VaultCompartment::import_snapshot`] restores the read state of the snapshot and only
+    /// `min_accepted_generation` keeps an older one out.
     ///
     /// If authentication, rollback protection, or payload decoding fails, neither existing
     /// conversational messages nor immutable evidence records are modified.
@@ -1007,24 +1075,11 @@ impl EvidenceLedger {
         }
         let record_count = u64::try_from(self.len()).map_err(|_| CommsError::InvalidSnapshot)?;
 
-        let mut total_len: usize = 8; // record_count
+        let mut total_len = EVIDENCE_PAYLOAD_HEADER_LEN;
         for rec in self.iter() {
-            if rec.domain_id.len() > MAX_EVIDENCE_DOMAIN_LEN
-                || rec.opaque_payload.len() > MAX_PLAINTEXT_LEN
-            {
-                return Err(CommsError::PlaintextTooLarge);
-            }
-            total_len = total_len
-                .checked_add(16) // evidence_id
-                .and_then(|n| n.checked_add(8)) // recorded_at
-                .and_then(|n| n.checked_add(4)) // domain_id_len
-                .and_then(|n| n.checked_add(rec.domain_id.len()))
-                .and_then(|n| n.checked_add(32)) // payload_digest
-                .and_then(|n| n.checked_add(4)) // opaque_payload_len
-                .and_then(|n| n.checked_add(rec.opaque_payload.len()))
-                .ok_or(CommsError::PlaintextTooLarge)?;
+            total_len = total_len.saturating_add(evidence_record_len(rec)?);
         }
-        if total_len > MAX_PLAINTEXT_LEN {
+        if total_len > MAX_SNAPSHOT_PAYLOAD_LEN {
             return Err(CommsError::PlaintextTooLarge);
         }
 
@@ -1204,12 +1259,12 @@ impl EvidenceLedger {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rand_core::{CryptoRng, RngCore};
     use sha2::Digest;
 
-    struct SnapshotTestRng {
+    pub(crate) struct SnapshotTestRng {
         seed: [u8; 32],
         counter: u64,
         buf: [u8; 32],
@@ -1217,7 +1272,7 @@ mod tests {
     }
 
     impl SnapshotTestRng {
-        fn new(seed: u8) -> Self {
+        pub(crate) fn new(seed: u8) -> Self {
             Self {
                 seed: [seed; 32],
                 counter: 0,
@@ -1327,7 +1382,7 @@ mod tests {
     fn restored_vault_messages_preserve_boxed_heap_pinning_invariant() -> Result<(), CommsError> {
         let mut rng = SnapshotTestRng::new(0xA5);
         let backup_key = SecretKey::from_bytes([0x91u8; 32]);
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x12u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x12u8; 32]), &mut rng)?;
         let target_id = MessageId([0x80u8; 16]);
         vault.store_message(
             target_id,
@@ -1350,6 +1405,7 @@ mod tests {
             SecretKey::from_bytes_boxed([0x34u8; 32]),
             1,
             1_050,
+            &mut rng,
         )?;
         assert_eq!(report.restored_count, 1);
         assert_eq!(report.purged_on_restore, 0);
@@ -1396,7 +1452,7 @@ mod tests {
         let id_a = MessageId([0x11u8; 16]);
         let id_b = MessageId([0x22u8; 16]);
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         vault.store_message(
             id_a,
             b"first-incarnation-a",
@@ -1430,6 +1486,7 @@ mod tests {
             SecretKey::from_bytes(storage_key_bytes),
             1,
             1_010,
+            &mut rng,
         )?;
         assert_eq!(report.restored_count, 1);
         assert_eq!(report.purged_on_restore, 1);
@@ -1456,7 +1513,7 @@ mod tests {
         assert_ne!(nonce_a_after, nonce_a_before);
 
         // Also verify empty-after-purge snapshot preserves storage_counter across restart!
-        let mut vault2 = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut vault2 = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         let id_c = MessageId([0x33u8; 16]);
         vault2.store_message(
             id_c,
@@ -1479,6 +1536,7 @@ mod tests {
             SecretKey::from_bytes(storage_key_bytes),
             2,
             1_005,
+            &mut rng,
         )?;
         assert_eq!(rep2.restored_count, 0);
         assert!(restored2.storage_counter_for_test() >= 1);
@@ -1498,13 +1556,58 @@ mod tests {
     }
 
     #[test]
+    fn vaults_sharing_a_storage_key_never_share_message_keys_or_nonces() -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0xB9);
+        let backup_key = SecretKey::from_bytes([0x63u8; 32]);
+        let storage_key = || SecretKey::from_bytes([0x44u8; 32]);
+        let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
+        let id = MessageId([0x55u8; 16]);
+        let store = |vault: &mut VaultCompartment, body: &[u8]| {
+            vault.store_message(id, body, RetentionPolicy::NoExpiry, 1_000, None)?;
+            vault
+                .message_key_and_nonce_for_test(&id)
+                .ok_or(CommsError::MessageNotFound)
+        };
+
+        // The snapshot is taken first, so its counter knows nothing about the later store.
+        let mut lost = VaultCompartment::new(storage_key(), &mut rng)?;
+        let snap = lost.export_snapshot(&backup_key, 1, suite, 1_000, &mut rng)?;
+        let mut seen = vec![store(&mut lost, b"stored after the export")?];
+        drop(lost);
+
+        // Two restarts from the same snapshot, then two restarts without one.
+        for body in [b"restore one", b"restore two"] {
+            let (mut restored, _) = VaultCompartment::import_snapshot(
+                &snap,
+                &backup_key,
+                storage_key(),
+                1,
+                1_000,
+                &mut rng,
+            )?;
+            assert_eq!(restored.storage_counter_for_test(), 0);
+            seen.push(store(&mut restored, body)?);
+        }
+        for body in [b"new vault 1", b"new vault 2"] {
+            let mut fresh = VaultCompartment::new(storage_key(), &mut rng)?;
+            seen.push(store(&mut fresh, body)?);
+        }
+
+        let keys: BTreeSet<_> = seen.iter().map(|(key, _)| *key).collect();
+        let nonces: BTreeSet<_> = seen.iter().map(|(_, nonce)| *nonce).collect();
+        assert_eq!((keys.len(), nonces.len()), (seen.len(), seen.len()));
+        Ok(())
+    }
+
+    #[test]
     fn transactional_restore_preserves_monotonic_max_storage_counter() -> Result<(), CommsError> {
         let mut rng = SnapshotTestRng::new(0xB8);
         let backup_key = SecretKey::from_bytes([0x62u8; 32]);
         let storage_key_bytes = [0x43u8; 32];
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut high_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut high_vault =
+            VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         for i in 0u8..5 {
             high_vault.store_message(
                 MessageId([i; 16]),
@@ -1517,7 +1620,8 @@ mod tests {
         assert_eq!(high_vault.storage_counter_for_test(), 5);
         let high_snap = high_vault.export_snapshot(&backup_key, 2, suite, 1_000, &mut rng)?;
 
-        let mut low_vault = VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes))?;
+        let mut low_vault =
+            VaultCompartment::new(SecretKey::from_bytes(storage_key_bytes), &mut rng)?;
         low_vault.store_message(
             MessageId([0xF0u8; 16]),
             b"low-counter-msg",
@@ -1547,7 +1651,7 @@ mod tests {
         let backup_key = SecretKey::from_bytes([0x71u8; 32]);
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x51u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x51u8; 32]), &mut rng)?;
         let id_exp_send = MessageId([0x01u8; 16]);
         let id_exp_read = MessageId([0x02u8; 16]);
         let id_live_send = MessageId([0x03u8; 16]);
@@ -1598,6 +1702,7 @@ mod tests {
             SecretKey::from_bytes([0x52u8; 32]),
             1,
             1_060,
+            &mut rng,
         )?;
         assert_eq!(rep.restored_count, 2);
         assert_eq!(rep.purged_on_restore, 0);
@@ -1623,7 +1728,7 @@ mod tests {
         let backup_key = SecretKey::from_bytes([0x72u8; 32]);
         let suite = CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp;
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x53u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x53u8; 32]), &mut rng)?;
         for i in 0u8..3 {
             vault.store_message(
                 MessageId([i + 1; 16]),
@@ -1655,6 +1760,7 @@ mod tests {
             SecretKey::from_bytes([0x54u8; 32]),
             1,
             1_100,
+            &mut rng,
         )?;
         assert_eq!(
             rep,
@@ -1671,7 +1777,7 @@ mod tests {
         );
 
         // Same invariant in transactional restore_messages_from_snapshot!
-        let mut live_vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]))?;
+        let mut live_vault = VaultCompartment::new(SecretKey::from_bytes([0x55u8; 32]), &mut rng)?;
         for i in 0u8..10 {
             live_vault.store_message(
                 MessageId([0xA0 + i; 16]),
@@ -1695,7 +1801,7 @@ mod tests {
         let mut rng = SnapshotTestRng::new(0xC3);
         let backup_key = SecretKey::from_bytes([0x73u8; 32]);
 
-        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x56u8; 32]))?;
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x56u8; 32]), &mut rng)?;
         let msg_id = MessageId([0x77u8; 16]);
         vault.store_message(
             msg_id,
@@ -1751,6 +1857,7 @@ mod tests {
                 SecretKey::from_bytes([0x57u8; 32]),
                 1,
                 1_000,
+                &mut rng
             )
             .err(),
             Some(CommsError::UnsupportedSuite)
@@ -1828,6 +1935,7 @@ mod tests {
                     SecretKey::from_bytes([0x58u8; 32]),
                     2,
                     1_000,
+                    &mut rng
                 )
                 .err(),
                 Some(CommsError::AuthenticationFailed)
@@ -1841,6 +1949,7 @@ mod tests {
             SecretKey::from_bytes([0x59u8; 32]),
             2,
             1_000,
+            &mut rng,
         )?;
         assert_eq!(rep_v.restored_count, 1);
         assert_eq!(

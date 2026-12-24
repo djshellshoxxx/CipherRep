@@ -42,6 +42,7 @@
 - [Specification status matrix](spec-status-matrix.md): per-file status, class and RFC 2119 use (assessed, unapproved)
 - [Specification dependency graph](spec-dependency-graph.md): how spec files depend on each other and on decision gates
 - [Owner decision register](owner-decisions.md): open owner decisions with options and recommendations
+- [Engineering ownership manifest](engineering/ownership-manifest.md): files claimed by active engineering lanes
 
 ## Architecture decision records
 - [Language-neutral protocol and Rust reference](adr/0001-language-neutral-protocol.md)

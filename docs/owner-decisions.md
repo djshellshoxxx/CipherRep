@@ -129,6 +129,45 @@ Entry format: id, question, options, recommendation (proposed), blocked artifact
 - **Recommendation (proposed):** (c), deferred to D4, with OD-C5 deciding the boundary convention.
 - **Blocked artifacts:** wire-format.md, time-dependent fixtures.
 
+## SDK behavior items
+
+Raised by engineering work on the SDKs. The behavior described as current stays in place until a decision changes it.
+
+### OD-S1: Lifecycle end state in the verification pipeline
+
+- **OWNER DECISION REQUIRED. Question:** Does the pipeline judge the state in which a lifecycle trace ends? Today it checks only that every step is legal, so a trace that ends `revoked`, `rejected`, `superseded` or `expired` still passes the lifecycle gate with `CONTINUE`. native-issuance-policy.md lists expired authorizations and revoked contributions under its required rejection tests.
+- **Options:** (a) reject ineligible end states with a status and reason fixed by this decision; (b) keep the current check and return the end state so that the caller decides; (c) defer until D5, OD-M1 and OD-C2 settle revocation data and reason codes.
+- **Recommendation (proposed):** (a), after OD-C2 names the reason codes. Until then callers must read the end state from `lifecycle_replay`.
+- **Blocked artifacts:** end-state cases in the P10 pipeline fixtures.
+
+### OD-S2: Characters allowed in protocol identifiers
+
+- **OWNER DECISION REQUIRED. Question:** May policy, domain, audience and suite identifiers contain U+0000? The Rust facade and WASM accept it. The C ABI refuses a policy that carries it, and Python and Go refuse it in their typed calls.
+- **Options:** (a) forbid U+0000 in every identifier; (b) allow it and change the C ABI string types, which breaks the ABI; (c) define a full identifier character set together with D4.
+- **Recommendation (proposed):** (a) now, with (c) when D4 is decided.
+- **Blocked artifacts:** shared SDK vectors for identifier content.
+
+### OD-S3: C ABI compatibility rule
+
+- **OWNER DECISION REQUIRED. Question:** Is the provisional rule in `sdk/c/cipherrep.h` adopted? The ABI version changes only when an existing signature, struct layout, constant or ownership rule changes. Additions keep it, and existing structs never grow.
+- **Options:** (a) adopt the rule as written; (b) also raise a minor number for every addition; (c) promise no ABI stability before a first release.
+- **Recommendation (proposed):** (a).
+- **Blocked artifacts:** any published C library or prebuilt binding.
+
+### OD-S4: Result shapes of three original contract operations
+
+- **OWNER DECISION REQUIRED. Question:** Does the SDK contract adopt the shapes that every binding implements for `evaluate_policy`, `negotiate_version` and `conformance_run`? The contract describes other types today. The same decision covers passing R0 arithmetic: `evaluate_policy` returns `VALID` with `mock: true`, and `conformance_run` returns `VALID` for a passing R0 fixture with no `mock` member. Every other passed gate returns `CONTINUE`.
+- **Options:** (a) a major contract version that adopts the implemented shapes; (b) change the bindings to the contract shapes; (c) keep both and leave the divergence documented.
+- **Recommendation (proposed):** (a), including whether both report `CONTINUE` for a passed mock evaluation.
+- **Blocked artifacts:** contract 1.0, generated type definitions.
+
+### OD-S5: Error detail through the C ABI
+
+- **OWNER DECISION REQUIRED. Question:** May the C ABI hand its caller the message of a refused configuration or policy? The Rust facade and WASM show it, for example that `threshold` must be within 0 to 100. The C ABI returns only a code, such as `INVALID_INPUT` or `INVALID_ENCODING`, so C, Python and Go callers do not learn which member is at fault. The contract limits C ABI error text to the code, category and status labels, and the public error detail policy is open under D5.
+- **Options:** (a) add functions that also return the static message for `cr_init` and `cr_policy_load`, which never contains input values; (b) add a finer numeric code instead; (c) keep the labels only.
+- **Recommendation (proposed):** (a), limited to those two calls, because they check local configuration and no presentation.
+- **Blocked artifacts:** specific error text in the C, Python and Go SDKs.
+
 ## Gate and policy items (existing)
 
 ### OD-D1 to OD-D5: Existing decision gates

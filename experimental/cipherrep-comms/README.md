@@ -26,11 +26,27 @@ Per [PLAN.md](../../PLAN.md) (decision gate `D3`) and `CR-COM-001`:
 |---|---|
 | `src/suite.rs` | Versioned `CommSuite` registry, domain-separated `cipherrep.exp.comms.v0.*` HKDF labels, and fail-closed `SuitePolicy::negotiate` (no plaintext fallback, explicit opt-in for non-FS, anti-downgrade from FS). |
 | `src/aead.rs` | XChaCha20-Poly1305 (192-bit nonce) and AES-256-GCM (96-bit nonce) AEAD wrappers, canonical length-prefixed `AadContext` binding version/suite/context/retention/`sent_at`/padding, constant-time block padding (`pad_to_block` / `unpad_checked`), and `ZeroizeOnDrop` + redacted-`Debug` `SecretKey` (with `IntoBoxedSecretKey`) & `PlaintextBuf`. |
-| `src/ratchet.rs` | Optional forward-secret symmetric + X25519 DH ratchet (`FsSession`) with immediate zeroization of consumed keys, deterministic HKDF nonce derivation, authenticated `sent_at` header timestamps, bounded skipped-key cache (`MAX_SKIPPED_KEYS = 64`), transactional no-mutate-on-error decryption, low-order X25519 rejection, and explicitly opt-in `StaticPskSession`. |
-| `src/retention.rs` | Authenticated `RetentionPolicy` (`NoExpiry`, `AfterSend`, `AfterRead`), encrypted-at-rest `VaultCompartment` with heap-pinned `Box<SecretKey>` master key and direct heap-sealed per-message keys, and type-/compartment-separated append-only `EvidenceLedger` for immutable `ReputationEvidenceRecord`s. |
-| `src/snapshot.rs` | Domain-separated AEAD-authenticated (`XChaCha20-Poly1305` and `AES-256-GCM` with 192-bit nonce/salt extension; fails closed on `StaticPsk`) encrypted backup snapshots for `VaultCompartment` (`EncryptedVaultSnapshot`) and `EvidenceLedger` (`EncryptedEvidenceSnapshot`) with persisted monotonic `storage_counter`, HKDF-SHA256 generation/domain key derivation, backup rollback protection (`SnapshotRollbackRejected`), pre-export (`export_now`) and pre-seal restore expiry skipping, and append-only evidence monotonicity checks. |
-| `src/queue.rs` | Ciphertext-only transport-compartment `OfflineQueue` storing only encrypted `RatchetMessage` / `StaticPskMessage` envelopes with authenticated `sent_at` consistency enforcement, per-envelope ciphertext caps, bounded count and total byte limits (`QueueFull`), duplicate ID rejection (`DuplicateMessageId`), pre-transmission pruning of expired `AfterSend` envelopes, `ZeroizeOnDrop` ciphertext wiping, FIFO delivery, and redacted `Debug`. |
+| `src/ratchet.rs` | Optional forward-secret symmetric + X25519 DH ratchet (`FsSession`) with immediate zeroization of consumed keys, deterministic HKDF nonce derivation, authenticated `sent_at` header timestamps, bounded skipped-key cache (`MAX_SKIPPED_KEYS = 64`), transactional no-mutate-on-error decryption, low-order X25519 rejection, and explicitly opt-in `StaticPskSession` with a random salt per session instance and a persistable receive state (`receive_state` / `resume`). |
+| `src/retention.rs` | Authenticated `RetentionPolicy` (`NoExpiry`, `AfterSend`, `AfterRead`), encrypted-at-rest `VaultCompartment` with heap-pinned `Box<SecretKey>` master key and direct heap-sealed per-message keys derived with a random salt per vault instance, limits that keep the contents exportable (`CompartmentFull`), removal of single messages (`remove_message`), and type-/compartment-separated append-only `EvidenceLedger` for immutable `ReputationEvidenceRecord`s. |
+| `src/snapshot.rs` | Domain-separated AEAD-authenticated (`XChaCha20-Poly1305` and `AES-256-GCM` with 192-bit nonce/salt extension; fails closed on `StaticPsk`) encrypted backup snapshots for `VaultCompartment` (`EncryptedVaultSnapshot`) and `EvidenceLedger` (`EncryptedEvidenceSnapshot`) with persisted monotonic `storage_counter`, message padding kept inside the payload, HKDF-SHA256 generation/domain key derivation, backup rollback protection (`SnapshotRollbackRejected`), pre-export (`export_now`) and pre-seal restore expiry skipping, and append-only evidence monotonicity checks. |
+| `src/queue.rs` | Ciphertext-only transport-compartment `OfflineQueue` storing only encrypted `RatchetMessage` / `StaticPskMessage` envelopes with authenticated `sent_at` consistency enforcement, per-envelope size caps, bounded count and total byte limits (`QueueFull`), duplicate ID rejection (`DuplicateMessageId`), pre-transmission pruning of expired `AfterSend` envelopes, prevention and reporting of ratchet gaps the peer cannot skip (`RatchetAnchorRequired`, `session_reset_required`), a way to hand back envelopes that were not delivered (`requeue_front`), `ZeroizeOnDrop` ciphertext wiping, FIFO delivery, and redacted `Debug`. |
 | `src/otp.rs` | **Strictly gated (`experimental-otp-research`, disabled by default):** unqualified research skeleton implementing monotonic zero-reuse pad consumption with independent Encrypt-then-MAC HMAC-SHA256 authentication and immediate consumed-slice zeroization. |
+
+## Notes for Callers
+
+- `StaticPskSession::new`, `VaultCompartment::new`, `VaultCompartment::new_with_evidence`, and
+  `VaultCompartment::import_snapshot` take a random number generator. Key and nonce uniqueness across
+  restarts depends on it, so never pass a seeded generator outside tests.
+- Data of protocol version `0` (messages, queue envelopes, snapshots) is rejected. There is no
+  migration.
+- Every envelope popped from an `OfflineQueue` counts as delivered. Hand it back with `requeue_front`
+  if the send fails.
+- Before an explicit `ratchet_dh_step`, check `OfflineQueue::peer_reaches_current_epoch` with the
+  session's `send_epoch`.
+- `NoExpiry` and unread `AfterRead` messages never expire and can fill a `VaultCompartment`. Make room
+  with `remove_message`.
+- The limits on restarts, queued expiring messages, and snapshot size are described in
+  [SECURITY_STATUS.md](SECURITY_STATUS.md), sections 3 to 5.
 
 ## Feature Flags
 

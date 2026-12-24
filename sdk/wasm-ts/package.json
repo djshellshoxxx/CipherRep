@@ -9,12 +9,24 @@
     ".": {
       "types": "./src/index.d.ts",
       "import": "./src/index.mjs"
-    }
+    },
+    "./wasm": "./pkg/cipherrep_wasm_bg.wasm",
+    "./package.json": "./package.json"
   },
   "types": "./src/index.d.ts",
+  "files": [
+    "src/",
+    "pkg/cipherrep_wasm.js",
+    "pkg/cipherrep_wasm.d.ts",
+    "pkg/cipherrep_wasm_bg.wasm",
+    "pkg/cipherrep_wasm_bg.wasm.d.ts",
+    "pkg/THIRD-PARTY-NOTICES.md",
+    "README.md"
+  ],
   "scripts": {
-    "test": "node --test test/sdk.test.mjs",
-    "build": "python3 ../../tools/build_wasm.py"
+    "test": "node --test test/sdk.test.mjs test/parity.test.mjs",
+    "build": "python3 ../../tools/build_wasm.py",
+    "prepack": "node -e \"for (const f of ['pkg/cipherrep_wasm.js','pkg/cipherrep_wasm.d.ts','pkg/cipherrep_wasm_bg.wasm','pkg/cipherrep_wasm_bg.wasm.d.ts','pkg/THIRD-PARTY-NOTICES.md']) if (!require('node:fs').existsSync(f)) { console.error('missing ' + f + '; run npm run build'); process.exit(1); }\""
   },
   "engines": {
     "node": ">=20.0.0"

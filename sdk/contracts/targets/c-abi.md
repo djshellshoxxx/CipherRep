@@ -1,6 +1,6 @@
 # Target: C ABI
 
-Status: CONTRACT-ONLY. No header or library exists. This is the portable base for the Python and Go bindings. It exposes the Rust core and does not reimplement protocol semantics.
+Status: PROVISIONAL / NONCRYPTOGRAPHIC implementation at [sdk/c](../../c/README.md). Contract maturity: CONTRACT-ONLY. This is the portable base for the Python and Go bindings. It exposes the Rust core and does not reimplement protocol semantics.
 
 Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [rust.md](rust.md).
 
@@ -17,37 +17,45 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `lifecycle_apply_event` | unblocked (PROVISIONAL) | none |
 | `conformance_run` | unblocked | none |
 | `handle_release` | unblocked (PROVISIONAL) | none |
+| `check_policy_binding` | unblocked (PROVISIONAL, gate only) | none |
+| `check_freshness` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_pipeline` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_retention` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_diversity` | unblocked (PROVISIONAL, gate only) | none |
+| `lifecycle_replay` | unblocked (PROVISIONAL, gate only) | none |
 
 ## Packaging
 
-- Proposed: a shared library, a static library and one public header (name not decided). The header is the ABI source of truth.
-- An ABI version symbol is exported so bindings can refuse an incompatible library. Its format is not decided.
-- Symbols are prefixed to avoid collisions. Only functions named in the header are exported.
+- The header is [cipherrep.h](../../c/cipherrep.h). The `cipherrep-ffi` crate builds a shared library and a static library. The header is the ABI source of truth.
+- `cr_abi_version()` returns `CR_ABI_VERSION` (`0x00000001`).
+- Symbols are prefixed `cr_`. [check_ffi_header.py](../../../tools/check_ffi_header.py) compares the header with the Rust exports.
+- [install_native.py](../../../tools/install_native.py) installs the header, libraries, pkg-config and CMake files into a local prefix (Linux). The output is `UNLICENSED` and not for redistribution.
+- ABI compatibility (PROVISIONAL): the version changes only when an existing function signature, struct layout, constant value or ownership rule changes. Added functions, structs, constants and codes keep it, and existing structs never grow. A matching version does not show that a library has every function in the header.
 
 ## Type mapping
 
 | Contract type | C |
 |---|---|
 | `integer` | `int64_t`, I-JSON safe range |
-| `string` | `const char *` UTF-8, NUL-terminated, input only |
+| `string` | UTF-8 input as NUL-terminated `const char *` or as `cr_str_t` (pointer and length) |
 | `string?` | `const char *` that may be NULL |
 | `boolean` | `bool` from `<stdbool.h>` |
 | `bytes`, `opaque-bytes` | `const uint8_t *` plus `size_t` length (opaque-bytes unparsed until D3 and D4) |
 | `opaque-handle` | pointer to an incomplete struct type; no layout exposed |
-| `enum:...` | `int32_t` with named constants |
+| `enum:...` | `int32_t` with named constants for statuses, codes and expiry mode; strings for other labels |
 | `list:T` | pointer plus count |
-| `ref:T` | caller-owned struct with a documented size field for versioning |
+| `ref:T` | caller-owned struct with a `struct_size` field |
 
 ## Error mapping
 
-- Every function returns `int32_t` status: 0 for success, otherwise a numeric code from a generated table that maps each contract error code.
-- A category query function returns the CR-ENG-002 category for a code.
+- Operations return `int32_t`: `CR_OK`, a `CR_ERR_*` contract code, `CR_ERR_BUFFER_TOO_SMALL` or `CR_ERR_INTERNAL_PANIC`.
+- `cr_error_category` returns the CR-ENG-002 category for a code.
 - Verifier results are returned through an out-parameter result struct. UNSUPPORTED, STALE and INDETERMINATE are results, not errors.
-- Error text is optional, never contains secret material, and is copied into a caller buffer.
+- Error text is limited to the static labels from `cr_error_code_str`. It contains no caller data.
 
 ## Memory and ownership
 
-- Caller-allocated out buffers: the caller passes capacity in and receives length out. If capacity is too small, the function returns a size-required status and writes nothing.
+- Caller-allocated out buffers are used by the string getters (`cr_policy_id` and the like). If capacity is too small, the function writes nothing to the buffer, sets the required length and returns `CR_ERR_BUFFER_TOO_SMALL`.
 - Library-allocated buffers: the library allocates; the caller must release them with the matching `cr_free_buffer` function. Each function documents which of the two applies.
 - Opaque handles: created by `init` or `load_policy`, released by a matching `*_free` function. Double free and use after free are caller errors; the library detects them only where it can.
 - No global state. No function reads environment variables or global caches. Thread-local state is not used.
@@ -61,11 +69,12 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 ## Async model
 
 - All functions are synchronous and do not spawn threads.
-- Thread safety: a handle must not be used concurrently unless a function's documentation says it is safe. Immutable policy handles may be read concurrently once loaded. No implicit locking is promised.
+- Thread safety: operations only read handles, so calls may run concurrently on one client or one policy, each with its own out-parameters. `cr_handle_free` and `cr_policy_free` must not overlap a call that uses the same handle. The library does not check this.
 
 ## Supported platforms
 
-- Declared target (not tested): Linux, macOS and Windows; x86_64 and arm64. Calling convention is the platform C ABI. No evidence yet.
+- The [CI workflow](../../../.github/workflows/rust-ci.yml) runs the C harness on `ubuntu-latest`, plain and with AddressSanitizer and UndefinedBehaviorSanitizer.
+- No evidence for Windows, macOS or arm64.
 
 ## Blocked
 
@@ -76,5 +85,5 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 
 ## Conformance harness
 
-- A C test program links the library and runs the shared fixtures, reporting status and reason per fixture.
-- Output must match the Rust runner. Python and Go conformance results are measured against this target's output, which in turn must equal the Rust reference.
+- [test_c_abi.c](../../c/test_c_abi.c) links the library and checks the operations, including `cr_conformance_run` on selected fixture documents. It does not walk `tests/fixtures/`.
+- The Python and Go tests run the shared fixtures through this ABI. Their output must equal the Rust reference.

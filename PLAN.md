@@ -61,6 +61,26 @@ Complete P01–P08, draft fixture schemas, and write mock verifier rejection tes
 
 Newest first. Entries describe the state at their recorded checkpoints. GitHub is the authoritative record for pull requests and CI.
 
+### 2026-12-24: Round 5, first use of the SDKs and applications
+
+- **Input:** separate AI agents used the SDKs, the CLI and the Studio with only the documentation, and compared the plan with the repository. The changes below answer what they reported.
+- **SDKs:** the [SDK guide](sdk/README.md) starts with a first program, a sample policy that a test loads, and the rules for each policy member. In Rust and WASM, an error for a missing, mistyped or out-of-range policy member names it. The C, Python and Go bindings still show only a code; whether they may show more is [OD-S5](docs/owner-decisions.md).
+- **CLI:** both binaries report output errors and arguments that are not UTF-8 instead of panicking. `check` has example inputs.
+- **Web Studio:** a result is visible after a click, also on a phone. The export reports the same blocking decisions and pending gates as the CLI, and a test compares them.
+- **Security records:** the [privacy leakage matrix](security/privacy-leakage-matrix.md) has a first draft, with open decisions marked unknown. Old findings carry a dated status with evidence.
+- **Open:** every owner item, as before. OD-S5 is new.
+
+### 2026-12-24: SDK parity, review fixes and the isolated CBOR experiment
+
+- **Baseline and branch:** built on `main` (`b1cc63b`). [Pull request 29](https://github.com/djshellshoxxx/CipherRep/pull/29) holds the changes, the checks and the review record. File claims are in the [ownership manifest](docs/engineering/ownership-manifest.md).
+- **SDKs:** contract 0.2.0 describes 15 operations, and a CI check compares it with the public names of every binding. Rust, C, Python, Go and TypeScript offer the same unblocked operations. Four SDKs answer 124 [shared typed-call vectors](tests/sdk-parity/README.md) the same way; the differences they cannot express are listed there. A Python wheel, a vendored Go module, an npm tarball, a Rust source bundle and a C install prefix can be built locally. None is published.
+- **Conformance:** 177 fixtures across 8 profiles. Unknown input members are rejected by every evaluator.
+- **Reference apps:** the Web Studio exports the bundle shape that `cipherrep-refapp verify-bundle` accepts. The CLI writes its output files with safer permissions.
+- **Experimental, unqualified:** `experimental/cipherrep-comms` moved to its internal protocol version 1, which rejects version 0 data. Static PSK sessions and vaults draw a fresh salt per instance, and the offline queue reports when a peer can no longer follow. `experimental/cipherrep-dcbor` compares four strict deterministic CBOR codecs and `ciborium`. It chooses no wire format.
+- **CI:** the experimental workspaces have [their own workflow](.github/workflows/experimental-ci.yml), started only by their files and shared inputs.
+- **Review:** every lane was reviewed by a separate AI reviewer and each finding was checked by another. This is not an external audit.
+- **Open:** D1 to D5, the license, ADR-0010 and all items in the [owner decision register](docs/owner-decisions.md), with OD-S1 to OD-S4 new. Verification of presentations and credentials stays unavailable.
+
 ### 2026-12-21 — Wave 4 Protocol, SDK, Reference Apps, Experimental Comms & Qualification Integration
 
 - **Baseline & branch:** Built on `main` (`23c8bbc`, post-PR #26) in `dev/wave4-protocol-sdk-apps-qual` with zero new external Cargo dependencies (`Cargo.lock` and `experimental/cipherrep-comms/Cargo.lock` unchanged).

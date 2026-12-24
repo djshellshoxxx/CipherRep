@@ -1,6 +1,6 @@
 # Target: Python
 
-Status: CONTRACT-ONLY. No package exists. This target is a thin binding over the C ABI (`c-abi.md`). It does not reimplement the protocol or any cryptography in Python.
+Status: PROVISIONAL / NONCRYPTOGRAPHIC implementation at [sdk/python/cipherrep](../../python/cipherrep/README.md). Contract maturity: CONTRACT-ONLY. This is a thin binding over the C ABI (`c-abi.md`). It does not reimplement protocol logic or cryptography.
 
 Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [rust.md](rust.md).
 
@@ -17,12 +17,18 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `lifecycle_apply_event` | unblocked (PROVISIONAL) | none |
 | `conformance_run` | unblocked | none |
 | `handle_release` | unblocked (PROVISIONAL) | none |
+| `check_policy_binding` | unblocked (PROVISIONAL, gate only) | none |
+| `check_freshness` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_pipeline` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_retention` | unblocked (PROVISIONAL, gate only) | none |
+| `evaluate_diversity` | unblocked (PROVISIONAL, gate only) | none |
+| `lifecycle_replay` | unblocked (PROVISIONAL, gate only) | none |
 
 ## Packaging
 
-- Proposed: a wheel with a native extension or a `ctypes`/`cffi` loader that calls the shared library from the C ABI target. Build backend and loader choice are not decided.
-- One wheel per platform and architecture. A source distribution must build the C library from the pinned Rust core; it must not download binaries at install time.
-- No runtime dependencies beyond the standard library are proposed for the loader.
+- A package directory with a `ctypes` loader ([_ffi.py](../../python/cipherrep/_ffi.py)) that loads the shared library of the C ABI target. [pyproject.toml](../../python/pyproject.toml) builds a local wheel that bundles the library, through an in-tree backend that uses only the standard library. The wheel is UNLICENSED and is not published.
+- The library path comes from the `library_path` argument of `init`, else the `CIPHERREP_FFI_LIB` environment variable, else the library bundled in an installed wheel, else the `target/` output of a repository checkout, else the system loader.
+- Standard library only. Nothing is downloaded at install or run time.
 
 ## Type mapping
 
@@ -33,8 +39,8 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 | `boolean` | `bool` |
 | `bytes`, `opaque-bytes` | `bytes` (opaque-bytes unparsed until D3 and D4) |
 | `opaque-handle` | object with `close()` and context-manager support |
-| `enum:...` | `Literal[...]` or `enum.Enum` with the contract values |
-| `list:T` | `list[T]` |
+| `enum:...` | `enum.Enum` with the contract values |
+| `list:T` | `Sequence[T]` for inputs, `tuple[T, ...]` for results |
 | `ref:T` | frozen `dataclass` with the contract field names |
 
 ## Error mapping
@@ -45,22 +51,24 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 ## Memory and ownership
 
 - The C ABI copies returned buffers into `bytes` and then releases the library-allocated buffer with the matching free function. No Python object holds a raw pointer after the call returns.
-- Handles are released by `close()`. `__del__` may warn but is not relied upon.
+- Handles are released by `close()` or a `with` block. There is no `__del__` fallback.
 - Zeroization of secret `bytes` cannot be guaranteed in CPython. Blocked (D3); no promise is made.
 
 ## Init and lifetime
 
-- `init` takes explicit configuration. No environment variables or module-level state are read.
-- Handles are not shared across threads unless a future contract revision says so.
+- `init` takes explicit configuration. Protocol behavior reads no environment variables or module-level state; `CIPHERREP_FFI_LIB` only locates the library.
+- `init` raises `CapabilityUnavailableError` when the library cannot be loaded, has a different ABI version or lacks a required symbol.
+- Calls may run concurrently on one client or one policy. `close()` refuses new calls, waits for calls in progress, then frees the handle.
 
 ## Async model
 
 - Synchronous API only in v0. No `asyncio` wrapper is promised.
-- The loader must release the GIL around long calls only once the C ABI is documented as thread-safe per handle.
+- `ctypes` releases the GIL during a native call. The C ABI allows concurrent calls on one handle.
 
 ## Supported platforms
 
-- Declared target (not tested): CPython 3.x on Linux, macOS and Windows, x86_64 and arm64. No evidence yet.
+- The [CI workflow](../../../.github/workflows/rust-ci.yml) tests with CPython 3.12 on `ubuntu-latest`.
+- No evidence for other Python versions, Windows, macOS or arm64.
 
 ## Blocked
 
@@ -70,5 +78,5 @@ Contract source: [contract.v0.json](../contract.v0.json). Reference mapping: [ru
 
 ## Conformance harness
 
-- A pytest runner executes the shared fixtures through the installed wheel and reports status and reason per fixture.
-- Output must match the Rust runner. The harness must run in a clean virtual environment with only the built wheel installed.
+- [test_sdk.py](../../python/cipherrep/test_sdk.py) (`unittest`) runs the shared fixtures through `conformance_run` against a locally built library, from the source tree.
+- The [MOD-05 harness](../../../tools/check_external_consumers.py) builds the wheel offline, installs it into a fresh virtual environment outside the repository and runs a consumer there.

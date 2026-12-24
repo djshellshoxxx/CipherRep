@@ -330,7 +330,7 @@ func TestBlockedD3D4OperationsFailClosed(t *testing.T) {
 	}
 }
 
-func TestConformanceMatchesAll166Fixtures(t *testing.T) {
+func TestConformanceMatchesAllFixtures(t *testing.T) {
 	fixturesDir := filepath.Join("..", "..", "..", "tests", "fixtures")
 	var files []string
 	err := filepath.WalkDir(fixturesDir, func(path string, d fs.DirEntry, err error) error {
@@ -349,8 +349,8 @@ func TestConformanceMatchesAll166Fixtures(t *testing.T) {
 		t.Fatalf("walk fixtures: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) != 166 {
-		t.Fatalf("expected 166 fixtures, found %d", len(files))
+	if len(files) != 177 {
+		t.Fatalf("expected 177 fixtures, found %d", len(files))
 	}
 
 	client, err := cr.Init(defaultConfig())
@@ -930,5 +930,38 @@ func TestEvaluateDiversityMetricsLimitsAndRedaction(t *testing.T) {
 	defer func() { _ = tight.Close() }()
 	if _, err := tight.EvaluateDiversity(rows, policy); !errors.Is(err, cr.ErrInvalidInput) {
 		t.Errorf("list limit: got %v", err)
+	}
+}
+
+// sdk/c/cipherrep.h is the source of truth; the module copy must not drift.
+func TestHeaderMatchesC(t *testing.T) {
+	want, err := os.ReadFile("../../c/cipherrep.h")
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("sdk/c is not present outside the repository")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile("cipherrep.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("cipherrep.h differs from sdk/c/cipherrep.h; copy the sdk/c file over it")
+	}
+}
+
+func TestSDKErrorTextWithoutMessage(t *testing.T) {
+	err := &cr.SDKError{Code: cr.CodeCapabilityUnavailable, Category: cr.CategoryCapabilityUnavailable}
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE]"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	err.BlockedBy = []string{"B15"}
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE] (blocked by [B15])"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	err.Message = "why"
+	if got, want := err.Error(), "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE] (blocked by [B15]): why"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }

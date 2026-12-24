@@ -12,7 +12,11 @@ SDK dependencies:
   2. Clean-temp-dir isolation: copies each consumer into a fresh
      `tempfile.TemporaryDirectory()` outside the repo, stages only the declared
      SDK package / compiled native and WASM artifacts, rewrites only the
-     declared dependency reference, and builds + runs the consumer.
+     declared dependency reference, and builds + runs the consumer. The Rust
+     consumer builds against the extracted SDK source bundle, the Python
+     consumer against the wheel installed in a fresh venv, the Go consumer from
+     a vendored copy of the module (with and without the pkg-config tag), and the
+     JS consumers against the packed and installed npm tarball.
   3. Output & overclaim verification: parses JSON stdout and fails closed on any
      build/runtime error, missing assertion (`mode == "MOCK"`, `d3_d4_blocked`,
      `evidence_preserved`, `replay_detected`, etc.), or unexpected `VALID` /
@@ -25,15 +29,25 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
+
+# `python3 -I` does not add the script directory to sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_isolated_modules  # noqa: E402
+import install_native  # noqa: E402
+import package_rust_sdk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CONSUMERS = ("rust", "python", "go", "js")
@@ -73,7 +87,10 @@ WASM_RUNTIME_FILES = (
     "src/transport.mjs",
     "pkg/cipherrep_wasm.js",
     "pkg/cipherrep_wasm_bg.wasm",
+    "pkg/THIRD-PARTY-NOTICES.md",
 )
+JS_PACKAGE_NAME = "@cipherrep/sdk-v0"
+JS_INSTALLED_SCRIPT = "installed.mjs"
 
 
 class SetupError(Exception):
@@ -254,6 +271,54 @@ def check_js_static(example_dir: Path) -> None:
     if JS_SDK_IMPORT not in imports:
         raise ConsumerFailure(f"js-consumer consumer.mjs must import {JS_SDK_IMPORT}")
 
+    installed_mjs = example_dir / JS_INSTALLED_SCRIPT
+    if not installed_mjs.is_file():
+        raise ConsumerFailure(f"js-consumer missing {JS_INSTALLED_SCRIPT} in {example_dir}")
+    installed_text = installed_mjs.read_text(encoding="utf-8")
+    _scan_forbidden_substrings(installed_mjs, installed_text)
+    for spec in JS_IMPORT_RE.findall(installed_text):
+        if spec not in (JS_PACKAGE_NAME, "node:fs/promises", "node:module"):
+            raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
+
+
+def check_js_tarball(tarball: Path) -> None:
+    with tarfile.open(tarball) as tar:
+        names = {m.name.removeprefix("package/") for m in tar.getmembers()}
+    missing = sorted(set(WASM_RUNTIME_FILES) - names)
+    if missing:
+        raise ConsumerFailure(f"js package tarball is missing {missing}")
+    extra = sorted(
+        n for n in names
+        if not n.startswith(("src/", "pkg/")) and n not in ("package.json", "README.md")
+    )
+    if extra:
+        raise ConsumerFailure(f"js package tarball has unexpected files {extra}")
+
+
+def check_python_wheel(wheel: Path, lib_name: str) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        names = set(archive.namelist())
+    required = {"cipherrep/__init__.py", "cipherrep/py.typed", f"cipherrep/_native/{lib_name}"}
+    missing = sorted(required - names)
+    if missing:
+        raise ConsumerFailure(f"python wheel is missing {missing}")
+    tests = sorted(n for n in names if Path(n).name.startswith("test_") or n.endswith("_test.py"))
+    if tests:
+        raise ConsumerFailure(f"python wheel ships test files {tests}")
+
+
+def verify_installed_summary(stdout_text: str) -> None:
+    expected = {
+        "backend": "rust-wasm",
+        "verify_presentation_code": "CAPABILITY_UNAVAILABLE",
+    }
+    try:
+        data = json.loads(stdout_text)
+    except ValueError as exc:
+        raise ConsumerFailure(f"js installed package: stdout is not valid JSON: {exc}") from exc
+    if data != expected:
+        raise ConsumerFailure(f"js installed package: expected {expected!r}, got {data!r}")
+
 
 def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, object]:
     stripped = stdout_text.strip()
@@ -335,10 +400,6 @@ def _run_cmd(cmd: list[str], cwd: Path, env: dict[str, str], label: str) -> subp
 def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "rust-consumer"
     check_rust_static(example_dir)
-    sdk_dir = (root / "crates" / "cipherrep-sdk").resolve()
-    if not sdk_dir.is_dir():
-        raise SetupError(f"missing cipherrep-sdk directory at {sdk_dir}")
-
     with _make_external_tempdir(root, "rust") as tmp_dir:
         tmp_path = Path(tmp_dir)
         consumer_dir = tmp_path / "rust-consumer"
@@ -347,6 +408,16 @@ def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
             consumer_dir,
             ignore=shutil.ignore_patterns("target", "Cargo.lock"),
         )
+        try:
+            bundle = package_rust_sdk.write_bundle(root, tmp_path / "dist")
+        except check_isolated_modules.SetupError as exc:
+            raise SetupError(f"rust sdk bundle: {exc}") from exc
+        except check_isolated_modules.IsolationFailure as exc:
+            raise ConsumerFailure(f"rust sdk bundle: {exc}") from exc
+        with tarfile.open(bundle) as tar:
+            tar.extractall(tmp_path / "sdk-bundle", filter="data")
+        sdk_dir = tmp_path / "sdk-bundle" / bundle.name.removesuffix(".tar.gz") / "crates/cipherrep-sdk"
+
         cargo_toml = consumer_dir / "Cargo.toml"
         toml_text = cargo_toml.read_text(encoding="utf-8")
         rewritten = toml_text.replace("../../crates/cipherrep-sdk", sdk_dir.as_posix(), 1)
@@ -368,42 +439,77 @@ def run_rust_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
 def run_python_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "python-consumer"
     check_python_static(example_dir)
-    sdk_pkg_src = root / "sdk" / "python" / "cipherrep"
-    if not sdk_pkg_src.is_dir():
-        raise SetupError(f"missing Python SDK package at {sdk_pkg_src}")
+    project = root / "sdk" / "python"
+    if not (project / "pyproject.toml").is_file():
+        raise SetupError(f"missing Python SDK project at {project}")
+    missing = [m for m in ("pip", "venv", "ensurepip") if importlib.util.find_spec(m) is None]
+    if missing:
+        raise SetupError(f"python consumer: {sys.executable} lacks {', '.join(missing)}")
 
     with _make_external_tempdir(root, "python") as tmp_dir:
         tmp_path = Path(tmp_dir)
         consumer_dir = tmp_path / "python-consumer"
         shutil.copytree(example_dir, consumer_dir, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
-        staged_sdk = tmp_path / "sdk_pkg"
-        shutil.copytree(
-            sdk_pkg_src,
-            staged_sdk / "cipherrep",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "test_*.py"),
-        )
-        lib_dir = tmp_path / "lib"
-        lib_dir.mkdir(parents=True, exist_ok=True)
-        staged_lib = lib_dir / ffi_lib.name
-        shutil.copy2(ffi_lib, staged_lib)
-
         env = {
             "PATH": os.environ.get("PATH", ""),
-            "PYTHONPATH": str(staged_sdk),
-            "CIPHERREP_FFI_LIB": str(staged_lib),
+            "HOME": str(tmp_path / "home"),
+            "PIP_CONFIG_FILE": os.devnull,
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
-        proc = _run_cmd([sys.executable, str(consumer_dir / "consumer.py")], consumer_dir, env, "python run")
+        dist = tmp_path / "dist"
+        _run_cmd(
+            [sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps",
+             "--wheel-dir", str(dist), str(project)],
+            tmp_path, {**env, "CIPHERREP_FFI_LIB": str(ffi_lib)}, "python wheel build",
+        )
+        wheels = list(dist.glob("*.whl"))
+        if len(wheels) != 1:
+            raise ConsumerFailure(f"python wheel build: expected one wheel, got {wheels}")
+        check_python_wheel(wheels[0], default_ffi_lib_name())
+
+        venv = tmp_path / "venv"
+        _run_cmd([sys.executable, "-m", "venv", str(venv)], tmp_path, env, "python venv")
+        python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        _run_cmd(
+            [str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheels[0])],
+            tmp_path, env, "python wheel install",
+        )
+        # No PYTHONPATH or CIPHERREP_FFI_LIB: only the installed wheel is visible.
+        run_env = {"PATH": env["PATH"]}
+        proc = _run_cmd([str(python), "-I", str(consumer_dir / "consumer.py")], consumer_dir, run_env, "python run")
         return verify_consumer_summary("python", proc.stdout)
+
+
+def build_go_pkgconfig(consumer_dir: Path, tmp_path: Path, ffi_lib: Path, env: dict[str, str]) -> None:
+    """Build and run the Go consumer against an installed prefix, with no CGO_LDFLAGS."""
+    if sys.platform != "linux" or shutil.which("pkg-config") is None:
+        raise SetupError("go consumer: the cipherrep_pkgconfig build needs Linux and pkg-config")
+    prefix = tmp_path / "prefix"
+    try:
+        # This build links the shared library: no static archive or static-link flags.
+        install_native.install(prefix, ffi_lib.parent, "", "prebuilt", shared_only=True)
+    except (install_native.SetupError, OSError) as exc:
+        raise SetupError(f"go consumer: native install: {exc}") from exc
+    env = {k: v for k, v in env.items() if k != "CGO_LDFLAGS"}
+    env["PKG_CONFIG_PATH"] = str(prefix / "lib" / "pkgconfig")
+    bin_path = tmp_path / "cipherrep-go-consumer-pkgconfig"
+    _run_cmd(
+        ["go", "build", "-mod=vendor", "-tags", "cipherrep_pkgconfig", "-o", str(bin_path), "."],
+        consumer_dir, env, "go pkg-config build",
+    )
+    run_env = {"PATH": env.get("PATH", ""), "LD_LIBRARY_PATH": str(prefix / "lib")}
+    proc = _run_cmd([str(bin_path)], consumer_dir, run_env, "go pkg-config run")
+    verify_consumer_summary("go", proc.stdout)
 
 
 def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
     example_dir = root / "examples" / "go-consumer"
     check_go_static(example_dir)
     go_sdk_src = root / "sdk" / "go" / "cipherrep"
-    c_header = root / "sdk" / "c" / "cipherrep.h"
-    if not go_sdk_src.is_dir() or not c_header.is_file():
-        raise SetupError("missing Go SDK or sdk/c/cipherrep.h")
+    if not go_sdk_src.is_dir():
+        raise SetupError(f"missing Go SDK module at {go_sdk_src}")
 
     with _make_external_tempdir(root, "go") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -416,10 +522,6 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
             staged_go_sdk,
             ignore=shutil.ignore_patterns("*_test.go"),
         )
-        staged_c_dir = tmp_path / "staged-sdk" / "c"
-        staged_c_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(c_header, staged_c_dir / "cipherrep.h")
-
         lib_dir = tmp_path / "lib"
         lib_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ffi_lib, lib_dir / ffi_lib.name)
@@ -432,12 +534,16 @@ def run_go_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
         go_mod.write_text(rewritten, encoding="utf-8")
 
         env = os.environ.copy()
-        env["CGO_ENABLED"] = "1"
+        env.update({"CGO_ENABLED": "1", "GOFLAGS": "", "GOPROXY": "off", "GOWORK": "off"})
         env["CGO_LDFLAGS"] = f"-L{lib_dir} -lcipherrep_ffi -Wl,-rpath,{lib_dir}"
         bin_name = "cipherrep-go-consumer.exe" if sys.platform == "win32" else "cipherrep-go-consumer"
         bin_path = tmp_path / bin_name
-        _run_cmd(["go", "build", "-o", str(bin_path), "."], consumer_dir, env, "go build")
+        # Vendoring keeps only package directories, so this fails if the module
+        # needs a file from outside itself.
+        _run_cmd(["go", "mod", "vendor"], consumer_dir, env, "go vendor")
+        _run_cmd(["go", "build", "-mod=vendor", "-o", str(bin_path), "."], consumer_dir, env, "go build")
         proc = _run_cmd([str(bin_path)], consumer_dir, {"PATH": env.get("PATH", "")}, "go run")
+        build_go_pkgconfig(consumer_dir, tmp_path, ffi_lib, env)
         return verify_consumer_summary("go", proc.stdout)
 
 
@@ -454,15 +560,38 @@ def run_js_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
         consumer_dir = tmp_path / "examples" / "js-consumer"
         shutil.copytree(example_dir, consumer_dir, ignore=shutil.ignore_patterns("node_modules"))
 
-        staged_sdk = tmp_path / "sdk" / "wasm-ts"
-        for rel in WASM_RUNTIME_FILES:
-            artifact = staged_sdk / rel
-            artifact.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sdk_dir / rel, artifact)
-
         env = {"PATH": os.environ.get("PATH", "")}
+        npm_env = {
+            **env,
+            "HOME": str(tmp_path / "home"),
+            "npm_config_cache": str(tmp_path / "npm-cache"),
+            "npm_config_update_notifier": "false",
+        }
+        pack_dir = tmp_path / "pack"
+        pack_dir.mkdir()
+        _run_cmd(
+            ["npm", "pack", "--offline", "--pack-destination", str(pack_dir)],
+            sdk_dir, npm_env, "js pack",
+        )
+        tarballs = list(pack_dir.glob("*.tgz"))
+        if len(tarballs) != 1:
+            raise ConsumerFailure(f"js pack: expected one tarball, got {tarballs}")
+        check_js_tarball(tarballs[0])
+        (consumer_dir / "package.json").write_text('{"private": true}\n', encoding="utf-8")
+        _run_cmd(
+            ["npm", "install", "--offline", "--no-audit", "--no-fund", str(tarballs[0])],
+            consumer_dir, npm_env, "js install",
+        )
+        # consumer.mjs imports by relative path; give it the installed files only.
+        shutil.copytree(consumer_dir / "node_modules" / JS_PACKAGE_NAME, tmp_path / "sdk" / "wasm-ts")
+
         proc = _run_cmd(["node", str(consumer_dir / "consumer.mjs")], consumer_dir, env, "js run")
-        return verify_consumer_summary("js", proc.stdout)
+        summary = verify_consumer_summary("js", proc.stdout)
+        installed = _run_cmd(
+            ["node", str(consumer_dir / JS_INSTALLED_SCRIPT)], consumer_dir, env, "js installed run"
+        )
+        verify_installed_summary(installed.stdout)
+        return summary
 
 
 RUNNERS = {

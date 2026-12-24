@@ -130,7 +130,7 @@ def parse_mermaid(text):
 
 def simulate(machines, lifecycle_input):
     """Replay one lifecycle input. Returns ("CONTINUE", final_state) or ("INVALID", reason)."""
-    if not isinstance(lifecycle_input, dict):
+    if not isinstance(lifecycle_input, dict) or not set(lifecycle_input) <= {"machine", "events"}:
         return ("INVALID", "INVALID_ENCODING")
     machine_id = lifecycle_input.get("machine")
     if not isinstance(machine_id, str):  # list/dict ids are unhashable: encoding error, not a lookup

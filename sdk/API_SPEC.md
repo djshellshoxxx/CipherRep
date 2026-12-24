@@ -90,6 +90,40 @@ flowchart TD
 | `CAPABILITY_UNAVAILABLE` | `CAPABILITY_UNAVAILABLE` | `null` (sdk-only) | `sdk-only` | `true` | CR-ENG-002 interface contract proposal; returned fail-closed for D3/D4-blocked operations |
 | `AUTHORIZATION_ALREADY_CONSUMED` | `CONFLICT` | `null` (undecided) | `undecided` | `true` | `spec/lifecycle-contracts.md` Authorization (MUST NOT consume twice); SDK proposal name |
 
+## Operations (PROVISIONAL, contract 0.2.0)
+
+Status and blockers are those of the reference contract; the EVM stub blocks every operation. `unblocked` means that a noncryptographic reference implementation is permitted. It does not authorize a claim. The inputs, outputs and errors of each operation are in [contract.v0.json](contracts/contract.v0.json), and known differences from the implemented shapes are in the [contract README](contracts/README.md#known-shape-divergences).
+
+| Operation | Status | Blocked by | Purpose |
+|---|---|---|---|
+| `init` | unblocked | none | Create a verifier instance from explicit configuration. No global state. |
+| `negotiate_version` | unblocked | none | Accept or reject an incoming protocol version and critical fields. |
+| `load_policy` | unblocked | none | Parse and bind a local trust/policy document to a verifier instance. |
+| `evaluate_policy` | unblocked | none | Evaluate policy checks over a non-cryptographic input summary. |
+| `verify_presentation` | blocked | D3, D4 | Verify a presentation against an audience, challenge, policy and authenticated snapshot. |
+| `validate_credential` | blocked | D3, D4 | Validate a credential's encoding, signature and revocation status. |
+| `lifecycle_apply_event` | unblocked | none | Apply one explicit lifecycle event to a state machine instance. |
+| `handle_release` | unblocked | none | Release one opaque handle created by init or load_policy. |
+| `conformance_run` | unblocked | none | Execute shared fixtures through a target binding and report per-fixture status and reason. |
+| `check_policy_binding` | unblocked | none | Check a presented binding against a loaded policy. |
+| `check_freshness` | unblocked | none | Check a presentation window, snapshot age and replay against caller-supplied time and seen challenges. |
+| `evaluate_pipeline` | unblocked | none | Run the noncryptographic gate sequence over one input. |
+| `evaluate_retention` | unblocked | none | Evaluate message expiry and evidence retention rules. |
+| `evaluate_diversity` | unblocked | none | Compute candidate relationship-diversity metrics and native-issuance eligibility. |
+| `lifecycle_replay` | unblocked | none | Replay a list of lifecycle events from a machine's initial state. |
+
+## Facade input rules (PROVISIONAL)
+
+A policy document requires `policy_id`, `domain_id`, `audience_id`, `allowed_suites`, `threshold`, `minimum_count` and `max_snapshot_age`. `protocol_major` is optional. Any other member is rejected with `INVALID_INPUT`. These names are local to the SDK and are not canonical wire names. The [policy document table](README.md#policy-document) gives each type and range, with a sample.
+
+`max_input_bytes` is one budget per operation over the caller strings. A string costs its UTF-8 length and an empty string costs one byte. The policy document, the fixture document and the conformance profile name are each bounded on their own. Seen challenges are counted when the replay store reports their size. `max_list_length` bounds each list, and also the total number of lifecycle events across all pipeline traces.
+
+A replay store may report that it cannot answer. The operation then returns `CAPABILITY_UNAVAILABLE` and no verdict. The store is consulted only after the other freshness checks pass.
+
+`evaluate_pipeline` does not check rating provenance. The Rust helper `evaluate_pipeline_with_provenance` takes one caller-declared provenance label per rating and rejects any label other than `native` with `INVALID_ELIGIBILITY`. The labels are not proven.
+
+The lifecycle gate of the pipeline checks that each trace is a legal path from the initial state. It does not judge whether the final state is eligible.
+
 ## Decisions required
 
 - Define the exact trust assumptions and verifier-visible inputs.

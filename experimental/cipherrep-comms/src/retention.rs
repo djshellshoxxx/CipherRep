@@ -432,9 +432,17 @@ pub struct PurgeReport {
 /// [`MAX_SNAPSHOT_RECORDS`] messages.
 #[derive(Default)]
 struct ReadLatches {
-    /// `(sent_at, read_at)` per message; `sent_at` tells a reused ID from the same message.
-    by_id: BTreeMap<MessageId, (u64, u64)>,
+    by_id: BTreeMap<MessageId, ReadLatch>,
     order: VecDeque<MessageId>,
+}
+
+#[derive(Clone, Copy)]
+struct ReadLatch {
+    /// Tells a reused ID from the same message.
+    sent_at: u64,
+    read_at: u64,
+    /// The caller removed the message, so a restore must not bring it back before its deadline.
+    removed: bool,
 }
 
 impl ReadLatches {
@@ -444,12 +452,19 @@ impl ReadLatches {
         retention: RetentionPolicy,
         sent_at: u64,
         read_at: Option<u64>,
+        removed: bool,
     ) {
         let (RetentionPolicy::AfterRead { .. }, Some(read_at)) = (retention, read_at) else {
             return;
         };
-        let read_at = self.get(id, sent_at).map_or(read_at, |t| t.min(read_at));
-        if self.by_id.insert(id, (sent_at, read_at)).is_none() {
+        let latch = ReadLatch {
+            sent_at,
+            read_at: self
+                .get(id, sent_at)
+                .map_or(read_at, |known| known.read_at.min(read_at)),
+            removed,
+        };
+        if self.by_id.insert(id, latch).is_none() {
             self.order.push_back(id);
         }
         if self.order.len() > MAX_SNAPSHOT_RECORDS
@@ -459,11 +474,11 @@ impl ReadLatches {
         }
     }
 
-    fn get(&self, id: MessageId, sent_at: u64) -> Option<u64> {
-        match self.by_id.get(&id) {
-            Some(&(known_sent_at, read_at)) if known_sent_at == sent_at => Some(read_at),
-            _ => None,
-        }
+    fn get(&self, id: MessageId, sent_at: u64) -> Option<ReadLatch> {
+        self.by_id
+            .get(&id)
+            .copied()
+            .filter(|latch| latch.sent_at == sent_at)
     }
 }
 
@@ -594,6 +609,12 @@ impl VaultCompartment {
     /// [`CommsError::PlaintextTooLarge`], and one that exceeds [`MAX_SNAPSHOT_RECORDS`] or
     /// [`crate::MAX_SNAPSHOT_PAYLOAD_LEN`] together with the messages already stored with
     /// [`CommsError::CompartmentFull`]. Expired messages count until they are purged.
+    ///
+    /// [`RetentionPolicy::NoExpiry`] messages and [`RetentionPolicy::AfterRead`] messages that nobody
+    /// marked as read never expire, so [`VaultCompartment::purge_expired`] does not free their space.
+    /// They can fill the vault, and then every further message is refused, from any conversation. A
+    /// single message of almost 16 MiB is enough. [`VaultCompartment::remove_message`] makes room
+    /// again. If messages come from peers, limit their size and number before storing them.
     pub fn store_message(
         &mut self,
         id: MessageId,
@@ -652,18 +673,42 @@ impl VaultCompartment {
         Ok(())
     }
 
-    /// Zeroizes and removes an expired message, remembering when it was first read.
-    fn remove_expired(&mut self, id: &MessageId) {
-        if let Some(mut removed) = self.messages.remove(id) {
-            self.encoded_len = self.encoded_len.saturating_sub(removed.encoded_len());
-            self.remember_read(&removed);
-            removed.zeroize();
+    /// Removes one message, whether it expired or not, and releases its space.
+    ///
+    /// Returns [`CommsError::MessageNotFound`] if no message with `id` is stored. NEVER touches
+    /// records in the separated [`EvidenceLedger`].
+    ///
+    /// This zeroizes the key, nonce, and ciphertext held by this vault and nothing else. Snapshots
+    /// exported earlier still contain the message, and so do copies outside this vault, for example
+    /// at the peer. If an [`RetentionPolicy::AfterRead`] message was marked as read, its ID, sending
+    /// time, and first-read time stay in memory as they do when it expires, and restoring an older
+    /// snapshot into this vault does not bring it back. Any other message comes back with such a
+    /// restore, and every message does with [`VaultCompartment::import_snapshot`]. Export a new
+    /// snapshot and raise `min_accepted_generation` to keep older ones out.
+    pub fn remove_message(&mut self, id: &MessageId) -> Result<(), CommsError> {
+        if self.remove_entry(id, true) {
+            Ok(())
+        } else {
+            Err(CommsError::MessageNotFound)
         }
     }
 
-    fn remember_read(&mut self, entry: &StoredMessage) {
-        self.read_latches
-            .remember(entry.id, entry.retention, entry.sent_at, entry.read_at);
+    /// Zeroizes and removes a message, remembering when it was first read. Returns `false` if there
+    /// is none with this ID.
+    fn remove_entry(&mut self, id: &MessageId, by_caller: bool) -> bool {
+        let Some(mut entry) = self.messages.remove(id) else {
+            return false;
+        };
+        self.encoded_len = self.encoded_len.saturating_sub(entry.encoded_len());
+        self.read_latches.remember(
+            entry.id,
+            entry.retention,
+            entry.sent_at,
+            entry.read_at,
+            by_caller,
+        );
+        entry.zeroize();
+        true
     }
 
     /// Earliest first-read time known for a snapshot record, from the snapshot, the stored copy of
@@ -674,7 +719,10 @@ impl VaultCompartment {
             .get(&input.id)
             .filter(|entry| entry.sent_at == input.sent_at)
             .and_then(|entry| entry.read_at);
-        let removed = self.read_latches.get(input.id, input.sent_at);
+        let removed = self
+            .read_latches
+            .get(input.id, input.sent_at)
+            .map(|latch| latch.read_at);
         [input.read_at, stored, removed].into_iter().flatten().min()
     }
 
@@ -696,7 +744,7 @@ impl VaultCompartment {
             None => return Err(CommsError::MessageNotFound),
         };
         if expired {
-            self.remove_expired(id);
+            self.remove_entry(id, false);
             return Err(CommsError::MessageExpired);
         }
         if let Some(entry) = self.messages.get_mut(id)
@@ -717,7 +765,7 @@ impl VaultCompartment {
             None => return Err(CommsError::MessageNotFound),
         };
         if expired {
-            self.remove_expired(id);
+            self.remove_entry(id, false);
             return Err(CommsError::MessageExpired);
         }
 
@@ -768,7 +816,7 @@ impl VaultCompartment {
             .collect();
 
         for id in &expired_ids {
-            self.remove_expired(id);
+            self.remove_entry(id, false);
         }
 
         PurgeReport {
@@ -875,7 +923,8 @@ impl VaultCompartment {
     /// filtering expired records BEFORE deriving keys or sealing (`W4-AUD-011`), advancing
     /// `storage_counter` monotonically from `max(self.storage_counter, snapshot_storage_counter)`
     /// (`W4-AUD-001`), zeroizing superseded entries, and leaving `self.evidence` completely
-    /// untouched. A message this vault knows was read keeps its earliest first-read time.
+    /// untouched. A message this vault knows was read keeps its earliest first-read time, and one
+    /// that was removed after it was read is not restored.
     pub(crate) fn replace_messages_transactionally(
         &mut self,
         inputs: &[RestoredMessageInput<'_>],
@@ -902,11 +951,17 @@ impl VaultCompartment {
                 return Err(CommsError::InvalidSnapshot);
             }
             let read_at = self.earliest_read_at(input);
-            if input
-                .retention
-                .is_expired(input.sent_at, read_at, restore_now)
+            let removed = !self.messages.contains_key(&input.id)
+                && self
+                    .read_latches
+                    .get(input.id, input.sent_at)
+                    .is_some_and(|latch| latch.removed);
+            if removed
+                || input
+                    .retention
+                    .is_expired(input.sent_at, read_at, restore_now)
             {
-                purged.push((input.id, input.retention, input.sent_at, read_at));
+                purged.push((input.id, input.retention, input.sent_at, read_at, removed));
                 continue;
             }
             let next_counter = trial_counter
@@ -929,11 +984,18 @@ impl VaultCompartment {
         }
 
         for mut entry in core::mem::replace(&mut self.messages, new_messages).into_values() {
-            self.remember_read(&entry);
+            self.read_latches.remember(
+                entry.id,
+                entry.retention,
+                entry.sent_at,
+                entry.read_at,
+                false,
+            );
             entry.zeroize();
         }
-        for &(id, retention, sent_at, read_at) in &purged {
-            self.read_latches.remember(id, retention, sent_at, read_at);
+        for &(id, retention, sent_at, read_at, removed) in &purged {
+            self.read_latches
+                .remember(id, retention, sent_at, read_at, removed);
         }
         self.encoded_len = encoded_len;
         self.storage_counter = trial_counter;

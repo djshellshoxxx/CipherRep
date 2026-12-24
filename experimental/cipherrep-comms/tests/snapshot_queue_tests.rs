@@ -1469,6 +1469,91 @@ fn vault_refuses_messages_that_would_block_later_exports() -> Result<(), CommsEr
 }
 
 #[test]
+fn removing_a_message_frees_a_full_vault() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xD5; 32]);
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xD7; 32]), &mut rng)?;
+    vault.record_evidence(sample_evidence(1, 1_000))?;
+    let id = |n: u8| MessageId([n; 16]);
+    let burn = RetentionPolicy::AfterRead { ttl_secs: 10 };
+    // Both messages fill the vault to the last byte, so the second one only fits if removing the first
+    // released all of its space. A record has 40 bytes of fixed fields, or 48 with a TTL.
+    let largest = vec![0x33u8; MAX_SNAPSHOT_PAYLOAD_LEN - 16 - 40];
+    let largest_with_ttl = vec![0x33u8; largest.len() - 8];
+    for (body, retention) in [
+        (&largest, RetentionPolicy::NoExpiry),
+        (&largest_with_ttl, burn),
+    ] {
+        vault.store_message(id(1), body, retention, 1_000, None)?;
+        // Neither message ever expires, so nothing but a removal makes room.
+        assert_eq!(vault.purge_expired(u64::MAX).purged_messages, 0);
+        assert_eq!(
+            vault.store_message(id(2), b"", RetentionPolicy::NoExpiry, 1_000, None),
+            Err(CommsError::CompartmentFull)
+        );
+        vault.remove_message(&id(1))?;
+        assert_eq!(
+            vault.read_message(&id(1), 1_000),
+            Err(CommsError::MessageNotFound)
+        );
+        assert_eq!(
+            vault.remove_message(&id(1)),
+            Err(CommsError::MessageNotFound)
+        );
+    }
+
+    // Only the named message is removed.
+    for n in [2, 3] {
+        vault.store_message(id(n), b"small", RetentionPolicy::NoExpiry, 1_000, None)?;
+    }
+    vault.remove_message(&id(2))?;
+    assert_eq!(vault.message_count(), 1);
+    assert_eq!(vault.read_message(&id(3), 1_000)?.as_slice(), b"small");
+    assert_eq!(vault.evidence_ledger().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn restoring_does_not_revive_a_read_message_that_was_removed() -> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0xD8; 32]);
+    let backup_key = SecretKey::from_bytes([0xD9; 32]);
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0xDA; 32]), &mut rng)?;
+    let (read, unread) = (MessageId([1; 16]), MessageId([2; 16]));
+    let burn = RetentionPolicy::AfterRead { ttl_secs: 100 };
+    for id in [read, unread] {
+        vault.store_message(id, b"burn", burn, 1_000, None)?;
+    }
+    let snap = vault.export_snapshot(&backup_key, 1, SNAPSHOT_SUITE, 1_000, &mut rng)?;
+    vault.mark_read(&read, 1_001)?;
+    vault.remove_message(&read)?;
+    vault.remove_message(&unread)?;
+
+    // Before and after the deadline of 1101, and again on a second restore.
+    for now in [1_002, 1_003, 1_101] {
+        let report = vault.restore_messages_from_snapshot(&snap, &backup_key, 1, now)?;
+        assert_eq!((report.restored_count, report.purged_on_restore), (1, 1));
+        assert!(!vault.contains_message(&read));
+        // A message nobody read comes back from the backup.
+        assert_eq!(vault.read_message(&unread, now)?.as_slice(), b"burn");
+    }
+
+    // If the caller stores the same message again, a restore keeps it, with its old deadline. A
+    // different message with the same ID is not affected at all.
+    vault.store_message(read, b"burn", burn, 1_000, None)?;
+    vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 1_050)?;
+    assert!(vault.contains_message(&read));
+    assert_eq!(
+        vault.read_message(&read, 1_101),
+        Err(CommsError::MessageExpired)
+    );
+    let mut other = VaultCompartment::new(SecretKey::from_bytes([0xDB; 32]), &mut rng)?;
+    other.store_message(read, b"new message", burn, 2_000, None)?;
+    let newer = other.export_snapshot(&backup_key, 2, SNAPSHOT_SUITE, 2_000, &mut rng)?;
+    vault.restore_messages_from_snapshot(&newer, &backup_key, 2, 2_000)?;
+    assert_eq!(vault.read_message(&read, 9_000)?.as_slice(), b"new message");
+    Ok(())
+}
+
+#[test]
 fn evidence_ledger_refuses_records_that_would_block_later_exports() -> Result<(), CommsError> {
     let mut rng = DeterministicTestRng::from_seed([0xCD; 32]);
     let backup_key = SecretKey::from_bytes([0xCE; 32]);

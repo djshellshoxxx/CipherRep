@@ -119,6 +119,13 @@ export interface LifecycleResult {
   readonly idempotentReplay: boolean;
 }
 
+export interface LifecycleReplayResult {
+  readonly status: VerifierStatus;
+  readonly reason: ErrorCode | null;
+  /** Null when the replay is INVALID. */
+  readonly finalState: string | null;
+}
+
 export interface SnapshotRef {
   snapshotId: string;
   epoch: number;
@@ -303,6 +310,18 @@ export function lifecycleApplyEvent(
   handle: ClientHandle,
   event: LifecycleEvent
 ): LifecycleResult;
+/**
+ * Replay events from the machine's initial state (PROVISIONAL). A WASM/TS
+ * extension over the Rust facade, not an operation in contract.v0.json.
+ * An empty list reports the initial state. A second consume reports
+ * DUPLICATE_AUTHORIZATION. snapshot and presentation throw
+ * CipherRepError("CAPABILITY_UNAVAILABLE") with blockedBy ["B15"].
+ */
+export function lifecycleReplay(
+  handle: ClientHandle,
+  machine: LifecycleMachine,
+  events: readonly string[]
+): LifecycleReplayResult;
 /**
  * Evaluate the full P10 noncryptographic verification pipeline (PROVISIONAL).
  * Always emits CONTINUE (never VALID) when all noncryptographic gates pass.

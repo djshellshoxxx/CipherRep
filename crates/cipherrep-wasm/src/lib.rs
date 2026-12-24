@@ -432,6 +432,22 @@ impl WasmClient {
                     })
                 })
             }
+            "lifecycleReplay" => {
+                check_list(
+                    &self.inner,
+                    v.get("events"),
+                    "lifecycle event list exceeds configured max_list_length",
+                )?;
+                let machine = machine(field(&v, "machine")?)?;
+                let events = strings(field(&v, "events")?)?;
+                let events: Vec<&str> = events.iter().map(String::as_str).collect();
+                sdk::lifecycle_replay(&self.inner, machine, &events).map(|r| {
+                    json!({
+                        "status": r.status.as_str(), "reason": r.reason.map(SdkErrorCode::as_str),
+                        "finalState": r.final_state,
+                    })
+                })
+            }
             "evaluateDiversity" => {
                 check_list(
                     &self.inner,

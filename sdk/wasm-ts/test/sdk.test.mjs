@@ -24,6 +24,7 @@ import {
   handleRelease,
   init,
   lifecycleApplyEvent,
+  lifecycleReplay,
   loadPolicy,
   negotiateVersion,
   negotiateVersionClaim,
@@ -739,6 +740,56 @@ describe("typed P11 diversity evaluation", () => {
   });
 });
 
+describe("lifecycle replay through the Rust facade", () => {
+  it("matches the P05 authorization and contribution fixtures", () => {
+    const dir = join(FIXTURES_DIR, "lifecycle");
+    const handle = init(DEFAULT_CONFIG);
+    let ran = 0;
+    for (const name of readdirSync(dir)) {
+      const { fixture_id: id, input, expected } = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (input.machine !== "authorization" && input.machine !== "contribution") continue;
+      if (!Array.isArray(input.events)) {
+        // Not expressible as a typed call: rejected like any other bad field type.
+        assert.throws(() => lifecycleReplay(handle, input.machine, input.events), (e) => e.code === expected.reason, id);
+        ran += 1;
+        continue;
+      }
+      assert.deepEqual(
+        lifecycleReplay(handle, input.machine, input.events),
+        { status: expected.status, reason: expected.reason ?? null, finalState: expected.final_state ?? null },
+        id,
+      );
+      ran += 1;
+    }
+    assert.equal(ran, 20);
+    assert.equal(lifecycleReplay(handle, "authorization", []).finalState, "created");
+    assert.equal(
+      lifecycleReplay(handle, "authorization", ["issued", "consumed", "consumed"]).reason,
+      "DUPLICATE_AUTHORIZATION",
+    );
+    handle.free();
+  });
+
+  it("fails closed for blocked machines and over-limit or unknown input", () => {
+    const handle = init(DEFAULT_CONFIG);
+    for (const machine of ["snapshot", "presentation"]) {
+      assert.throws(
+        () => lifecycleReplay(handle, machine, []),
+        (e) => e instanceof CipherRepError && e.code === "CAPABILITY_UNAVAILABLE" &&
+          e.blockedBy.length === 1 && e.blockedBy[0] === "B15",
+      );
+    }
+    assert.throws(() => lifecycleReplay(handle, "unknown", []), (e) => e.code === "INVALID_INPUT");
+    assert.throws(() => lifecycleReplay(handle, "authorization"), (e) => e.code === "INVALID_ENCODING");
+    handle.free();
+    const tight = init({ ...DEFAULT_CONFIG, limits: { maxInputBytes: 4096, maxListLength: 2 } });
+    for (const events of [["issued", "consumed", "consumed"], ["issued", 1, 2]]) {
+      assert.throws(() => lifecycleReplay(tight, "authorization", events), (e) => e.code === "INVALID_INPUT");
+    }
+    tight.free();
+  });
+});
+
 describe("binding decode limits", () => {
   const limited = (maxInputBytes, maxListLength) => init({
     supportedMajor: 1, knownCriticalFields: [], capabilities: [],
@@ -774,6 +825,7 @@ describe("binding decode limits", () => {
     const policy = loadPolicy(policyHost, SAMPLE_POLICY);
     const huge = "x".repeat(8 * 9 + 128 + 4096);
     assert.throws(() => negotiateVersion(handle, 1, 0, [huge]), invalidInput);
+    assert.throws(() => lifecycleReplay(handle, "authorization", [huge]), invalidInput);
     assert.throws(() => evaluateRetention(handle, { recordClass: huge }), invalidInput);
     assert.throws(() => evaluateDiversity(handle, { contributions: [], policy: huge }), invalidInput);
     assert.throws(() => checkPolicyBinding(handle, policy, { policyId: huge }), invalidInput);

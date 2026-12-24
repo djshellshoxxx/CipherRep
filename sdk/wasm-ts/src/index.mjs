@@ -175,6 +175,11 @@ export function lifecycleApplyEvent(handle, event) {
   return call(handle, 'lifecycleApplyEvent', event);
 }
 
+/** Replay events from the machine's initial state; Rust owns states and verdicts. */
+export function lifecycleReplay(handle, machine, events) {
+  return call(handle, 'lifecycleReplay', { machine, events });
+}
+
 export function evaluatePipeline(handle, policy, input, seenChallenges = []) {
   return policyCall(handle, policy, 'evaluatePipeline', { input, seenChallenges });
 }

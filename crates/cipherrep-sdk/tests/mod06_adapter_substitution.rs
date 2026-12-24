@@ -22,9 +22,9 @@ use std::collections::{HashSet, VecDeque};
 
 use cipherrep_sdk::{
     ClientConfig, FreshnessPresentation, LifecycleMachine, PipelineInput, PipelineLifecycleTrace,
-    PresentedBindingInput, ReplayStore, ResourceLimits, SdkErrorCode, SliceReplayStore,
-    VerificationResult, VerifierStatus, VersionClaim, check_freshness, evaluate_pipeline, init,
-    load_policy,
+    PresentedBindingInput, ReplayLookup, ReplayStore, ResourceLimits, SdkErrorCode,
+    SliceReplayStore, VerificationResult, VerifierStatus, VersionClaim, check_freshness,
+    evaluate_pipeline, init, load_policy,
 };
 
 /// Adapter 1: hash-set-backed [`ReplayStore`] implementation.
@@ -589,4 +589,42 @@ fn mod06_bounded_ring_replay_store_enforces_fifo_capacity_eviction() {
     assert_eq!(zero_ring.record("c-x"), Some("c-x".to_owned()));
     assert_eq!(zero_ring.seen_len(), Some(0));
     assert!(!zero_ring.has_seen("c-x"));
+}
+
+/// Adapter 5: a store whose backend can be unreachable.
+struct FallibleReplayStore {
+    backend: Option<HashSet<String>>,
+}
+
+impl ReplayStore for FallibleReplayStore {
+    fn has_seen(&self, challenge_id: &str) -> bool {
+        matches!(self.lookup(challenge_id), ReplayLookup::Seen)
+    }
+
+    fn lookup(&self, challenge_id: &str) -> ReplayLookup {
+        match &self.backend {
+            Some(entries) if entries.contains(challenge_id) => ReplayLookup::Seen,
+            Some(_) => ReplayLookup::Unseen,
+            None => ReplayLookup::Unavailable,
+        }
+    }
+}
+
+#[test]
+fn mod06_fallible_adapter_outage_yields_no_verdict() {
+    let handle = init(default_config(100)).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let input = base_pipeline_input("c-new", 1500);
+
+    let up = FallibleReplayStore {
+        backend: Some(HashSet::new()),
+    };
+    let res = evaluate_pipeline(&handle, &policy, &input, &up).unwrap();
+    assert_eq!(res.status, VerifierStatus::Continue);
+
+    let down = FallibleReplayStore { backend: None };
+    let err = evaluate_pipeline(&handle, &policy, &input, &down).unwrap_err();
+    assert_eq!(err.code(), SdkErrorCode::CapabilityUnavailable);
+    let err = check_freshness(&handle, &policy, &input.presentation, 1500, &down).unwrap_err();
+    assert_eq!(err.code(), SdkErrorCode::CapabilityUnavailable);
 }

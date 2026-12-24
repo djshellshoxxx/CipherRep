@@ -13,12 +13,13 @@ use cipherrep_sdk::{
     ExpiryPolicy, FreshnessPresentation, KNOWN_PROFILES, LifecycleEventInput, LifecycleMachine,
     MAX_SAFE_INT, OpaqueBytes, PipelineInput, PipelineLifecycleTrace, PolicyDocument,
     PolicyEncoding, PresentationInput, PresentedBindingInput, Provenance, RecordClass,
-    ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
-    SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim, check_freshness,
-    check_policy_binding, conformance_run, conformance_run_bytes, evaluate_diversity,
-    evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
-    lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document, negotiate_version,
-    negotiate_version_claim, policy_release, validate_credential, verify_presentation,
+    ReplayLookup, ReplayStore, ResourceLimits, RetentionAction, RetentionInput, RetentionState,
+    SdkErrorCode, SliceReplayStore, SnapshotRef, VecReplayStore, VerifierStatus, VersionClaim,
+    check_freshness, check_policy_binding, conformance_run, conformance_run_bytes,
+    evaluate_diversity, evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release,
+    init, lifecycle_apply_event, lifecycle_replay, load_policy, load_policy_document,
+    negotiate_version, negotiate_version_claim, policy_release, validate_credential,
+    verify_presentation,
 };
 
 fn default_config() -> ClientConfig {
@@ -1242,4 +1243,77 @@ fn pipeline_caps_lifecycle_events_across_all_traces() {
             .code(),
         SdkErrorCode::InvalidInput
     );
+}
+
+/// Store that fails every lookup, or answers "seen" to everything.
+struct FixedStore(ReplayLookup);
+
+impl ReplayStore for FixedStore {
+    fn has_seen(&self, _challenge_id: &str) -> bool {
+        self.0 == ReplayLookup::Seen
+    }
+
+    fn lookup(&self, _challenge_id: &str) -> ReplayLookup {
+        self.0
+    }
+}
+
+#[test]
+fn replay_store_answers_agree_between_freshness_and_pipeline() {
+    let handle = init(default_config()).unwrap();
+    let policy = load_policy(&handle, sample_policy_json()).unwrap();
+    let input = PipelineInput {
+        version: VersionClaim {
+            major: 1,
+            minor: 0,
+            critical_fields: Vec::new(),
+        },
+        presented_binding: PresentedBindingInput {
+            policy_id: "market-trade-v1".to_owned(),
+            domain_id: "marketplace.trade".to_owned(),
+            suite_id: "suite-a".to_owned(),
+            audience_id: "verifier-1".to_owned(),
+        },
+        presentation: FreshnessPresentation {
+            issued_at: 1000,
+            expires_at: 2000,
+            snapshot_time: 1450,
+            challenge_id: "c-new".to_owned(),
+        },
+        now: 1500,
+        lifecycle_traces: Vec::new(),
+        ratings: vec![90; 20],
+    };
+    let both = |now: i64, store: &dyn ReplayStore| {
+        let fresh = check_freshness(&handle, &policy, &input.presentation, now, store);
+        let timed = PipelineInput {
+            now,
+            ..input.clone()
+        };
+        [fresh, evaluate_pipeline(&handle, &policy, &timed, store)]
+    };
+
+    for res in both(1500, &FixedStore(ReplayLookup::Unavailable)) {
+        let err = res.unwrap_err();
+        assert_eq!(err.code(), SdkErrorCode::CapabilityUnavailable);
+        assert!(err.blockers().is_empty());
+    }
+    // An earlier rejection still wins: the failing store is not consulted.
+    for res in both(2000, &FixedStore(ReplayLookup::Unavailable)) {
+        let res = res.unwrap();
+        assert_eq!(res.status, VerifierStatus::Stale);
+        assert_eq!(res.reason, Some(SdkErrorCode::ExpiredPresentation));
+    }
+    for res in both(1500, &FixedStore(ReplayLookup::Seen)) {
+        let res = res.unwrap();
+        assert_eq!(res.reason, Some(SdkErrorCode::ReplayedChallenge));
+    }
+    for res in both(1500, &SliceReplayStore(&["c-old", ""])) {
+        let res = res.unwrap();
+        assert_eq!(res.status, VerifierStatus::Invalid);
+        assert_eq!(res.reason, Some(SdkErrorCode::InvalidEncoding));
+    }
+    for res in both(1500, &VecReplayStore(vec![String::new()])) {
+        assert_eq!(res.unwrap().reason, Some(SdkErrorCode::InvalidEncoding));
+    }
 }

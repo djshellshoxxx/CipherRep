@@ -233,12 +233,40 @@ pub struct PresentedBindingInput {
     pub audience_id: String,
 }
 
+/// Answer of a [`ReplayStore`] to a single challenge lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReplayLookup {
+    /// The challenge has not been accepted before.
+    Unseen,
+    /// The challenge was already accepted.
+    Seen,
+    /// The store could not answer. The operation returns no verdict.
+    Unavailable,
+}
+
 /// Caller-supplied read-only challenge replay store for [`crate::check_freshness`].
 ///
 /// The SDK holds no global state; recording accepted challenges is the caller's job.
 pub trait ReplayStore {
     /// True if `challenge_id` has already been accepted by this verifier.
     fn has_seen(&self, challenge_id: &str) -> bool;
+
+    /// Look up `challenge_id`. Stores that can fail override this and return
+    /// [`ReplayLookup::Unavailable`]; the SDK calls this method, not [`Self::has_seen`].
+    fn lookup(&self, challenge_id: &str) -> ReplayLookup {
+        if self.has_seen(challenge_id) {
+            ReplayLookup::Seen
+        } else {
+            ReplayLookup::Unseen
+        }
+    }
+
+    /// True if the store holds an entry that is not a challenge identifier (an empty
+    /// string). Checks then return `INVALID / INVALID_ENCODING`.
+    fn has_malformed_entry(&self) -> bool {
+        false
+    }
 
     /// Optional known count of seen challenges for [`ResourceLimits::max_list_length`] enforcement.
     ///
@@ -273,6 +301,10 @@ impl ReplayStore for SliceReplayStore<'_> {
     fn seen_bytes(&self) -> Option<usize> {
         Some(total_cost(self.0.iter().copied()))
     }
+
+    fn has_malformed_entry(&self) -> bool {
+        self.0.iter().any(|entry| entry.is_empty())
+    }
 }
 
 /// Owned vector-backed [`ReplayStore`].
@@ -290,6 +322,10 @@ impl ReplayStore for VecReplayStore {
 
     fn seen_bytes(&self) -> Option<usize> {
         Some(total_cost(self.0.iter().map(String::as_str)))
+    }
+
+    fn has_malformed_entry(&self) -> bool {
+        self.0.iter().any(String::is_empty)
     }
 }
 

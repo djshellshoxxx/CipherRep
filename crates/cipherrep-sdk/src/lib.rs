@@ -41,6 +41,8 @@ use cipherrep_verifier::{
     check_version_gate,
 };
 
+use std::cell::Cell;
+
 pub use crate::conformance::KNOWN_PROFILES;
 pub use crate::error::{ErrorCategory, SdkError, SdkErrorCode, VerifierStatus};
 pub use crate::json::{MAX_SAFE_INT, MIN_SAFE_INT, is_safe_int};
@@ -49,9 +51,9 @@ pub use crate::types::{
     DiversityPolicy, DiversityResult, ExpiryPolicy, FreshnessPresentation, LifecycleEventInput,
     LifecycleMachine, LifecycleReplayResult, LifecycleResult, OpaqueBytes, PipelineInput,
     PipelineLifecycleTrace, PolicyDocument, PolicyEncoding, PolicyHandle, PresentationInput,
-    PresentedBindingInput, Provenance, RecordClass, ReplayStore, ResourceLimits, RetentionAction,
-    RetentionInput, RetentionResult, RetentionState, SliceReplayStore, SnapshotRef, VecReplayStore,
-    VerificationResult, VersionClaim, VersionDecision,
+    PresentedBindingInput, Provenance, RecordClass, ReplayLookup, ReplayStore, ResourceLimits,
+    RetentionAction, RetentionInput, RetentionResult, RetentionState, SliceReplayStore,
+    SnapshotRef, VecReplayStore, VerificationResult, VersionClaim, VersionDecision,
 };
 
 use crate::json::{JsonValue, parse_strict};
@@ -594,11 +596,43 @@ fn charge_binding(
     budget.charge(&presented.audience_id)
 }
 
-struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized>(&'a S);
+/// Adapts a [`ReplayStore`] to the core's yes/no store and remembers a failed lookup.
+struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized> {
+    store: &'a S,
+    failed: Cell<bool>,
+}
+
+impl<'a, S: ReplayStore + ?Sized> ReplayStoreBridge<'a, S> {
+    fn new(store: &'a S) -> Self {
+        Self {
+            store,
+            failed: Cell::new(false),
+        }
+    }
+
+    /// Discard the core outcome if the store could not answer.
+    fn check_available(&self) -> Result<(), SdkError> {
+        if self.failed.get() {
+            return Err(SdkError::new(
+                SdkErrorCode::CapabilityUnavailable,
+                "replay store is unavailable",
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
     fn has_seen(&self, challenge: Identifier<'_>) -> bool {
-        self.0.has_seen(challenge.as_str())
+        match self.store.lookup(challenge.as_str()) {
+            ReplayLookup::Unseen => false,
+            ReplayLookup::Seen => true,
+            // Answer "seen" so the core cannot pass; the caller then gets an error.
+            ReplayLookup::Unavailable => {
+                self.failed.set(true);
+                true
+            }
+        }
     }
 }
 
@@ -609,7 +643,11 @@ impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
 ///
 /// # Errors
 /// Returns `Ok(VerificationResult)` with `INVALID / INVALID_ENCODING` if timestamps are
-/// outside I-JSON safe range / negative, `expires_at <= issued_at`, or `challenge_id` is empty.
+/// outside I-JSON safe range / negative, `expires_at <= issued_at`, `challenge_id` is empty,
+/// or the store reports [`ReplayStore::has_malformed_entry`].
+/// - [`SdkErrorCode::CapabilityUnavailable`] if the store answers
+///   [`ReplayLookup::Unavailable`]. The store is only consulted when every earlier
+///   freshness check passed.
 /// - [`SdkErrorCode::InvalidInput`] if the store reports more entries than `max_list_length`,
 ///   or `challenge_id` plus [`ReplayStore::seen_bytes`] exceed `max_input_bytes`.
 pub fn check_freshness<S: ReplayStore + ?Sized>(
@@ -641,6 +679,9 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
         mock: true,
     };
 
+    if store.has_malformed_entry() {
+        return Ok(invalid_enc());
+    }
     if !is_safe_int(now)
         || !is_safe_int(presentation.issued_at)
         || !is_safe_int(presentation.expires_at)
@@ -660,8 +701,9 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
     let Some(pres) = Presentation::new(iat, exp, snap, cid) else {
         return Ok(invalid_enc());
     };
-    let bridge = ReplayStoreBridge(store);
+    let bridge = ReplayStoreBridge::new(store);
     let outcome = core_check_freshness(now_inst, &pres, policy.max_snapshot_age, &bridge);
+    bridge.check_available()?;
     let status = VerifierStatus::from_core_status(outcome.status);
     let reason = outcome.reason.map(SdkErrorCode::from_core_reason);
     let checks_passed = if matches!(status, VerifierStatus::Continue) {
@@ -822,10 +864,16 @@ pub fn conformance_run_bytes(
 /// [`VerifierStatus::Continue`] with `reason: None` and `mock: true` — NEVER
 /// [`VerifierStatus::Valid`]. Cryptographic checks remain blocked by D1/D3/D4.
 ///
+/// The lifecycle gate checks that each trace is a legal path from the initial state. It
+/// does not judge whether the final state is eligible: a legal trace ending in a state
+/// such as `revoked` or `rejected` passes.
+///
 /// # Errors
 /// - [`SdkErrorCode::InvalidInput`] if list inputs or the lifecycle events of all traces
 ///   together exceed `handle.max_list_length()`, if the caller strings together exceed
 ///   `handle.max_input_bytes()`, or if the loaded policy contains an empty identifier.
+/// - [`SdkErrorCode::CapabilityUnavailable`] for a `snapshot` or `presentation` trace
+///   (blocker B15), or if the store answers [`ReplayLookup::Unavailable`].
 pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     handle: &ClientHandle,
     policy: &PolicyHandle,
@@ -948,7 +996,7 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
     };
 
     // 3. Validate freshness & replay-store encoding (P02)
-    if store.has_seen("") {
+    if store.has_malformed_entry() {
         return Ok(invalid_enc());
     }
     if !is_safe_int(input.now)
@@ -1017,10 +1065,11 @@ pub fn evaluate_pipeline<S: ReplayStore + ?Sized>(
         presentation,
         max_snapshot_age: policy.max_snapshot_age,
     };
-    let bridge = ReplayStoreBridge(store);
+    let bridge = ReplayStoreBridge::new(store);
     let outcome = check_noncrypto_pipeline(&verifier_input, &bridge, lifecycle_outcomes, || {
         evaluate(&input.ratings, policy.threshold, policy.minimum_count)
     });
+    bridge.check_available()?;
 
     let status = VerifierStatus::from_core_status(outcome.status);
     let reason = outcome.reason.map(SdkErrorCode::from_core_reason);

@@ -1211,3 +1211,25 @@ test("WS-03: load_policy gives the Rust parser the document as written, with no 
     handle_release(handle);
   }
 });
+
+test("WS-06: P10 stage badges come only from the SDK checksPassed list", () => {
+  const params = {
+    localMajor: 1, msgMajor: 1, msgMinor: 0, criticalFields: ["policy-id"],
+    verPolicyId: "p-1", verDomainId: "d-1", verAudienceId: "a-1", allowedSuitesText: "suite-a",
+    presPolicyId: "p-1", presDomainId: "d-1", presAudienceId: "a-1", presSuiteId: "suite-a",
+    now: 1500, issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, maxSnapshotAge: 100,
+    challengeId: "c-1", machine: "authorization", events: ["issued"],
+    ratings: Array(20).fill(90), threshold: 90, minimumCount: 20,
+  };
+  const pass = runP10Inspection(params);
+  assert.deepEqual(pass.stages.map((s) => s.badgeText), ["CONTINUE", "CONTINUE", "CONTINUE", "CONTINUE", "PASS -> CONTINUE", "gate_pending: D3, D4"]);
+  assert.equal(pass.haltSummary, null);
+  assert.equal(runP10Inspection({ ...params, machine: "none" }).stages[3].badgeText, "SKIPPED");
+
+  // A rating that fails encoding used to leave every earlier stage marked CONTINUE.
+  for (const change of [{ ratings: [101] }, { presPolicyId: "other" }, { events: ["issued", "consumed", "consumed"] }]) {
+    const halted = runP10Inspection({ ...params, ...change });
+    assert.ok(halted.stages.every((s) => s.badgeText === "not reported"), JSON.stringify(change));
+    assert.equal(halted.haltSummary, `SDK halted: ${halted.envelope.status} / ${halted.envelope.reason}`);
+  }
+});

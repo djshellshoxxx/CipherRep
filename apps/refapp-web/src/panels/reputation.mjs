@@ -86,7 +86,7 @@ export function initReputationPanel(container, announce) {
       handle_release(handle);
     }
 
-    renderMathBreakdown(ratings, threshold, minimum_count, envelope);
+    renderMathBreakdown(ratings, minimum_count, envelope);
     renderDisclosureSummary(envelope);
     renderEnvelopeResult(outputBox, envelope, {
       heading: "R0 Threshold Gate Output",
@@ -98,12 +98,9 @@ export function initReputationPanel(container, announce) {
     );
   }
 
-  function renderMathBreakdown(ratings, threshold, minimum_count, envelope) {
+  function renderMathBreakdown(ratings, minimum_count, envelope) {
     clearNode(mathSummary);
     const n = ratings.length;
-    const validIntegers = ratings.every((r) => Number.isInteger(r) && r >= 0 && r <= 100);
-    const s = validIntegers ? ratings.reduce((a, b) => a + b, 0) : null;
-    const required = Number.isInteger(threshold) ? threshold * n : null;
 
     mathSummary.appendChild(el("h3", { text: "Exact Integer Check (Profile R0)" }));
     mathSummary.appendChild(
@@ -116,10 +113,6 @@ export function initReputationPanel(container, announce) {
     const grid = el("dl", { class: "kv-grid" }, [
       el("dt", { text: "Count (N)" }),
       el("dd", { text: `${n} (requires N >= ${minimum_count} and N > 0)` }),
-      el("dt", { text: "Sum (S)" }),
-      el("dd", { text: s !== null ? `${s} (bounds: 0 <= S <= ${100 * n})` : "Invalid integer rating present" }),
-      el("dt", { text: "Required Sum (T * N)" }),
-      el("dd", { text: required !== null ? `${threshold} * ${n} = ${required}` : "Invalid threshold" }),
       el("dt", { text: "Gate Result" }),
       el("dd", {}, [
         badge(

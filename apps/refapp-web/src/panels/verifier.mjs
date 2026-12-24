@@ -11,8 +11,6 @@ import {
   mockPolicyDocument,
   check_policy_binding,
   check_freshness,
-  lifecycle_apply_event,
-  evaluate_policy,
   evaluatePipeline,
   verify_presentation,
   validate_credential,
@@ -89,6 +87,7 @@ export function runP10Inspection({
   });
 
   let envelope;
+  let haltSummary = null;
   const stages = [
     { label: "1. Version Gate (P06)", badgeText: "PENDING", tone: "neutral" },
     { label: "2. Policy Binding (P02)", badgeText: "PENDING", tone: "neutral" },
@@ -145,47 +144,21 @@ export function runP10Inspection({
         seenChallenges
       );
 
-      // Reflect exact SDK precedence outcome across stages using SDK stage ops
+      // The SDK names the passed checks only on CONTINUE. It does not report which
+      // stage halted a pipeline, so no stage is attributed here.
       if (envelope.pipeline_gate === "CONTINUE") {
-        stages[0] = { ...stages[0], badgeText: "CONTINUE", tone: "success" };
-        stages[1] = { ...stages[1], badgeText: "CONTINUE", tone: "success" };
-        stages[2] = { ...stages[2], badgeText: "CONTINUE", tone: "success" };
-        stages[3] = { ...stages[3], badgeText: machine === "none" ? "SKIPPED" : "CONTINUE", tone: machine === "none" ? "neutral" : "success" };
-        stages[4] = { ...stages[4], badgeText: "PASS -> CONTINUE", tone: "success" };
+        const names = ["version_gate", "policy_binding", "freshness", "lifecycle", "mock_r0_arithmetic"];
+        names.forEach((name, idx) => {
+          stages[idx] = envelope.checksPassed.includes(name)
+            ? { ...stages[idx], badgeText: name === "mock_r0_arithmetic" ? "PASS -> CONTINUE" : "CONTINUE", tone: "success" }
+            : { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
+        });
         stages[5] = { ...stages[5], badgeText: "gate_pending: D3, D4", tone: "gap" };
       } else {
-        const vRes = negotiate_version(handle, { major: msgMajor, minor: msgMinor, criticalFields });
-        const pRes = check_policy_binding(policyHandle, {
-          policy_id: presPolicyId,
-          domain_id: presDomainId,
-          audience_id: presAudienceId,
-          suite_id: presSuiteId,
+        stages.forEach((stage, idx) => {
+          stages[idx] = { ...stage, badgeText: "not reported", tone: "neutral" };
         });
-        const fRes = check_freshness(handle, {
-          now,
-          verifier: { max_snapshot_age: maxSnapshotAge, seen_challenges: seenChallenges },
-          presentation: {
-            issued_at: issuedAt,
-            expires_at: expiresAt,
-            snapshot_time: snapshotTime,
-            challenge_id: challengeId,
-          },
-        });
-        const lRes = machine === "none" ? { lifecycle_gate: "CONTINUE" } : lifecycle_apply_event(handle, { machine, events });
-        const rRes = evaluate_policy(policyHandle, { ratings, threshold, minimum_count: minimumCount });
-        const checks = [vRes.accepted, pRes.status === null, fRes.status === null, lRes.lifecycle_gate === "CONTINUE", rRes.arithmetic_gate === "PASS"];
-        let failed = false;
-        for (let idx = 0; idx < 5; idx++) {
-          if (failed) {
-            stages[idx] = { ...stages[idx], badgeText: "SKIPPED", tone: "neutral" };
-          } else if (!checks[idx]) {
-            stages[idx] = { ...stages[idx], badgeText: `${envelope.status}: ${envelope.reason}`, tone: "danger" };
-            failed = true;
-          } else {
-            stages[idx] = { ...stages[idx], badgeText: idx === 4 ? "PASS" : "CONTINUE", tone: "success" };
-          }
-        }
-        stages[5] = { ...stages[5], badgeText: "HALTED", tone: "neutral" };
+        haltSummary = `SDK halted: ${envelope.status} / ${envelope.reason}`;
       }
     } catch (err) {
       if (!(err instanceof SdkError) || err.code !== "CAPABILITY_UNAVAILABLE" || !err.blockedBy.includes("B15")) throw err;
@@ -205,7 +178,7 @@ export function runP10Inspection({
     handle_release(handle);
   }
 
-  return { envelope, stages };
+  return { envelope, stages, haltSummary };
 }
 
 export function runVerifierInspection({
@@ -252,6 +225,8 @@ export function runVerifierInspection({
       }),
     });
     try {
+      // Gates run one at a time, in precedence order, so the challenge is recorded
+      // only after the freshness check has passed.
       const versionEnv = negotiate_version(handle, {
         major: msgMajor,
         minor: msgMinor,
@@ -396,7 +371,7 @@ export function initVerifierPanel(container, announce) {
     );
   }
 
-  function renderPipelineStages(stages) {
+  function renderPipelineStages(stages, haltSummary) {
     clearNode(pipelineStageView);
     pipelineStageView.appendChild(el("h4", { text: "P10 Stage-by-Stage Precedence" }));
     const list = el(
@@ -410,10 +385,11 @@ export function initVerifierPanel(container, announce) {
       )
     );
     pipelineStageView.appendChild(list);
+    if (haltSummary) pipelineStageView.appendChild(el("p", { class: "muted", text: haltSummary }));
   }
 
   function runP10Pipeline() {
-    const { envelope, stages } = runP10Inspection({
+    const { envelope, stages, haltSummary } = runP10Inspection({
       localMajor: Number(localMajorInp.value),
       msgMajor: Number(msgMajorInp.value),
       msgMinor: Number(msgMinorInp.value),
@@ -440,7 +416,7 @@ export function initVerifierPanel(container, announce) {
       seenChallenges: challengeStore.list(),
     });
 
-    renderPipelineStages(stages);
+    renderPipelineStages(stages, haltSummary);
     renderEnvelopeResult(outputBox, envelope, {
       heading: "P10 End-to-End Noncryptographic Pipeline Output",
     });

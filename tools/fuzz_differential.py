@@ -616,6 +616,25 @@ GENERATORS = {
 }
 
 
+UNKNOWN_MEMBER_SUFFIX = "-unknown-member"
+
+
+def _objects(node):
+    """Every JSON object in `node`, outermost first."""
+    if isinstance(node, dict):
+        yield node
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _objects(child)
+
+
+def _add_unknown_member(rng: random.Random, inp: dict) -> None:
+    """Insert one member that no profile defines into a random object of `inp`."""
+    name = rng.choice(["criticals", "skew", "epoch", "weights", "__proto__", "constructor"])
+    rng.choice(list(_objects(inp)))[name] = rng.choice([1, "x", [], None])
+
+
 def generate_corpus(out_dir: Path, num_cases: int, seed: int) -> dict[str, tuple[str, Path, dict]]:
     """Generate `num_cases` deterministic fixtures across all 8 profiles into `out_dir`."""
     if num_cases < 1:
@@ -627,6 +646,10 @@ def generate_corpus(out_dir: Path, num_cases: int, seed: int) -> dict[str, tuple
         kind = cf.KIND_FOR_PROFILE[profile]
         fid = f"fuzz-{idx:04d}-{profile.lower()}"
         inp = GENERATORS[profile](rng)
+        # Roughly one case in eight, spread over all profiles.
+        if rng.random() < 0.125:
+            _add_unknown_member(rng, inp)
+            fid += UNKNOWN_MEMBER_SUFFIX
         res = cf.EVALUATORS[profile](inp)
         status, reason = res[0], res[1]
         final = res[2] if len(res) > 2 else None
@@ -715,6 +738,11 @@ def verify_agreement(
         present = [v for v in verdicts.values() if v is not None]
         if len(set(present)) > 1:
             reasons.append("3-way evaluator disagreement")
+        if fid.endswith(UNKNOWN_MEMBER_SUFFIX):
+            # Agreement alone cannot catch a gap that all three evaluators share.
+            for n, v in verdicts.items():
+                if v is not None and v[:2] != ("INVALID", "INVALID_ENCODING"):
+                    reasons.append(f"unknown member accepted by {n}: {v}")
         if profile != "R0-arithmetic":
             for n, v in verdicts.items():
                 if v is not None and v[0] == "VALID":

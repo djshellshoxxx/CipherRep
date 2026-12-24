@@ -441,9 +441,9 @@ describe("CipherRep WASM/TS SDK v0", () => {
     handle.free();
   });
 
-  it("matches all 166 checked-in conformance fixtures identically", () => {
+  it("matches all 176 checked-in conformance fixtures identically", () => {
     const files = [...walkFixtures(FIXTURES_DIR)];
-    assert.equal(files.length, 166);
+    assert.equal(files.length, 176);
     const handle = init(DEFAULT_CONFIG);
     for (const file of files) {
       const bytes = readFileSync(file);

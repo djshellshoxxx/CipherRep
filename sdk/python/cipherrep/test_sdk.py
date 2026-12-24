@@ -1,4 +1,4 @@
-"""Unit and 166-fixture conformance tests for the CipherRep Python C-ABI binding."""
+"""Unit and 176-fixture conformance tests for the CipherRep Python C-ABI binding."""
 
 from __future__ import annotations
 
@@ -343,7 +343,7 @@ class PythonSdkTests(unittest.TestCase):
         files = sorted(
             p for p in FIXTURES_DIR.rglob("*.json") if "schema" not in p.relative_to(FIXTURES_DIR).parts
         )
-        self.assertEqual(len(files), 166)
+        self.assertEqual(len(files), 176)
         with cr.init(default_config()) as handle:
             for path in files:
                 raw = path.read_bytes()

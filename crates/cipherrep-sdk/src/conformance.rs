@@ -236,6 +236,9 @@ fn eval_r0(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>
     let Some(input) = input else {
         return Ok(None);
     };
+    if !only_keys(input, &["ratings", "threshold", "minimum_count"]) {
+        return Ok(None);
+    }
     let Some(JsonValue::Array(items)) = input.get("ratings") else {
         return Ok(None);
     };
@@ -260,12 +263,20 @@ fn eval_p06(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome
     let Some(input) = input else {
         return Ok(None);
     };
+    if !only_keys(input, &["local", "message"]) {
+        return Ok(None);
+    }
     let Some(local) = input.get("local") else {
         return Ok(None);
     };
     let Some(message) = input.get("message") else {
         return Ok(None);
     };
+    if !(only_keys(local, &["major", "known_critical"])
+        && only_keys(message, &["major", "minor", "critical"]))
+    {
+        return Ok(None);
+    }
     let Some(known) = ident_list(local.get("known_critical"), true, max_list)? else {
         return Ok(None);
     };
@@ -291,12 +302,22 @@ fn eval_p02_policy(
     let Some(input) = input else {
         return Ok(None);
     };
+    if !only_keys(input, &["verifier", "presentation"]) {
+        return Ok(None);
+    }
     let Some(v) = input.get("verifier") else {
         return Ok(None);
     };
     let Some(p) = input.get("presentation") else {
         return Ok(None);
     };
+    if !(only_keys(
+        v,
+        &["policy_id", "domain_id", "allowed_suites", "audience_id"],
+    ) && only_keys(p, &["policy_id", "domain_id", "suite_id", "audience_id"]))
+    {
+        return Ok(None);
+    }
     let Some(suites) = ident_list(v.get("allowed_suites"), false, max_list)? else {
         return Ok(None);
     };
@@ -340,12 +361,23 @@ fn eval_p02_freshness(
     let Some(input) = input else {
         return Ok(None);
     };
+    if !only_keys(input, &["now", "verifier", "presentation"]) {
+        return Ok(None);
+    }
     let Some(v) = input.get("verifier") else {
         return Ok(None);
     };
     let Some(p) = input.get("presentation") else {
         return Ok(None);
     };
+    if !(only_keys(v, &["max_snapshot_age", "seen_challenges"])
+        && only_keys(
+            p,
+            &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
+        ))
+    {
+        return Ok(None);
+    }
     let Some(seen) = ident_list(v.get("seen_challenges"), false, max_list)? else {
         return Ok(None);
     };
@@ -382,6 +414,9 @@ fn eval_p05(
     let Some(input) = input else {
         return Ok(encoding_err);
     };
+    if !only_keys(input, &["machine", "events"]) {
+        return Ok(encoding_err);
+    }
     let Some(JsonValue::Str(machine)) = input.get("machine") else {
         return Ok(encoding_err);
     };
@@ -821,4 +856,25 @@ fn eval_p11_diversity(
     }
 
     Ok(Some(evaluate_diversity(&contributions, &policy).outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_rejects_unknown_member() {
+        let status = |json: &str| {
+            let input = parse_strict(json).ok()?;
+            eval_p05(Some(&input), 8).ok().map(|verdict| verdict.0)
+        };
+        assert_eq!(
+            status(r#"{"machine":"authorization","events":["issued"]}"#),
+            Some(VerifierStatus::Continue)
+        );
+        assert_eq!(
+            status(r#"{"machine":"authorization","events":["issued"],"epoch":1}"#),
+            Some(VerifierStatus::Invalid)
+        );
+    }
 }

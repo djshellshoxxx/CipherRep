@@ -134,13 +134,13 @@ async function fixture(path) {
   return JSON.parse(await readFile(new URL(`../../../tests/fixtures/${path}.json`, import.meta.url), "utf8"));
 }
 
-test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
+test("Chromium instantiates the Rust/WASM SDK, matches all 176 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
   const evaluate = await openStudio(t);
   assert.equal(await evaluate("studioWasmInstances"), 1);
   const root = new URL("../../../tests/fixtures/", import.meta.url);
   const paths = (await readdir(root, { recursive: true })).map((path) => path.replaceAll("\\", "/"))
     .filter((path) => path.endsWith(".json") && !path.startsWith("schema/")).sort();
-  assert.equal(paths.length, 166);
+  assert.equal(paths.length, 176);
   const documents = await Promise.all(paths.map((path) => readFile(new URL(path, root), "utf8")));
   const expectedFixtures = documents.map((document) => JSON.parse(document));
   const { backend, results } = await evaluate(`(async () => {
@@ -249,10 +249,10 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
   let fixtureRowCount = 0;
   for (let attempt = 0; attempt < 100; attempt++) {
     fixtureRowCount = await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length`);
-    if (fixtureRowCount === 166) break;
+    if (fixtureRowCount === 176) break;
     await delay(50);
   }
-  assert.equal(fixtureRowCount, 166, "Panel 7 must load all 166 fixtures from /api/fixtures");
+  assert.equal(fixtureRowCount, 176, "Panel 7 must load all 176 fixtures from /api/fixtures");
 
   // Filter by R0-arithmetic and run arithmetic-spec-pass-1800-of-20 live in Rust/WASM
   await evaluate(`(() => {

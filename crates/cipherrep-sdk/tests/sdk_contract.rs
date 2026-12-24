@@ -502,7 +502,7 @@ fn conformance_run_matches_all_166_checked_in_fixtures() {
     let mut files = Vec::new();
     collect_fixture_files(&root, &mut files);
     files.sort();
-    assert_eq!(files.len(), 166, "expected 166 fixtures in tests/fixtures");
+    assert_eq!(files.len(), 176, "expected 176 fixtures in tests/fixtures");
 
     for path in &files {
         let bytes = std::fs::read(path).unwrap();

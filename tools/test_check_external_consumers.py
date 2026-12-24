@@ -105,7 +105,7 @@ class CheckExternalConsumersTests(unittest.TestCase):
         self._mutate(repo, "sdk/wasm-ts/package.json", '"src/",', '"src/", "test/",')
         proc = self._run_cli("--root", str(repo), "--consumers", "js", "--skip-build")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("unexpected files ['test/sdk.test.mjs']", proc.stderr)
+        self.assertIn("unexpected files ['test/parity.test.mjs', 'test/sdk.test.mjs']", proc.stderr)
 
     def test_pack_without_build_output_fails(self) -> None:
         repo = self._make_temp_repo()

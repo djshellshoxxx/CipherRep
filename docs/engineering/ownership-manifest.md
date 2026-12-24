@@ -9,24 +9,46 @@ Who is editing what right now, so parallel engineering sessions do not collide. 
 - Final merges are serialized. Each merge is revalidated against the then-current `main`.
 - A row is removed or marked **released** when its pull request merges or closes.
 
-## Active claim: engineering round 1
+## Active claim: engineering rounds 1 to 3
+
+One session holds every row below. **Integrated** means the lane is merged into the integration branch. The files stay claimed until the pull request merges.
 
 - **Integration branch:** `nodata/inspiring-fermi-kt1x6t`
 - **Base:** `main` at `b1cc63b8a0892f511010bd99cdc1186bd406a958`
 
+### Round 1
+
 | Lane | Scope | Exclusively owned files | Depends on | State |
 |---|---|---|---|---|
-| core | Facade limits, policy member check, replay store failure, shared gate decoding, native provenance on the rating path | `crates/cipherrep-types`, `-reputation`, `-verifier`; `crates/cipherrep-sdk` except `src/conformance.rs` | none | claimed |
-| evals | Unknown input members in all evaluators, registry parity tests, fixtures | `crates/cipherrep-conformance`, `crates/cipherrep-lifecycle`, `crates/cipherrep-sdk/src/conformance.rs`, `tools/check_fixtures.*`, `tools/fuzz_differential.py`, `tests/fixtures`, `spec/schemas` | none | claimed |
-| ffi | C ABI: argument errors, checks passed, lifecycle replay, metadata, compatibility rule | `crates/cipherrep-ffi`, `sdk/c` | none | claimed |
-| python | Python SDK parity with the C ABI | `sdk/python` | ffi | claimed |
-| go | Go SDK parity with the C ABI | `sdk/go` | ffi | claimed |
-| wasm | WASM composition crate and TypeScript SDK parity | `crates/cipherrep-wasm`, `sdk/wasm-ts` except `package.json` | none | claimed |
-| studio | Web Studio correctness, accessibility and privacy evidence | `apps/refapp-web`, `docs/reference-app` | wasm | claimed |
-| comms | Review findings in the isolated comms experiment | `experimental/cipherrep-comms` | none | claimed |
-| dcbor | Isolated deterministic CBOR experiment from DR-0006 section 8 | `experimental/cipherrep-dcbor` | none | claimed |
-| tools | CI speed, CI invariants, boundary checker gaps, experimental isolation | `.github/workflows`, `tools/check_workflows.py`, `tools/check_module_boundaries.py`, `tools/check_isolated_modules.py`, `tools/check_licenses.py`, `tools/check_experimental.py`, `tools/check_ffi_header.py` | none | claimed |
-| refapp | Reference CLI storage safety, EVM interface stub | `crates/cipherrep-refapp`, `sdk/evm` | none | claimed |
-| packaging | Local native install layout, npm package contents, Rust source bundle | `tools/install_native.py`, `tools/package_rust_sdk.py`, `tools/check_external_consumers.py`, `sdk/c/packaging`, `sdk/wasm-ts/package.json`, `examples` | none | claimed |
+| core | Facade limits, policy member check, replay store failure, shared gate decoding, native provenance on the rating path | `crates/cipherrep-types`, `-reputation`, `-verifier`; `crates/cipherrep-sdk` except `src/conformance.rs` | none | integrated |
+| evals | Unknown input members in all evaluators, registry parity tests, fixtures | `crates/cipherrep-conformance`, `crates/cipherrep-lifecycle`, `crates/cipherrep-sdk/src/conformance.rs`, `tools/check_fixtures.*`, `tools/fuzz_differential.py`, `tests/fixtures`, `spec/schemas` | none | integrated |
+| ffi | C ABI: argument errors, checks passed, lifecycle replay, metadata, compatibility rule | `crates/cipherrep-ffi`, `sdk/c` | none | integrated |
+| python | Python SDK parity with the C ABI | `sdk/python` | ffi | integrated |
+| go | Go SDK parity with the C ABI | `sdk/go` | ffi | integrated |
+| wasm | WASM composition crate and TypeScript SDK parity | `crates/cipherrep-wasm`, `sdk/wasm-ts` except `package.json` | none | integrated |
+| studio | Web Studio correctness, accessibility and privacy evidence | `apps/refapp-web`, `docs/reference-app` | wasm | integrated |
+| comms | Review findings in the isolated comms experiment | `experimental/cipherrep-comms` | none | integrated |
+| dcbor | Isolated deterministic CBOR experiment from DR-0006 section 8 | `experimental/cipherrep-dcbor` | none | integrated |
+| tools | CI speed, CI invariants, boundary checker gaps, experimental isolation | `.github/workflows`, `tools/check_workflows.py`, `tools/check_module_boundaries.py`, `tools/check_isolated_modules.py`, `tools/check_licenses.py`, `tools/check_experimental.py`, `tools/check_ffi_header.py` | none | integrated |
+| refapp | Reference CLI storage safety, EVM interface stub | `crates/cipherrep-refapp`, `sdk/evm` | none | integrated |
+| packaging | Local native install layout, npm package contents, Rust source bundle | `tools/install_native.py`, `tools/package_rust_sdk.py`, `tools/check_external_consumers.py`, `sdk/c/packaging`, `sdk/wasm-ts/package.json`, `examples` | none | integrated |
 
-Planned for round 2, claimed by the same session: `sdk/contracts`, `sdk/API_SPEC.md`, `sdk/README.md`, Go and Python packaging, module manifests for the distributable packages.
+### Round 2
+
+| Lane | Scope | Exclusively owned files | Depends on | State |
+|---|---|---|---|---|
+| contract | Contract 0.2.0, target documents, contract and binding parity tool | `sdk/contracts`, `sdk/API_SPEC.md`, `sdk/README.md`, `tools/check_contract_parity.py`, `tools/validate_sdk_contracts.py` | round 1 SDK lanes | integrated |
+| rustjson | One strict JSON parser for the SDK and the reference CLI | `crates/cipherrep-sdk/src/json.rs`, `crates/cipherrep-refapp` | core, refapp | integrated |
+| parity | Shared typed-call vectors for Rust, Python, Go and TypeScript | `tests/sdk-parity`, the parity test in each SDK, `crates/cipherrep-wasm` | round 1 SDK lanes | integrated |
+| pkg2 | Go and Python packaging, exported symbol check, SDK package manifests | `sdk/python`, `sdk/go`, `tools/check_external_consumers.py`, `tools/check_abi_symbols.py`, `tools/validate_manifests.py` | packaging | integrated |
+
+### Round 3
+
+Fixes for confirmed findings from the independent reviews of rounds 1 and 2.
+
+| Lane | Scope | Exclusively owned files | Depends on | State |
+|---|---|---|---|---|
+| native | C ABI, Python and Go findings | `crates/cipherrep-ffi`, `crates/cipherrep-sdk/tests`, `sdk/c`, `sdk/python`, `sdk/go` | round 2 | claimed |
+| web | Web Studio findings | `apps/refapp-web` | round 2 | claimed |
+| tools | Tool, CI lint and CLI storage findings | `tools`, `crates/cipherrep-refapp/src/storage.rs`, `.github/workflows` | round 2 | claimed |
+| comms | Offline queue and vault findings | `experimental/cipherrep-comms` | round 1 | claimed |

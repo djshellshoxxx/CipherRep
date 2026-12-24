@@ -12,7 +12,7 @@ import {
   handle_release,
   parseStrictIJson,
 } from "../sdk-bridge.mjs";
-import { evaluateAllScenarios } from "../scenarios.mjs";
+import { evaluateAllScenarios, buildScenarioReport } from "../scenarios.mjs";
 import { el, clearNode, preserveFocus, badge, renderEnvelopeResult } from "../ui-components.mjs";
 
 const PROFILE_FILTERS = Object.freeze([
@@ -68,6 +68,9 @@ const GATE_ENUMS = Object.freeze({
 });
 const GENERIC_GATE_VALUES = new Set(["PASS", "FAIL", "CONTINUE", "INVALID"]);
 const MAX_WALK_DEPTH = 64;
+
+const LEGACY_REPORT_NOTICE =
+  "Report from an earlier Studio build: cipherrep-refapp verify-bundle rejects this shape. Export it again from Panel 6.";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -229,6 +232,8 @@ function validateBatchCounts(doc, violations) {
 /**
  * Offline fail-closed validator for refapp-mock-v0 JSON bundles
  * (supports Web Studio exported reports, cipherrep-refapp --json --out batches, and single envelopes).
+ * Reports from earlier Studio builds wrapped each envelope; they are still checked, and `notices`
+ * says that verify-bundle rejects them.
  */
 export function validateMockBundle(input) {
   let doc = input;
@@ -240,6 +245,7 @@ export function validateMockBundle(input) {
         mode: null,
         envelopeCount: 0,
         violations: ["Bundle input is empty; provide a JSON object."],
+        notices: [],
       };
     }
     try {
@@ -251,6 +257,7 @@ export function validateMockBundle(input) {
         mode: null,
         envelopeCount: 0,
         violations: [`Invalid strict I-JSON syntax: ${err.message}`],
+        notices: [],
       };
     }
   }
@@ -262,6 +269,7 @@ export function validateMockBundle(input) {
       mode: null,
       envelopeCount: 0,
       violations: ["Bundle JSON root must be an object."],
+      notices: [],
     };
   }
 
@@ -362,6 +370,9 @@ export function validateMockBundle(input) {
     mode: typeof doc.mode === "string" ? doc.mode : null,
     envelopeCount,
     violations,
+    notices: Array.isArray(doc.scenarios) && doc.scenarios.some((item) => isPlainObject(item) && Object.hasOwn(item, "envelope"))
+      ? [LEGACY_REPORT_NOTICE]
+      : [],
   };
 }
 
@@ -418,21 +429,28 @@ export function initBundleValidator(container, announce, { canLoadValidSample = 
   function renderBundleValidation(rawText) {
     clearNode(bundleResultBox);
     const report = validateMockBundle(rawText);
+    const legacy = report.valid && report.notices.length > 0;
 
     bundleResultBox.appendChild(
       el("div", { class: "result-header" }, [
         el("strong", { text: "Offline Anti-Overclaim Validation Report" }),
         el("div", { class: "badge-row" }, [
           badge(
-            report.valid
-              ? "VALID refapp-mock-v0 BUNDLE"
-              : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
-            report.valid ? "success" : "danger"
+            legacy
+              ? "LEGACY STUDIO REPORT"
+              : report.valid
+                ? "VALID refapp-mock-v0 BUNDLE"
+                : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
+            legacy ? "warning" : report.valid ? "success" : "danger"
           ),
           badge(`Envelopes checked: ${report.envelopeCount}`, "info"),
         ]),
       ])
     );
+
+    for (const notice of legacy ? report.notices : []) {
+      bundleResultBox.appendChild(el("div", { class: "callout callout-warning", text: notice }));
+    }
 
     if (report.valid) {
       bundleResultBox.appendChild(
@@ -441,7 +459,11 @@ export function initBundleValidator(container, announce, { canLoadValidSample = 
           text: `Passed all anti-overclaim invariants: schema="${MOCK_SCHEMA}", mode="MOCK", crypto="none", suite_id=null, exact MOCK_BANNER, and zero bare status="VALID" or status="CONTINUE" claims.`,
         })
       );
-      announce("Bundle validation passed all refapp-mock-v0 anti-overclaim invariants");
+      announce(
+        legacy
+          ? `Anti-overclaim checks passed. ${LEGACY_REPORT_NOTICE}`
+          : "Bundle validation passed all refapp-mock-v0 anti-overclaim invariants"
+      );
     } else {
       bundleResultBox.appendChild(
         el("div", {
@@ -485,24 +507,7 @@ export function initBundleValidator(container, announce, { canLoadValidSample = 
         disabled: !canLoadValidSample,
         text: "Load Valid Sample Bundle",
         onClick: () => {
-          const evaluated = evaluateAllScenarios();
-          const sample = {
-            banner: MOCK_BANNER,
-            mode: "MOCK",
-            crypto: "none",
-            suite_id: null,
-            schema: MOCK_SCHEMA,
-            scenario_count: evaluated.length,
-            scenarios: evaluated.map(({ scenario, envelope }) => ({
-              id: scenario.id,
-              title: scenario.title,
-              category: scenario.category,
-              fixture_id: scenario.fixture_id,
-              gap: scenario.gap,
-              blockedBy: scenario.blockedBy,
-              envelope,
-            })),
-          };
+          const sample = buildScenarioReport(evaluateAllScenarios());
           bundleTextarea.value = JSON.stringify(sample, null, 2);
           renderBundleValidation(bundleTextarea.value);
         },

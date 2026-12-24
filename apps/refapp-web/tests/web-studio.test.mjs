@@ -27,7 +27,7 @@ import {
   evaluateDiversity,
   conformanceRun,
 } from "../src/sdk-bridge.mjs";
-import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios } from "../src/scenarios.mjs";
+import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios, buildScenarioReport } from "../src/scenarios.mjs";
 import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
 import { DIVERSITY_PRESETS, parseContributions } from "../src/panels/reputation.mjs";
 import { validateMockBundle, evaluateFixtureWithWasm } from "../src/panels/conformance.mjs";
@@ -904,6 +904,38 @@ test("Panel 7: offline refapp-mock-v0 bundle validator accepts genuine exports a
   const nestedRes = validateMockBundle(forgedNested);
   assert.equal(nestedRes.valid, false);
   assert.ok(nestedRes.violations.some((v) => v.includes("scenarios[1].envelope.status")));
+});
+
+// cipherrep-refapp's tests run verify-bundle on the same sample, so the two halves meet on it.
+test("Panel 6 export is the checked-in sample that verify-bundle accepts", async () => {
+  const sample = await readFile(join(REPO_ROOT, "crates/cipherrep-refapp/tests/studio-export.sample.json"), "utf8");
+  const results = evaluateAllScenarios();
+  const exported = buildScenarioReport(results);
+  assert.equal(`${JSON.stringify(exported, null, 2)}\n`, sample);
+
+  const report = validateMockBundle(sample);
+  assert.deepEqual(report.violations, []);
+  assert.deepEqual(report.notices, []);
+  assert.equal(report.envelopeCount, 26);
+
+  // Every field of the on-screen envelope is in the export, under its CLI name or in summary.
+  const renamed = { blockedBy: "blocking_decisions", checksPassed: "checks_passed" };
+  results.forEach(({ envelope }, index) => {
+    const entry = exported.scenarios[index];
+    for (const [key, value] of Object.entries(envelope)) {
+      if (value === null || (Array.isArray(value) && value.length === 0)) continue;
+      const got = entry[renamed[key] ?? key] ?? entry.summary[key];
+      assert.deepEqual(got, key === "gate_pending" ? [value].flat() : value, `${entry.scenario_id}.${key}`);
+    }
+  });
+  assert.doesNotMatch(sample, /"(ratings|challenge_id|seen_challenges)"/);
+
+  const legacy = validateMockBundle({
+    ...exported,
+    scenarios: results.map(({ scenario, envelope }) => ({ id: scenario.id, envelope })),
+  });
+  assert.equal(legacy.valid, true, legacy.violations.join("; "));
+  assert.match(legacy.notices.join(), /verify-bundle rejects this shape/);
 });
 
 test("Panel 7: batch counts and summary follow cipherrep-refapp verify-bundle", () => {

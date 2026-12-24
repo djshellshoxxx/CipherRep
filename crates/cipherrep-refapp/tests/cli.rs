@@ -418,6 +418,26 @@ fn cli_exits_nonzero_on_malformed_inputs_and_bad_arguments() {
     assert!(!out.status.success());
 }
 
+// apps/refapp-web's tests require the Studio export to equal this sample byte for byte.
+#[test]
+fn cli_verify_bundle_accepts_the_web_studio_export() {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/studio-export.sample.json");
+    let out = run_cli(&[
+        "verify-bundle",
+        "--input",
+        sample.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "verify-bundle rejected the Web Studio export: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["summary"]["bundle_kind"], "batch");
+    assert_eq!(v["summary"]["item_count"], 25);
+}
+
 #[test]
 fn cli_export_all_scenarios_and_verify_bundle_roundtrip_and_tamper_rejection() {
     let fdir = fixtures_dir();

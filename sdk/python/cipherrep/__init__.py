@@ -299,12 +299,22 @@ def _encode_utf8_payload(payload: str | bytes, field_name: str) -> bytes:
     )
 
 
+def _encode_c_strs(items: Sequence[str], field_name: str) -> list[bytes]:
+    """Encode a list of strings. A lone string would iterate as its characters, so refuse it."""
+    if isinstance(items, (str, bytes, bytearray, memoryview)):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be a list of strings, not a single string",
+        )
+    return [_encode_c_str(s, field_name) for s in items]
+
+
 def _make_checked_c_str_array(
     items: Sequence[str],
     field_name: str,
 ) -> tuple[ctypes.Array | None, int, list[bytes]]:
-    encoded = [_encode_c_str(s, field_name) for s in items]
-    return make_c_str_array(encoded)
+    return make_c_str_array(_encode_c_strs(items, field_name))
 
 
 def _decode_error_code(lib: ctypes.CDLL, code_num: int) -> ErrorCode:
@@ -1004,8 +1014,7 @@ def _make_checked_cr_str_array(
     items: Sequence[str],
     field_name: str,
 ) -> tuple[ctypes.Array | None, int, list[ctypes.Array | None]]:
-    encoded = [_encode_c_str(s, field_name) for s in items]
-    return make_cr_str_array(encoded)
+    return make_cr_str_array(_encode_c_strs(items, field_name))
 
 
 def lifecycle_replay(
@@ -1018,6 +1027,9 @@ def lifecycle_replay(
     lib = handle._lib
     machine_val = machine.value if isinstance(machine, LifecycleMachine) else machine
     m_view, _m_buf = make_cr_str(_encode_c_str(machine_val, "machine"))
+    if isinstance(events, (str, bytes, bytearray, memoryview)):
+        # Shared fixture life-events-not-list: a replay reports this as its result.
+        return LifecycleReplayResult(VerifierStatus.INVALID, ErrorCode.INVALID_ENCODING, None)
     ev_arr, ev_len, _ev_refs = _make_checked_cr_str_array(events, "events")
     out = CrLifecycleReplayResult(struct_size=ctypes.sizeof(CrLifecycleReplayResult))
     with handle._borrow() as c_ptr:

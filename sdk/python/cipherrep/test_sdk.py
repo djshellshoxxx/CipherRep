@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import json
 import sys
 import threading
@@ -976,6 +977,43 @@ class LifecycleReplayTests(unittest.TestCase):
                 self.assertEqual(got.final_state, want.get("final_state"), str(path))
                 ran += 1
         self.assertGreater(ran, 0)
+
+    def test_a_single_string_is_not_a_list_of_strings(self) -> None:
+        # Python would iterate its characters, so a replayed challenge would not be found.
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c-old")
+        base = cr.PipelineInput(
+            version=cr.VersionClaim(major=1, minor=0),
+            presented_binding=cr.PresentedBinding("market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"),
+            presentation=pres,
+            now=1500,
+            ratings=[95, 95],
+            lifecycle_traces=[],
+        )
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            for run in (
+                lambda seen: cr.check_freshness(handle, policy, pres, 1500, seen),
+                lambda seen: cr.evaluate_pipeline(handle, policy, base, seen),
+            ):
+                self.assertEqual(run(["c-old"]).reason, cr.ErrorCode.REPLAYED_CHALLENGE)
+                for bad in ("c-old", "", b"c-old", b""):
+                    with self.subTest(bad=bad), self.assertRaises(cr.InvalidInputError) as ctx:
+                        run(bad)
+                    self.assertEqual(ctx.exception.code, cr.ErrorCode.INVALID_ENCODING)
+            for bad in ("issued", "", b"issued", b""):
+                trace = cr.PipelineLifecycleTrace(machine=cr.LifecycleMachine.AUTHORIZATION, events=bad)
+                for call in (
+                    lambda: cr.evaluate_pipeline(handle, policy, dataclasses.replace(base, lifecycle_traces=[trace])),
+                    lambda: cr.negotiate_version(handle, 1, 0, bad),
+                    lambda: cr.init(dataclasses.replace(default_config(), capabilities=bad)),
+                    lambda: cr.init(dataclasses.replace(default_config(), known_critical_fields=bad)),
+                ):
+                    with self.subTest(bad=bad), self.assertRaises(cr.InvalidInputError):
+                        call()
+                replay = cr.lifecycle_replay(handle, cr.LifecycleMachine.AUTHORIZATION, bad)
+                self.assertEqual(
+                    (replay.status, replay.reason, replay.final_state),
+                    (cr.VerifierStatus.INVALID, cr.ErrorCode.INVALID_ENCODING, None),
+                )
 
     def test_replay_outcomes_and_failures(self) -> None:
         with cr.init(default_config()) as handle:

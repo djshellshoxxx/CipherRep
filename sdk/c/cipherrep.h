@@ -431,6 +431,8 @@ int32_t cr_lifecycle_apply_event(
 /**
  * Evaluate the full P10 noncryptographic verification pipeline against a loaded policy
  * and caller-supplied seen_challenges list. All-pass yields CR_STATUS_CONTINUE (never CR_STATUS_VALID).
+ * The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
+ * superseded or expired passes it (owner item OD-S1 is open). cr_lifecycle_replay reports the end state.
  */
 int32_t cr_evaluate_pipeline(
     const cr_client_t *handle,

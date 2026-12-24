@@ -1464,6 +1464,9 @@ func (c *Client) LifecycleReplay(machine LifecycleMachine, events []string) (Lif
 
 // EvaluatePipeline runs the full P10 noncryptographic verification pipeline against policy and seenChallenges.
 // All-pass yields StatusContinue (never StatusValid).
+//
+// The lifecycle gate checks only that every step is legal. A trace that ends revoked, rejected,
+// superseded or expired passes it (owner item OD-S1 is open). LifecycleReplay reports the end state.
 func (c *Client) EvaluatePipeline(policy *Policy, in PipelineInput, seenChallenges []string) (VerificationResult, error) {
 	ch, release, err := c.borrow()
 	if err != nil {

@@ -1039,7 +1039,12 @@ def evaluate_pipeline(
     pipeline_input: PipelineInput,
     seen_challenges: Sequence[str] = (),
 ) -> VerificationResult:
-    """Evaluate the full P10 noncryptographic verification pipeline (all-pass yields CONTINUE, never VALID)."""
+    """Evaluate the full P10 noncryptographic verification pipeline (all-pass yields CONTINUE, never VALID).
+
+    The lifecycle gate checks only that every step is legal. A trace that ends revoked,
+    rejected, superseded or expired passes it (owner item OD-S1 is open). lifecycle_replay
+    reports the end state.
+    """
     handle._require_ptr()
     policy._require_ptr()
     lib = handle._lib

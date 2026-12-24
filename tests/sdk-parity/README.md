@@ -34,4 +34,5 @@ These values follow from the documented rules, not from running a binding.
 No case exercises these.
 
 - Embedded NUL: the Rust facade and WASM accept it inside strings. Python and Go refuse it with `INVALID_ENCODING`, and the C ABI refuses a policy whose identifiers or suites contain it. This change does not decide whether identifiers may contain NUL.
+- `no_expiry` with an explicit `ttl` of 0: Python refuses it with `INVALID_ENCODING`, because it can tell 0 from an absent value. C, Go and WASM treat 0 as absent. The Rust facade cannot express a `ttl` here. All targets that can express another value refuse it.
 - Input that a Rust caller cannot construct (an unknown machine, label or record class, or a wrong type) and that is also over the byte limit: WASM can report it as malformed where the C ABI reports the limit.

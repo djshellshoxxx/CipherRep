@@ -68,6 +68,20 @@ Every operation carries the eight `crEng002` fields that CR-ENG-002 requires for
 
 Error categories follow the CR-ENG-002 category names. The assignment of a category to each error code is an SDK proposal (`categoryStatus: PROVISIONAL`). CR-ENG-002 gives the category names only and no code-to-category table.
 
+## Gate status
+
+`CONTINUE` means that a gate did not reject and that later checks are pending. It is listed in `errorModel.gateStatuses`, separate from the five `verifierStatuses`, and never authorizes a claim. The result types of the gate operations use it in place of `VALID`.
+
+## Known shape divergences
+
+Contract 0.2.0 adds operations and optional fields only. Three original operations still describe a shape that no binding implements. Changing them is a type shape change (`versioning.major`) and is open for the sdk-maintainers.
+
+| Operation | Contract | Implemented |
+|---|---|---|
+| `evaluate_policy` | `PolicyInput` in, `EvaluationResult` out | A client handle, a policy handle and integer ratings in. A `VerificationResult`-like value out, which can be `VALID` with `mock: true`. |
+| `negotiate_version` | `VersionDecision` out | A `VerificationResult`-like value with status `CONTINUE` or `UNSUPPORTED`. Rust, Python, Go and TypeScript also offer a helper that returns a `VersionDecision`. |
+| `conformance_run` | `ConformanceRequest` in, a list of results out | A profile label and one fixture document in, one `ConformanceResult` out. Its status can be `CONTINUE`. |
+
 ## Per-target overrides
 
 `targetOverrides` lets one target block an operation that is unblocked in the reference contract. The EVM verifier uses it for every operation, because it is an interface stub blocked by D3. Overrides can only add blockers, never remove them. The target doc table must show the effective status.

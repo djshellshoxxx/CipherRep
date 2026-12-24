@@ -244,6 +244,14 @@
             "type": "string"
           }
         },
+        "gateStatuses": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "CONTINUE"
+            ]
+          }
+        },
         "codes": {
           "type": "array",
           "minItems": 1,

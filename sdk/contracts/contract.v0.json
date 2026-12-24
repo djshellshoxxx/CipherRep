@@ -1,6 +1,6 @@
 {
   "contractId": "cipherrep.sdk",
-  "contractVersion": "0.1.0",
+  "contractVersion": "0.2.0",
   "maturity": "CONTRACT-ONLY",
   "normativeStatus": "PROVISIONAL: draft API contract with noncryptographic reference bindings; not a normative wire or cryptographic specification",
   "sourceSpecs": [
@@ -64,9 +64,10 @@
       "errors": [
         "INVALID_ENCODING",
         "UNSUPPORTED_VERSION",
-        "UNSUPPORTED_CRITICAL_FIELD"
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "INVALID_INPUT"
       ],
-      "notes": "Exact major match only; version checked before critical fields (spec/versioning-and-compatibility.md). Multi-major negotiation undecided.",
+      "notes": "Exact major match only; version checked before critical fields (spec/versioning-and-compatibility.md). Multi-major negotiation undecided. Implemented shape differs: the result is a VerificationResult-like value with status CONTINUE or UNSUPPORTED, not a VersionDecision (README, known shape divergences).",
       "crEng002": {
         "preconditions": "handle is live; claim has major, minor and criticalFields.",
         "cancellation": "Synchronous; not cancellable.",
@@ -126,9 +127,10 @@
       "errors": [
         "INVALID_INPUT",
         "POLICY_MISMATCH",
-        "UNSUPPORTED_CRITICAL_FIELD"
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "INVALID_ENCODING"
       ],
-      "notes": "Mock noncryptographic evaluation for fixtures; does not verify proofs or signatures.",
+      "notes": "Mock noncryptographic evaluation for fixtures; does not verify proofs or signatures. Implemented shape differs: the input is a list of integer ratings, not a PolicyInput, and the result can be VALID with mock=true (README, known shape divergences).",
       "crEng002": {
         "preconditions": "policyHandle is live; input fields present.",
         "cancellation": "Synchronous; not cancellable.",
@@ -240,9 +242,10 @@
       "errors": [
         "INVALID_TRANSITION",
         "INVALID_INPUT",
-        "AUTHORIZATION_ALREADY_CONSUMED"
+        "AUTHORIZATION_ALREADY_CONSUMED",
+        "CAPABILITY_UNAVAILABLE"
       ],
-      "notes": "Transitions must be explicit (spec/lifecycle-contracts.md). An authorization MUST NOT be consumed twice within its defined scope (spec/lifecycle-contracts.md, Authorization); a second consume is rejected with AUTHORIZATION_ALREADY_CONSUMED. Snapshot governance undecided.",
+      "notes": "Transitions must be explicit (spec/lifecycle-contracts.md). An authorization MUST NOT be consumed twice within its defined scope (spec/lifecycle-contracts.md, Authorization); a second consume is rejected with AUTHORIZATION_ALREADY_CONSUMED. Snapshot governance undecided. The snapshot and presentation machines return CAPABILITY_UNAVAILABLE pending B15 (spec/schemas/registry/state-machines.v0.json).",
       "crEng002": {
         "preconditions": "handle is live; event.machine is one of the four lifecycle machines; currentState belongs to that machine.",
         "cancellation": "Synchronous; not cancellable.",
@@ -294,9 +297,10 @@
       },
       "errors": [
         "INVALID_INPUT",
-        "CAPABILITY_UNAVAILABLE"
+        "CAPABILITY_UNAVAILABLE",
+        "INVALID_ENCODING"
       ],
-      "notes": "Each target must report the same status and reason as the Rust reference runner for every fixture.",
+      "notes": "Each target must report the same status and reason as the Rust reference runner for every fixture. Implemented shape differs: the input is a profile label and one fixture document, and the output is one ConformanceResult (README, known shape divergences).",
       "crEng002": {
         "preconditions": "handle is live; fixtureSet names a known fixture set; target is a target enum value.",
         "cancellation": "UNDECIDED [owner: sdk-maintainers]: cancellation of long fixture runs.",
@@ -305,6 +309,221 @@
         "sideEffects": "Reads the named fixture set; writes no protocol state.",
         "atomicity": "Not applicable: results are returned; no state changed.",
         "retrySemantics": "Deterministic for identical fixtureSet and target.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "check_policy_binding",
+      "purpose": "Check a presented binding against a loaded policy.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "presented": "ref:PresentedBinding"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "UNSUPPORTED_SUITE",
+        "POLICY_MISMATCH",
+        "AUDIENCE_MISMATCH"
+      ],
+      "notes": "A pass is CONTINUE.",
+      "crEng002": {
+        "preconditions": "handles are live; presented has four string fields.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "The four identifiers together are bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "check_freshness",
+      "purpose": "Check a presentation window, snapshot age and replay against caller-supplied time and seen challenges.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "presentation": "ref:FreshnessPresentation",
+        "now": "integer",
+        "seenChallenges": "list:string"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "NOT_YET_VALID",
+        "EXPIRED_PRESENTATION",
+        "STALE_SNAPSHOT",
+        "REPLAYED_CHALLENGE",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. Clock-skew tolerance is undecided. CAPABILITY_UNAVAILABLE reports a Rust replay store that cannot answer. No freshness claim is made (D5).",
+      "crEng002": {
+        "preconditions": "handles are live; now is caller-supplied; the caller records accepted challenges (OD-C4, OD-C5 open).",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "seenChallenges bounded by ResourceLimits.maxListLength; challengeId and seen challenge bytes together by maxInputBytes.",
+        "sideEffects": "None. Reads no clock or environment; seen challenges are supplied by the caller.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_pipeline",
+      "purpose": "Run the noncryptographic gate sequence over one input.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "policyHandle": "opaque-handle",
+        "input": "ref:PipelineInput",
+        "seenChallenges": "list:string"
+      },
+      "outputs": {
+        "result": "ref:GateResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "UNSUPPORTED_VERSION",
+        "UNSUPPORTED_CRITICAL_FIELD",
+        "UNSUPPORTED_SUITE",
+        "POLICY_MISMATCH",
+        "AUDIENCE_MISMATCH",
+        "NOT_YET_VALID",
+        "EXPIRED_PRESENTATION",
+        "STALE_SNAPSHOT",
+        "REPLAYED_CHALLENGE",
+        "INVALID_TRANSITION",
+        "DUPLICATE_AUTHORIZATION",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. Rating provenance is not checked. The lifecycle gate does not judge whether a final state is eligible.",
+      "crEng002": {
+        "preconditions": "handles are live; the caller supplies now and seenChallenges; snapshot and presentation traces are blocked (B15).",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "criticalFields, lifecycleTraces, all trace events together, ratings and seenChallenges bounded by ResourceLimits.maxListLength; caller strings together by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_retention",
+      "purpose": "Evaluate message expiry and evidence retention rules.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "input": "ref:RetentionInput"
+      },
+      "outputs": {
+        "result": "ref:RetentionResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "POLICY_MISMATCH",
+        "INVALID_TRANSITION"
+      ],
+      "notes": "A pass is CONTINUE. A local model only; nothing is deleted or stored.",
+      "crEng002": {
+        "preconditions": "handle is live; integers are in the safe range.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "recordClass and requestedAction bytes bounded by ResourceLimits.maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "evaluate_diversity",
+      "purpose": "Compute candidate relationship-diversity metrics and native-issuance eligibility.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "contributions": "list:ref:DiversityContribution",
+        "policy": "ref:DiversityPolicy"
+      },
+      "outputs": {
+        "result": "ref:DiversityResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_ELIGIBILITY",
+        "POLICY_MISMATCH"
+      ],
+      "notes": "A pass is CONTINUE. The metrics are candidates and are not fraud probabilities.",
+      "crEng002": {
+        "preconditions": "handle is live; candidate policy thresholds are caller-supplied.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "contributions bounded by ResourceLimits.maxListLength; counterpartyId and provenance bytes by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
+        "unknownOutcomeRecovery": "Not applicable: no state change."
+      }
+    },
+    {
+      "id": "lifecycle_replay",
+      "purpose": "Replay a list of lifecycle events from a machine's initial state.",
+      "maturity": "PROVISIONAL",
+      "status": "unblocked",
+      "blockedBy": [],
+      "scope": "mock-noncryptographic only; never authorizes a claim; never VALID",
+      "inputs": {
+        "handle": "opaque-handle",
+        "machine": "enum:authorization|contribution|snapshot|presentation",
+        "events": "list:string"
+      },
+      "outputs": {
+        "result": "ref:LifecycleReplayResult"
+      },
+      "errors": [
+        "INVALID_INPUT",
+        "INVALID_ENCODING",
+        "INVALID_TRANSITION",
+        "DUPLICATE_AUTHORIZATION",
+        "CAPABILITY_UNAVAILABLE"
+      ],
+      "notes": "A pass is CONTINUE. The snapshot and presentation machines return CAPABILITY_UNAVAILABLE pending B15.",
+      "crEng002": {
+        "preconditions": "handle is live; machine is one of the four lifecycle machines.",
+        "cancellation": "Synchronous; not cancellable.",
+        "concurrency": "Read-only over the handles; no state is recorded.",
+        "resourceLimits": "events bounded by ResourceLimits.maxListLength; the machine label and events together by maxInputBytes.",
+        "sideEffects": "None. No clock, environment or storage reads.",
+        "atomicity": "Not applicable: read-only.",
+        "retrySemantics": "Deterministic for identical inputs.",
         "unknownOutcomeRecovery": "Not applicable: no state change."
       }
     }
@@ -324,6 +543,10 @@
         "limits": {
           "type": "ref:ResourceLimits",
           "required": true
+        },
+        "knownCriticalFields": {
+          "type": "list:string",
+          "required": false
         }
       }
     },
@@ -484,6 +707,10 @@
         "checksPassed": {
           "type": "list:string",
           "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": false
         }
       }
     },
@@ -540,6 +767,267 @@
         "reason": {
           "type": "string?",
           "required": false
+        },
+        "finalState": {
+          "type": "string?",
+          "required": false
+        }
+      }
+    },
+    "GateResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "policyId": {
+          "type": "string?",
+          "required": false
+        },
+        "checksPassed": {
+          "type": "list:string",
+          "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "PresentedBinding": {
+      "fields": {
+        "policyId": {
+          "type": "string",
+          "required": true
+        },
+        "domainId": {
+          "type": "string",
+          "required": true
+        },
+        "suiteId": {
+          "type": "string",
+          "required": true
+        },
+        "audienceId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "FreshnessPresentation": {
+      "fields": {
+        "issuedAt": {
+          "type": "integer",
+          "required": true
+        },
+        "expiresAt": {
+          "type": "integer",
+          "required": true
+        },
+        "snapshotTime": {
+          "type": "integer",
+          "required": true
+        },
+        "challengeId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "LifecycleTrace": {
+      "fields": {
+        "machine": {
+          "type": "enum:authorization|contribution|snapshot|presentation",
+          "required": true
+        },
+        "events": {
+          "type": "list:string",
+          "required": true
+        }
+      }
+    },
+    "PipelineInput": {
+      "fields": {
+        "version": {
+          "type": "ref:VersionClaim",
+          "required": true
+        },
+        "presentedBinding": {
+          "type": "ref:PresentedBinding",
+          "required": true
+        },
+        "presentation": {
+          "type": "ref:FreshnessPresentation",
+          "required": true
+        },
+        "now": {
+          "type": "integer",
+          "required": true
+        },
+        "lifecycleTraces": {
+          "type": "list:ref:LifecycleTrace",
+          "required": false
+        },
+        "ratings": {
+          "type": "list:integer",
+          "required": true
+        }
+      }
+    },
+    "RetentionPolicy": {
+      "fields": {
+        "mode": {
+          "type": "enum:no_expiry|after_send|after_read",
+          "required": true
+        },
+        "ttl": {
+          "type": "integer",
+          "required": false
+        }
+      }
+    },
+    "RetentionInput": {
+      "fields": {
+        "recordClass": {
+          "type": "enum:conversational_message|reputation_evidence",
+          "required": true
+        },
+        "policy": {
+          "type": "ref:RetentionPolicy",
+          "required": true
+        },
+        "sentAt": {
+          "type": "integer",
+          "required": true
+        },
+        "readAt": {
+          "type": "integer",
+          "required": false
+        },
+        "now": {
+          "type": "integer",
+          "required": true
+        },
+        "requestedAction": {
+          "type": "enum:evaluate|purge",
+          "required": true
+        }
+      }
+    },
+    "RetentionResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "state": {
+          "type": "string?",
+          "required": false
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      },
+      "description": "state is retained, expired_purge_eligible or purged."
+    },
+    "DiversityContribution": {
+      "fields": {
+        "counterpartyId": {
+          "type": "string",
+          "required": true
+        },
+        "rating": {
+          "type": "integer",
+          "required": true
+        },
+        "provenance": {
+          "type": "enum:native|imported|legacy|external|wrapped",
+          "required": true
+        }
+      }
+    },
+    "DiversityPolicy": {
+      "fields": {
+        "minUniqueCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "repeatK": {
+          "type": "integer",
+          "required": true
+        },
+        "minRepeatCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "perCounterpartyCap": {
+          "type": "integer",
+          "required": true
+        },
+        "minSaturatedDepth": {
+          "type": "integer",
+          "required": true
+        },
+        "minTotalRatings": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    },
+    "DiversityResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "uniqueCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "repeatCounterparties": {
+          "type": "integer",
+          "required": true
+        },
+        "saturatedDepth": {
+          "type": "integer",
+          "required": true
+        },
+        "totalRatings": {
+          "type": "integer",
+          "required": true
+        },
+        "mock": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "LifecycleReplayResult": {
+      "fields": {
+        "status": {
+          "type": "enum:CONTINUE|INVALID|UNSUPPORTED|STALE|INDETERMINATE",
+          "required": true
+        },
+        "reason": {
+          "type": "string?",
+          "required": false
+        },
+        "finalState": {
+          "type": "string?",
+          "required": false
         }
       }
     }
@@ -559,6 +1047,9 @@
       "UNSUPPORTED",
       "STALE",
       "INDETERMINATE"
+    ],
+    "gateStatuses": [
+      "CONTINUE"
     ],
     "codes": [
       {
@@ -902,6 +1393,48 @@
         "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
       },
       "handle_release": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "check_policy_binding": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "check_freshness": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_pipeline": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_retention": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "evaluate_diversity": {
+        "status": "blocked",
+        "blockedBy": [
+          "D3"
+        ],
+        "note": "EVM verifier is an interface stub; blocked until D3 selects an on-chain-verifiable suite."
+      },
+      "lifecycle_replay": {
         "status": "blocked",
         "blockedBy": [
           "D3"

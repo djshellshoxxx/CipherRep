@@ -5,7 +5,7 @@ Checks the language-neutral SDK contract under sdk/contracts/:
   * contract.v0.json validates against contract.v0.schema.json. tools/requirements.txt
     does not exist, so a stdlib subset of JSON Schema is implemented here. Supported
     keywords: type, required, properties, additionalProperties(false), items, enum,
-    const, pattern, minLength, minItems, $ref into #/$defs. Duplicate JSON keys fail.
+    const, pattern, minLength, minItems, additionalProperties(schema), $ref into #/$defs. Duplicate JSON keys fail.
   * every error code referenced by an operation exists in the errorModel, and every
     errorModel code is either in the reason list of spec/verifier-outcomes.md or is
     flagged "proposed": true. Explicit spec status mappings are cross-checked.
@@ -38,11 +38,14 @@ OUTCOMES_REL = "spec/verifier-outcomes.md"
 
 STATUSES = ("VALID", "INVALID", "UNSUPPORTED", "STALE", "INDETERMINATE")
 CATEGORIES = ("INVALID_INPUT", "UNSUPPORTED", "STALE", "INDETERMINATE", "CONFLICT", "CAPABILITY_UNAVAILABLE")
+GATE_STATUSES = ("CONTINUE",)  # a passed gate; never a verifier status
 MAPPING_STATUSES = ("explicit-in-spec", "implied-by-status-definition", "undecided", "sdk-only")
 MATURITY_LABELS = ("CONTRACT-ONLY", "PROVISIONAL")
 REQUIRED_OPERATIONS = (
     "init", "negotiate_version", "load_policy", "evaluate_policy", "verify_presentation",
     "validate_credential", "lifecycle_apply_event", "conformance_run", "handle_release",
+    "check_policy_binding", "check_freshness", "evaluate_pipeline", "evaluate_retention",
+    "evaluate_diversity", "lifecycle_replay",
 )
 REQUIRED_ERRORS = {
     "lifecycle_apply_event": ("AUTHORIZATION_ALREADY_CONSUMED",),  # spec/lifecycle-contracts.md: MUST NOT consume twice
@@ -169,6 +172,8 @@ def check_schema(value, schema, root, where, findings):
                 check_schema(sub, props[key], root, f"{where}.{key}", findings)
             elif schema.get("additionalProperties") is False:
                 findings.append(f"{where}: unexpected key '{key}'")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                check_schema(sub, schema["additionalProperties"], root, f"{where}.{key}", findings)
 
 
 def check_type_expr(expr, type_names, where, findings):
@@ -260,7 +265,13 @@ def check_creng(op, where, findings):
 
 def check_error_model(contract, spec_codes, findings):
     codes = {}
-    entries = contract.get("errorModel", {}).get("codes", [])
+    model = contract.get("errorModel", {})
+    if model.get("gateStatuses") != list(GATE_STATUSES):
+        findings.append(f"{CONTRACT_REL}: errorModel.gateStatuses must equal {list(GATE_STATUSES)}")
+    for gate in GATE_STATUSES:
+        if gate in model.get("verifierStatuses", []):
+            findings.append(f"{CONTRACT_REL}: gate status {gate} must not be in errorModel.verifierStatuses")
+    entries = model.get("codes", [])
     for i, entry in enumerate(entries):
         code = entry.get("code")
         where = f"errorModel.codes[{i}] ({code})"

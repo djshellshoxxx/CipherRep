@@ -381,7 +381,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 166 approved fixtures
   assert.equal(confState.matchText, "MATCH");
   assert.match(confState.latencyText, /ms$/);
   assert.equal(confState.expectedCell, "VALID / null / null");
-  assert.equal(confState.actualCell, "VALID / null / null");
+  assert.equal(confState.actualCell, "arithmetic_gate: PASS / null / null");
   assert.equal(confState.rawFixture.fixture_id, "arithmetic-spec-pass-1800-of-20");
   assert.equal(confState.wasmResult.mode, "MOCK");
   assert.equal(confState.wasmResult.arithmetic_gate, "PASS");

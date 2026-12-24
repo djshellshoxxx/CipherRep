@@ -351,6 +351,14 @@ function formatTuple(tuple) {
   return `${tuple.status ?? "null"} / ${tuple.reason ?? "null"} / ${tuple.final_state ?? "null"}`;
 }
 
+// The Actual column shows the mapped gate, so a raw VALID or CONTINUE is never printed as a
+// status (docs/reference-app/architecture.md section 5.1). The match still compares raw values.
+function formatActual({ envelope }) {
+  const gate = ["arithmetic_gate", "lifecycle_gate", "pipeline_gate", "diversity_gate", "gate"].find((key) => envelope[key]);
+  const status = envelope.status ? `, status: ${envelope.status}` : "";
+  return `${gate}: ${envelope[gate]}${status} / ${envelope.reason ?? "null"} / ${envelope.final_state ?? "null"}`;
+}
+
 export function evaluateFixtureWithWasm(handle, profile, rawJson) {
   const parsed = JSON.parse(rawJson);
   const t0 = performance.now();
@@ -565,8 +573,8 @@ export function initConformancePanel(container, announce) {
         el("dd", { class: "mono", text: `${outcome.latencyMs.toFixed(2)} ms` }),
         el("dt", { text: "Expected (status / reason / final_state)" }),
         el("dd", { class: "mono", text: formatTuple(outcome.expected) }),
-        el("dt", { text: "Actual (status / reason / final_state)" }),
-        el("dd", { class: "mono", text: formatTuple(outcome.actual) }),
+        el("dt", { text: "Actual (gate / reason / final_state)" }),
+        el("dd", { class: "mono", text: formatActual(outcome) }),
       ]),
       wasmResultBox.querySelector("pre")
     );
@@ -649,7 +657,7 @@ export function initConformancePanel(container, announce) {
           el("td", { class: "mono", text: item.id }),
           el("td", {}, [badge(item.profile, "info")]),
           el("td", { class: "mono", text: res ? formatTuple(res.expected) : "(run to inspect)" }),
-          el("td", { class: "mono", text: res ? formatTuple(res.actual) : "(not run)" }),
+          el("td", { class: "mono", text: res ? formatActual(res) : "(not run)" }),
           el("td", {}, [matchBadge]),
           el("td", { class: "mono", text: res ? `${res.latencyMs.toFixed(2)} ms` : "—" }),
           el("td", {}, [
@@ -677,7 +685,7 @@ export function initConformancePanel(container, announce) {
           el("th", { scope: "col", text: "Fixture ID" }),
           el("th", { scope: "col", text: "Profile" }),
           el("th", { scope: "col", text: "Expected (status / reason / final_state)" }),
-          el("th", { scope: "col", text: "Actual (status / reason / final_state)" }),
+          el("th", { scope: "col", text: "Actual (gate / reason / final_state)" }),
           el("th", { scope: "col", text: "Match" }),
           el("th", { scope: "col", text: "Latency" }),
           el("th", { scope: "col", text: "Action" }),

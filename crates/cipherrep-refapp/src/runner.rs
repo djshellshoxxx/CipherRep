@@ -3,6 +3,7 @@
 //! Zero network access, zero telemetry, zero ambient clock reads, and privacy-redacted summaries
 //! (never logs raw `ratings` arrays, `challenge_id` values, or `seen_challenges` lists).
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -132,17 +133,25 @@ fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), RefAp
 ///
 /// # Errors
 /// Returns [`RefAppError`] if the fixture cannot be found, read, parsed, or fails expectation check.
-pub fn run_fixture_target(target: &str, fixtures_dir: &Path) -> Result<MockEnvelope, RefAppError> {
+pub fn run_fixture_target(
+    target: &(impl AsRef<OsStr> + ?Sized),
+    fixtures_dir: &Path,
+) -> Result<MockEnvelope, RefAppError> {
     let candidate = Path::new(target);
-    let path = if candidate.is_file() || target.ends_with(".json") || target.contains('/') {
-        if !candidate.is_file() {
+    // A fixture ID is always text, so anything else can only name a file.
+    let id = target
+        .as_ref()
+        .to_str()
+        .filter(|t| !candidate.is_file() && !t.ends_with(".json") && !t.contains('/'));
+    let path = match id {
+        Some(id) => find_fixture_by_id(fixtures_dir, id)?,
+        None if candidate.is_file() => candidate.to_path_buf(),
+        None => {
             return Err(RefAppError::NotFound(format!(
-                "fixture file `{target}` does not exist"
+                "fixture file `{}` does not exist",
+                candidate.display()
             )));
         }
-        candidate.to_path_buf()
-    } else {
-        find_fixture_by_id(fixtures_dir, target)?
     };
     let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
     let text = crate::storage::read_bounded_utf8(&path, max_bytes, "fixture file")?;

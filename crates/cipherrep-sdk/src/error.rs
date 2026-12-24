@@ -543,3 +543,33 @@ impl fmt::Display for SdkError {
 }
 
 impl std::error::Error for SdkError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The core enums are non-exhaustive here, so the conversions keep a wildcard arm.
+    // These tests fail when a new core value would fall into it.
+    #[test]
+    fn every_core_reason_maps_to_its_own_code_and_status() {
+        for &reason in Reason::ALL {
+            let code = SdkErrorCode::from_core_reason(reason);
+            assert_eq!(code.as_str(), reason.as_str());
+            assert_eq!(
+                code.verifier_status().map(VerifierStatus::as_str),
+                reason.provisional_status().map(Status::as_str),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_core_status_maps_to_its_own_status() {
+        for &status in Status::ALL {
+            assert_eq!(
+                VerifierStatus::from_core_status(status).as_str(),
+                status.as_str()
+            );
+        }
+    }
+}

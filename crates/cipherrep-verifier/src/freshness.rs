@@ -3,7 +3,7 @@
 //! Provisional order: not-yet-valid, presentation expiry, snapshot age, replay.
 
 use crate::ident::{Identifier, Instant};
-use cipherrep_types::{Outcome, Reason, Status};
+use cipherrep_types::{Outcome, Reason};
 
 /// Read-only view of challenges this verifier has already accepted. Injected so the
 /// domain holds no global state; recording a new challenge is the caller's job.
@@ -52,11 +52,11 @@ pub fn check_freshness<S: ChallengeStore + ?Sized>(
     store: &S,
 ) -> Outcome {
     if presentation.issued_at > now || presentation.snapshot_time > now {
-        return Outcome::invalid(Reason::NotYetValid);
+        return Outcome::rejected(Reason::NotYetValid);
     }
     // Half-open window: now == expires_at is already outside the presentation.
     if now >= presentation.expires_at {
-        return Outcome::new(Status::Stale, Some(Reason::ExpiredPresentation));
+        return Outcome::rejected(Reason::ExpiredPresentation);
     }
     // Both instants are non-negative and snapshot_time <= now, so this cannot
     // overflow; a failed subtraction is treated as stale (fail closed).
@@ -66,12 +66,12 @@ pub fn check_freshness<S: ChallengeStore + ?Sized>(
         .and_then(|d| u64::try_from(d).ok());
     match age {
         Some(a) if a <= max_snapshot_age => {}
-        _ => return Outcome::new(Status::Stale, Some(Reason::StaleSnapshot)),
+        _ => return Outcome::rejected(Reason::StaleSnapshot),
     }
     if store.has_seen(presentation.challenge_id) {
-        return Outcome::invalid(Reason::ReplayedChallenge);
+        return Outcome::rejected(Reason::ReplayedChallenge);
     }
-    Outcome::new(Status::Continue, None)
+    Outcome::continue_()
 }
 
 #[cfg(test)]

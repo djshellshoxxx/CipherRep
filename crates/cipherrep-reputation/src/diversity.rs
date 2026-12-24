@@ -163,9 +163,9 @@ impl DiversityEvaluation {
 #[must_use]
 pub fn check_native_provenance<I: IntoIterator<Item = Provenance>>(items: I) -> Outcome {
     if items.into_iter().all(Provenance::is_native) {
-        Outcome::new(Status::Continue, None)
+        Outcome::continue_()
     } else {
-        Outcome::invalid(Reason::InvalidEligibility)
+        Outcome::rejected(Reason::InvalidEligibility)
     }
 }
 

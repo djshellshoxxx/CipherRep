@@ -88,9 +88,12 @@ Per `CR-COM-001`, callers MUST distinguish between these two properties:
 
 **Lost messages in an `FsSession`:** a receiver can skip at most `MAX_SKIPPED_KEYS = 64` messages
 and has to receive at least one message of every DH epoch. Otherwise it cannot decrypt anything the
-peer sends later, and a new session has to be established. The ratchet has no message that repairs
-this. Section 4 describes how `OfflineQueue` avoids and reports the case where expired messages
-cause it. Messages lost on the network after they left the queue are not detected.
+peer sends later, and a new session has to be established. This also happens if a session makes a DH
+step without having sent anything since the previous one, or if an initiator steps before its first
+message. `OfflineQueue::peer_reaches_current_epoch` returns `false` in these cases; the ratchet itself
+does not refuse the step. The ratchet has no message that repairs a session. Section 4 describes how
+`OfflineQueue` avoids and reports the case where expired messages cause it. Messages lost on the
+network after they left the queue are not detected.
 
 ## 4. Authenticated Retention & Local-Only Erasure Limits
 

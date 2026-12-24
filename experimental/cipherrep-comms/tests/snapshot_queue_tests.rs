@@ -1633,6 +1633,12 @@ impl QueuedSender {
             .encrypt(b"message", retention, now, None, &mut self.rng)
     }
 
+    /// The documented check before an explicit DH step.
+    fn may_step(&self) -> bool {
+        self.queue
+            .peer_reaches_current_epoch(self.session.send_epoch())
+    }
+
     /// Encrypts one message and offers it to the queue.
     fn send(&mut self, retention: RetentionPolicy, now: u64) -> Result<(), CommsError> {
         let message = self.encrypt(retention, now)?;
@@ -1753,12 +1759,12 @@ fn queue_signals_when_a_whole_dh_epoch_is_pruned() -> Result<(), CommsError> {
     // Without an anchor in the middle epoch the peer never sees its DH key.
     let (alice, mut bob, a_rng, mut b_rng) = establish_fs_pair(SNAPSHOT_SUITE, 0x85)?;
     let mut alice = QueuedSender::new(alice, a_rng);
-    assert!(alice.queue.peer_reaches_current_epoch());
+    assert!(!alice.may_step());
     let first = alice.encrypt(KEEP, 1_000)?;
     bob.decrypt(&first)?;
     alice.session.ratchet_dh_step(&mut alice.rng)?;
     alice.send(TTL, 1_000)?;
-    assert!(!alice.queue.peer_reaches_current_epoch());
+    assert!(!alice.may_step());
     assert_eq!(alice.queue.prune_expired(1_010), 1);
     // One lost message is fine by itself; the step out of its epoch is not.
     assert!(!alice.queue.session_reset_required());
@@ -1786,7 +1792,7 @@ fn queue_signals_when_a_whole_dh_epoch_is_pruned() -> Result<(), CommsError> {
     alice.session.ratchet_dh_step(&mut alice.rng)?;
     alice.send(TTL, 1_000)?;
     alice.send(KEEP, 1_000)?;
-    assert!(alice.queue.peer_reaches_current_epoch());
+    assert!(alice.may_step());
     alice.session.ratchet_dh_step(&mut alice.rng)?;
     alice.send(TTL, 1_000)?;
     alice.send(KEEP, 1_000)?;
@@ -1864,7 +1870,7 @@ fn queue_reset_signal_matches_a_real_receiver() -> Result<(), CommsError> {
             match action {
                 0..=69 | 95..=97 => {
                     if action >= 95 {
-                        if careful && !alice.queue.peer_reaches_current_epoch() {
+                        if careful && !alice.may_step() {
                             continue;
                         }
                         alice.session.ratchet_dh_step(&mut alice.rng)?;
@@ -1928,5 +1934,49 @@ fn queue_reset_signal_matches_a_real_receiver() -> Result<(), CommsError> {
     // Both outcomes have to occur for the comparison to mean anything.
     println!("{resets} resets, {survivors} survivors");
     assert!(resets >= 6 && survivors >= 12);
+    Ok(())
+}
+
+/// Delivers everything that is still queued and returns how many messages the peer rejected.
+fn deliver_all(alice: &mut QueuedSender, bob: &mut FsSession, now: u64) -> usize {
+    core::iter::from_fn(|| alice.queue.pop_next_deliverable(now))
+        .filter(|envelope| receive(bob, envelope).is_err())
+        .count()
+}
+
+#[test]
+fn an_epoch_without_messages_is_not_reported_as_reached() -> Result<(), CommsError> {
+    // The initiator steps before its first message, or twice in a row. In both cases the peer misses
+    // an epoch and the session is over, so the check has to say so before the step.
+    for messages_before in [0, 1] {
+        let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x93)?;
+        let mut alice = QueuedSender::new(alice, a_rng);
+        for _ in 0..messages_before {
+            alice.send(KEEP, 1_000)?;
+            assert!(alice.may_step());
+            alice.session.ratchet_dh_step(&mut alice.rng)?;
+        }
+        assert!(!alice.may_step());
+        alice.session.ratchet_dh_step(&mut alice.rng)?;
+        assert!(!alice.may_step());
+        assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+        let live = alice.encrypt(KEEP, 1_000)?;
+        assert!(bob.decrypt(&live).is_err());
+    }
+
+    // With a message in every epoch the session survives, whether it is still queued or not.
+    let (alice, mut bob, a_rng, _) = establish_fs_pair(SNAPSHOT_SUITE, 0x94)?;
+    let mut alice = QueuedSender::new(alice, a_rng);
+    for epoch in 0..6 {
+        alice.send(KEEP, 1_000)?;
+        if epoch % 2 == 0 {
+            assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
+        }
+        assert!(alice.may_step());
+        alice.session.ratchet_dh_step(&mut alice.rng)?;
+        assert!(!alice.may_step());
+    }
+    alice.send(KEEP, 1_000)?;
+    assert_eq!(deliver_all(&mut alice, &mut bob, 1_000), 0);
     Ok(())
 }

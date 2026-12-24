@@ -23,7 +23,8 @@
 //!   to stay queued, another [`RetentionPolicy::AfterSend`] envelope is refused with
 //!   [`CommsError::RatchetAnchorRequired`]. Queue an [`RetentionPolicy::AfterRead`] or
 //!   [`RetentionPolicy::NoExpiry`] message next (it can be empty), then continue. Before an explicit
-//!   [`crate::FsSession::ratchet_dh_step`], check [`OfflineQueue::peer_reaches_current_epoch`].
+//!   [`crate::FsSession::ratchet_dh_step`], check [`OfflineQueue::peer_reaches_current_epoch`] with
+//!   the current [`crate::FsSession::send_epoch`].
 //! - **Signal:** once the peer cannot follow any more, [`OfflineQueue::session_reset_required`]
 //!   returns `true` and further ratchet envelopes are refused with
 //!   [`CommsError::SessionResetRequired`]. The ratchet has no message that repairs this. Establish a
@@ -544,17 +545,20 @@ impl OfflineQueue {
             .is_some_and(|tracker| self.needs_anchor_before(tracker.next))
     }
 
-    /// Returns `true` if the peer receives at least one message of the current DH epoch even if
-    /// every queued envelope that can expire does.
+    /// Returns `true` if the peer receives at least one message of the session's current DH epoch even
+    /// if every queued envelope that can expire does. Pass [`crate::FsSession::send_epoch`].
     ///
     /// If this is `false`, an explicit [`crate::FsSession::ratchet_dh_step`] can make the peer miss
     /// the current epoch, which it cannot recover from. Queue a message that does not expire while
-    /// queued first. Returns `true` if the queue has not seen a ratchet message yet.
+    /// queued first.
+    ///
+    /// This is `false` if nothing was sent in `send_epoch` yet, as directly after a step or before the
+    /// first message. It is also `false` if this queue saw no message of that epoch because all of
+    /// them were sent another way.
     #[must_use]
-    pub fn peer_reaches_current_epoch(&self) -> bool {
-        self.ratchet.is_none_or(|tracker| {
-            self.position_without_expiring(&tracker).epoch == tracker.next.at.epoch
-        })
+    pub fn peer_reaches_current_epoch(&self, send_epoch: u64) -> bool {
+        self.ratchet
+            .is_some_and(|tracker| self.position_without_expiring(&tracker).epoch == send_epoch)
     }
 
     /// Returns `true` if the peer can no longer decrypt new messages of this ratchet session,

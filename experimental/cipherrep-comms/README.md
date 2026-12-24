@@ -39,6 +39,8 @@ Per [PLAN.md](../../PLAN.md) (decision gate `D3`) and `CR-COM-001`:
   restarts depends on it, so never pass a seeded generator outside tests.
 - Data of protocol version `0` (messages, queue envelopes, snapshots) is rejected. There is no
   migration.
+- Before an explicit `ratchet_dh_step`, check `OfflineQueue::peer_reaches_current_epoch` with the
+  session's `send_epoch`.
 - The limits on restarts, queued expiring messages, and snapshot size are described in
   [SECURITY_STATUS.md](SECURITY_STATUS.md), sections 3 to 5.
 

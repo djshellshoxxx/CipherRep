@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -104,6 +105,23 @@ class Stubs(unittest.TestCase):
         self.assertEqual(doc["negative"]["go"]["rejected"], "2/2")
         self.assertEqual(doc["positive"]["rust"]["sha256_match"], "1/1")
         self.assertEqual((doc["crashes"], doc["oom"], doc["divergences"]), (0, 0, []))
+        self.assertEqual(set(doc["timing_indicative_not_a_benchmark"]), set(compare.NAMES))
+
+    def test_timing_leaves_out_start_up_and_noise(self):
+        case = {"op": "encode", "value": "i0", "hex": "00"}
+        vectors = [("a.json", "-", (1, 1, 1, 1), [case])]
+
+        def timing(empty):
+            walls = {False: iter(empty), True: iter((2.0, 9.0, 2.0))}
+            runner = mock.Mock(commands={"go": []})
+            runner.run.side_effect = lambda _name, _limits, batch: ([], next(walls[bool(batch)]), 0.5)
+            return compare.measure(runner, vectors)["go"]
+
+        steady = timing((1.0, 1.0, 1.0))
+        self.assertEqual(steady["requests_per_run"], compare.TIMED_REQUESTS)
+        self.assertEqual(steady["mean_wall_us_per_request"], 50.0)
+        self.assertIsNone(steady["mean_cpu_us_per_request"])
+        self.assertIsNone(timing((1.0, 3.0, 1.0))["mean_wall_us_per_request"])
 
     def test_each_fault_fails_with_exit_1(self):
         for side, fault, expected in (

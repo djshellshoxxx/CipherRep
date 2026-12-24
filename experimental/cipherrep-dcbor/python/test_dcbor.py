@@ -13,6 +13,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -369,6 +370,18 @@ class NotationTests(unittest.TestCase):
     def test_huge_integer(self):
         for text in ("i" + "9" * 10000, "i-" + "9" * 10000):
             self.assertEqual(outcome(lambda: dcbor.parse_value(text)), ("INT_OUT_OF_RANGE", None))
+
+    def test_hex_check_needs_little_memory(self):
+        for text in ("0", "0A", "0 0", "zz", "00zz00", "00 0", "\u0660\u0660"):
+            self.assertRaises(dcbor.NotationError, dcbor.parse_hex, text)
+        text = "ab" * 2**20
+        tracemalloc.start()
+        try:
+            self.assertEqual(len(dcbor.parse_hex(text)), 2**20)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * 2**20)
 
     def test_malformed_keys(self):
         for text in ("i1", "{ i1 i2 }", "[ b00 ]", "[ T ]", "[ [ ] ]", "[ tff ]", "[ i18446744073709551616 ]", "[ i1"):

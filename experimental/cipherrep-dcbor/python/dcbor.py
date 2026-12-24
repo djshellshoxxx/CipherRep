@@ -16,7 +16,6 @@ MAX_DEPTH_CEILING = 128
 LIMIT_CEILING = 2**31 - 1
 MAX_NOTATION_NESTING = 256
 
-_HEX = re.compile(r"(?:[0-9a-f]{2})*")
 _INT = re.compile(r"0|-?[1-9][0-9]*")
 
 
@@ -259,7 +258,8 @@ def decode_closed_map(data, limits, allowed_keys):
 
 def parse_hex(text):
     """Strict lowercase hex. bytes.fromhex alone also accepts spaces and uppercase."""
-    if not _HEX.fullmatch(text):
+    # A repeated group in a regex would keep about 120 bytes of state per input byte.
+    if len(text) % 2 or text.strip("0123456789abcdef"):
         raise NotationError("malformed hex")
     return bytes.fromhex(text)
 

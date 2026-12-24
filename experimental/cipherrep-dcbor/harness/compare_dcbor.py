@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,8 @@ MEMBERS = {  # op: (required, optional), besides id, source and op
     "closed-map": ({"allowed", "hex"}, {"error", "offset", "diag"}),
 }
 RECORDS_FILE = "synthetic-records.json"
+TIMED_REQUESTS = 20_000
+TIMED_RUNS = 3
 OOM = re.compile(rb"out of memory|MemoryError|memory allocation|cannot allocate", re.I)
 
 
@@ -264,6 +267,38 @@ def versions(runner, divergences):
     return found
 
 
+def group_by_limits(vectors):
+    batches = {}
+    for file_name, _, limits, cases in vectors:
+        batches.setdefault(limits, []).extend((file_name, case) for case in cases)
+    return batches
+
+
+def measure(runner, vectors):
+    """Return the mean time per request, without process start-up.
+
+    Each batch is repeated to TIMED_REQUESTS requests and run TIMED_RUNS times. The medians
+    of the empty runs are subtracted. A figure within the spread of the empty runs is None.
+    """
+    timing = {}
+    for name in runner.commands:
+        total, spread, count = [0.0, 0.0], [0.0, 0.0], 0
+        for limits, cases in group_by_limits(vectors).items():
+            requests = [check[0] for file_name, case in cases for check in checks_for(name, file_name, case)]
+            batch = requests * -(-TIMED_REQUESTS // len(requests))
+            count += len(batch)
+            empty = [runner.run(name, limits, [])[1:] for _ in range(TIMED_RUNS)]
+            full = [runner.run(name, limits, batch)[1:] for _ in range(TIMED_RUNS)]
+            for i in (0, 1):
+                base = [run[i] for run in empty]
+                total[i] += statistics.median(run[i] for run in full) - statistics.median(base)
+                spread[i] += max(base) - min(base)
+        wall, cpu = (round(1e6 * t / count, 2) if t > s else None for t, s in zip(total, spread))
+        timing[name] = {"mean_wall_us_per_request": wall, "mean_cpu_us_per_request": cpu,
+                        "requests_per_run": count, "runs": TIMED_RUNS}
+    return timing
+
+
 def compare(runner, vectors):
     """Run every case on every implementation and return the report body."""
     divergences, crashes = [], []
@@ -271,27 +306,20 @@ def compare(runner, vectors):
     stats = {name: Counter() for name in runner.commands}
     by_code = {name: {} for name in runner.commands}
     by_class = {name: {} for name in runner.commands}
-    timing = {name: Counter() for name in runner.commands}
     totals = Counter()
-    batches = {}
-    for file_name, _, limits, cases in vectors:
-        batches.setdefault(limits, []).extend((file_name, case) for case in cases)
+    batches = group_by_limits(vectors)
     for name in runner.commands:
         for limits, cases in batches.items():
             items = [(case, *check) for file_name, case in cases for check in checks_for(name, file_name, case)]
             requests = [request for _, request, _, _ in items]
             try:
-                _, base_wall, base_cpu = runner.run(name, limits, [])
-                replies, wall, cpu = runner.run(name, limits, requests)
+                replies, _, _ = runner.run(name, limits, requests)
             except Crash as e:
                 single, again = runner.isolate(name, limits, requests)
                 crashes.append({"implementation": name, "reason": (again or e).reason, "oom": (again or e).oom,
                                 "requests": single[:3]})
                 replies = [None] * len(requests)
             else:
-                timing[name]["wall"] += max(wall - base_wall, 0)
-                timing[name]["cpu"] += max(cpu - base_cpu, 0)
-                timing[name]["requests"] += len(requests)
                 runner.sample_peak_rss(name, limits, requests)
             for (case, request, expected, kind), reply in zip(items, replies):
                 if reply is not None and reply != expected:
@@ -317,10 +345,6 @@ def compare(runner, vectors):
                             "exact_code_and_offset": f"{s['exact']}/{s['negative']}",
                             "by_code": by_code[name], "by_rfc_class": by_class[name]}
                      for name, s in stats.items()},
-        "timing_indicative_not_a_benchmark": {
-            name: {"mean_wall_us_per_request": round(1e6 * t["wall"] / t["requests"], 2),
-                   "mean_cpu_us_per_request": round(1e6 * t["cpu"] / t["requests"], 2)}
-            for name, t in timing.items() if t["requests"]},
     }
     return report, divergences, crashes
 
@@ -384,13 +408,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         runner = Runner(build_commands(args), args.timeout)
-        report, divergences, crashes = compare(runner, load_vectors(args.vectors))
+        vectors = load_vectors(args.vectors)
+        report, divergences, crashes = compare(runner, vectors)
         fuzz = None
         if args.fuzz_cases is not None:
             import fuzz_dcbor  # imports this module, so not at the top
             fuzz = fuzz_dcbor.fuzz(runner, args.fuzz_cases, args.seed)
             crashes += fuzz.pop("crash_details")
-        report |= {"commit": commit_id(), "fuzz": fuzz, "coverage_guided_fuzzing": "not run by this harness",
+        timing = None
+        if args.report and not crashes:
+            try:
+                # Its own runner, so that timing runs stay out of the CPU totals.
+                timing = measure(Runner(build_commands(args), args.timeout), vectors)
+            except Crash as e:
+                crashes.append({"implementation": "-", "reason": f"timing run: {e.reason}", "oom": e.oom,
+                                "requests": []})
+        report |= {"timing_indicative_not_a_benchmark": timing, "commit": commit_id(), "fuzz": fuzz, "coverage_guided_fuzzing": "not run by this harness",
                    **resources(runner, crashes), "divergences": divergences}
         if args.report:
             args.report.write_text(json.dumps(report, indent=1) + "\n", encoding="ascii")

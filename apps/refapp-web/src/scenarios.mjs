@@ -17,6 +17,8 @@ import {
   validate_credential,
   handle_release,
   buildMockEnvelope,
+  MOCK_BANNER,
+  MOCK_SCHEMA,
 } from "./sdk-bridge.mjs";
 
 export const DEMO_SCENARIOS = Object.freeze([
@@ -562,4 +564,48 @@ export function evaluateAllScenarios() {
     scenario: sc,
     envelope: evaluateScenario(sc),
   }));
+}
+
+// The closed envelope shape `cipherrep-refapp verify-bundle` accepts. Studio-only detail goes
+// into the open `summary` object, so nothing in the on-screen envelope is dropped.
+function toBundleEnvelope(scenario, envelope) {
+  const {
+    banner, mode, crypto, suite_id, schema,
+    scenario_id, fixture_id, status, reason, arithmetic_gate, lifecycle_gate, pipeline_gate,
+    diversity_gate, final_state, gap, blockedBy, gate_pending, checksPassed,
+    ...detail
+  } = envelope;
+  const optional = Object.entries({
+    fixture_id,
+    profile: scenario.category === "GAP" ? null : scenario.category,
+    reason, arithmetic_gate, lifecycle_gate, pipeline_gate, diversity_gate, final_state, gap,
+    blocking_decisions: blockedBy?.length ? [...blockedBy] : null,
+    gate_pending: gate_pending ? [gate_pending].flat() : null,
+    checks_passed: checksPassed?.length ? [...checksPassed] : null,
+  }).filter(([, value]) => value !== null && value !== undefined);
+  return {
+    schema, mode, crypto, suite_id, banner,
+    operation: "run-scenario",
+    scenario_id,
+    status: status ?? null,
+    ...Object.fromEntries(optional),
+    summary: { scenario_title: scenario.title, category: scenario.category, ...detail },
+  };
+}
+
+/** The exported report: the same batch shape as `run-scenario --all --json`. */
+export function buildScenarioReport(results) {
+  const scenarios = results.map(({ scenario, envelope }) => toBundleEnvelope(scenario, envelope));
+  return {
+    schema: MOCK_SCHEMA,
+    mode: "MOCK",
+    crypto: "none",
+    suite_id: null,
+    banner: MOCK_BANNER,
+    operation: "run-scenario",
+    scenario_count: scenarios.length,
+    fixture_backed_count: scenarios.filter((s) => s.fixture_id).length,
+    gap_count: scenarios.filter((s) => !s.fixture_id && s.gap).length,
+    scenarios,
+  };
 }

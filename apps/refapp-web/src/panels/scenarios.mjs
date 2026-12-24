@@ -2,8 +2,7 @@
  * Panel 6 — Demo Scenarios Runner (DS-001..DS-025) & JSON Export
  */
 
-import { MOCK_BANNER, MOCK_SCHEMA } from "../sdk-bridge.mjs";
-import { evaluateAllScenarios } from "../scenarios.mjs";
+import { evaluateAllScenarios, buildScenarioReport } from "../scenarios.mjs";
 import {
   el,
   clearNode,
@@ -161,24 +160,7 @@ export function initScenariosPanel(container, announce) {
   }
 
   function exportJsonReport() {
-    const report = {
-      banner: MOCK_BANNER,
-      mode: "MOCK",
-      crypto: "none",
-      suite_id: null,
-      schema: MOCK_SCHEMA,
-      scenario_count: lastRun.length,
-      scenarios: lastRun.map(({ scenario, envelope }) => ({
-        id: scenario.id,
-        title: scenario.title,
-        category: scenario.category,
-        fixture_id: scenario.fixture_id,
-        gap: scenario.gap,
-        blockedBy: scenario.blockedBy,
-        envelope,
-      })),
-    };
-    downloadJsonFile("cipherrep-refapp-mock-v0-report.json", report);
+    downloadJsonFile("cipherrep-refapp-mock-v0-report.json", buildScenarioReport(lastRun));
     announce("Downloaded cipherrep-refapp-mock-v0-report.json locally");
   }
 

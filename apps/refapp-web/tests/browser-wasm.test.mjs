@@ -631,7 +631,11 @@ test("Chromium requests only the local server and keeps typed input out of stora
     type('#conf-bundle-input', JSON.stringify({ note: marker }));
     document.querySelector('#conf-validate-bundle').click();
     open('panel-scenarios');
+    let exported;
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { exported = blob; return createObjectURL(blob); };
     click('panel-scenarios', 'Export refapp-mock-v0');
+    URL.createObjectURL = createObjectURL;
     await new Promise((resolve) => setTimeout(resolve, 500));
     return {
       local: Object.keys(localStorage),
@@ -639,10 +643,13 @@ test("Chromium requests only the local server and keeps typed input out of stora
       cookie: document.cookie,
       databases: (await indexedDB.databases()).length,
       href: location.href,
+      exported: await exported.text(),
     };
   })()`);
   assert.deepEqual(observed.local, []);
   assert.deepEqual(observed.session, ["cdl-refapp-theme"]);
+  const sample = new URL("../../../crates/cipherrep-refapp/tests/studio-export.sample.json", import.meta.url);
+  assert.equal(`${observed.exported}\n`, await readFile(sample, "utf8"));
   assert.equal(observed.cookie, "");
   assert.equal(observed.databases, 0);
   assert.ok(!observed.href.includes(marker));

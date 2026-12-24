@@ -56,6 +56,7 @@ export function initScenariosPanel(container, announce) {
   let lastRun = evaluateAllScenarios();
   let selectedId = "DS-001";
 
+  let shownRows = "";
   const summaryBox = el("div", { class: "card" });
   const filterRow = el("div", { class: "button-row", role: "group", "aria-label": "Filter demo scenarios" });
   const tableWrap = el("div", { class: "table-wrap table-scroll", role: "region", tabindex: "0", "aria-label": "Demo scenario results" });
@@ -151,7 +152,10 @@ export function initScenariosPanel(container, announce) {
       tbody,
     ]);
     tableWrap.appendChild(table);
-    tableWrap.scrollTo(scrollLeft, scrollTop);
+    // The old position only means something over the same rows.
+    const rowKey = filtered.map(({ scenario }) => scenario.id).join("\n");
+    tableWrap.scrollTo(scrollLeft, rowKey === shownRows ? scrollTop : 0);
+    shownRows = rowKey;
 
     const activeEntry =
       lastRun.find((r) => r.scenario.id === selectedId) || lastRun[0];

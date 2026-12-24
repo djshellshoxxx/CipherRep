@@ -563,6 +563,7 @@ export function initConformancePanel(container, announce) {
   let serverAvailable = true;
   let serverStatusMessage = "Loading fixture index from local studio server…";
   let lastSuiteElapsedMs = null;
+  let shownRows = "";
 
   const rawCache = new Map();
   const runResults = new Map();
@@ -863,7 +864,10 @@ export function initConformancePanel(container, announce) {
       tbody,
     ]);
     tableWrap.appendChild(table);
-    tableWrap.scrollTo(scrollLeft, scrollTop);
+    // The old position only means something over the same rows.
+    const rowKey = filtered.map((f) => f.path).join("\n");
+    tableWrap.scrollTo(scrollLeft, rowKey === shownRows ? scrollTop : 0);
+    shownRows = rowKey;
     renderInspector();
   }
 

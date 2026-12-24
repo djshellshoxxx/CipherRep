@@ -36,6 +36,8 @@ for in-tree work use `PYTHONPATH=sdk/python`.
 
 ## Results and Metadata
 
+- A result object is always true in an `if`, also when it is a refusal. Compare `status`
+  (or `accepted` of a `VersionDecision`).
 - `VerificationResult.checks_passed` lists the gates the call passed, in pipeline order
   (empty unless the call passed). `policy_id` is the bound policy's identifier, or `None`
   for `negotiate_version`.

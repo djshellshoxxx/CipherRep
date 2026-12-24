@@ -299,6 +299,16 @@ def _encode_utf8_payload(payload: str | bytes, field_name: str) -> bytes:
     )
 
 
+def _refuse_iterator(items: object, field_name: str) -> None:
+    """Refuse a one-shot iterator: used a second time it is empty and nothing would be checked."""
+    if isinstance(items, Iterator):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            f"{field_name} must be a list or tuple, not an iterator",
+        )
+
+
 def _encode_c_strs(items: Sequence[str], field_name: str) -> list[bytes]:
     """Encode a list of strings. A lone string would iterate as its characters, so refuse it."""
     if isinstance(items, (str, bytes, bytearray, memoryview)):
@@ -307,6 +317,7 @@ def _encode_c_strs(items: Sequence[str], field_name: str) -> list[bytes]:
             ErrorCategory.INVALID_INPUT,
             f"{field_name} must be a list of strings, not a single string",
         )
+    _refuse_iterator(items, field_name)
     return [_encode_c_str(s, field_name) for s in items]
 
 
@@ -779,6 +790,17 @@ class PolicyHandle(_Handle):
         self.close()
 
 
+def _require_open(value: object, kind: type[_Handle], name: str) -> None:
+    """Refuse a closed handle, and one of the other kind: the library cannot tell them apart."""
+    if not isinstance(value, kind):
+        raise InvalidInputError(
+            ErrorCode.INVALID_INPUT,
+            ErrorCategory.INVALID_INPUT,
+            f"{name} must be a {kind.__name__}",
+        )
+    value._require_ptr()
+
+
 def _parse_verification_result(
     lib: ctypes.CDLL,
     raw: CrVerificationDetail,
@@ -856,7 +878,7 @@ def handle_release(handle: ClientHandle | PolicyHandle) -> None:
 
 def load_policy(handle: ClientHandle, policy_json: str | bytes) -> PolicyHandle:
     """Parse and bind a UTF-8 I-JSON policy document into an immutable PolicyHandle."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     raw = _encode_utf8_payload(policy_json, "policy_json")
     raw_buf, raw_len = make_u8_buffer(raw)
@@ -894,7 +916,7 @@ def negotiate_version(
     critical_fields: Sequence[str] = (),
 ) -> VerificationResult:
     """Check an incoming protocol version and critical field list."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     # Unsafe integers go to the library, which applies its limits before rejecting them.
     c_major = _coerce_i64_or_unsafe(major, "major")
@@ -919,8 +941,8 @@ def evaluate_policy(
     ratings: Sequence[int],
 ) -> VerificationResult:
     """Evaluate noncryptographic MOCK R0 arithmetic over ratings (never authorizes a real claim)."""
-    handle._require_ptr()
-    policy._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
+    _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
     checked = [_coerce_i64_or_unsafe(r, "rating") for r in ratings]
     arr = (ctypes.c_int64 * len(checked))(*checked) if checked else None
@@ -937,8 +959,8 @@ def check_policy_binding(
     presented: PresentedBinding,
 ) -> VerificationResult:
     """Check presentation policy binding against a loaded PolicyHandle."""
-    handle._require_ptr()
-    policy._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
+    _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
     c_pres = CrPresentedBinding(
         struct_size=ctypes.sizeof(CrPresentedBinding),
@@ -962,8 +984,8 @@ def check_freshness(
     seen_challenges: Sequence[str] = (),
 ) -> VerificationResult:
     """Check presentation freshness and replay against caller-supplied now and seen_challenges."""
-    handle._require_ptr()
-    policy._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
+    _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
     c_now = _coerce_i64_or_unsafe(now, "now")
     c_iat = _coerce_i64_or_unsafe(presentation.issued_at, "issued_at")
@@ -989,7 +1011,7 @@ def check_freshness(
 
 def lifecycle_apply_event(handle: ClientHandle, event: LifecycleEvent) -> LifecycleResult:
     """Apply one explicit lifecycle event to a state machine instance."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     machine = event.machine.value if isinstance(event.machine, LifecycleMachine) else str(event.machine)
     c_ev = CrLifecycleEvent(
@@ -1023,7 +1045,7 @@ def lifecycle_replay(
     events: Sequence[str] = (),
 ) -> LifecycleReplayResult:
     """Replay events from a machine's initial state (a refused sequence is returned as INVALID)."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     machine_val = machine.value if isinstance(machine, LifecycleMachine) else machine
     m_view, _m_buf = make_cr_str(_encode_c_str(machine_val, "machine"))
@@ -1061,8 +1083,8 @@ def evaluate_pipeline(
     INVALID_ELIGIBILITY for contributions whose caller-declared label is not native. Labels
     are declared by the caller, not proven.
     """
-    handle._require_ptr()
-    policy._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
+    _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
 
     keepalive: list[object] = []
@@ -1083,6 +1105,7 @@ def evaluate_pipeline(
     keepalive.extend((seen_arr, seen_refs))
 
     c_traces_list: list[CrLifecycleTrace] = []
+    _refuse_iterator(pipeline_input.lifecycle_traces, "lifecycle_traces")
     for trace in pipeline_input.lifecycle_traces:
         machine_val = trace.machine.value if isinstance(trace.machine, LifecycleMachine) else trace.machine
         m_view, m_buf = make_cr_str(_encode_c_str(machine_val, "machine"))
@@ -1133,7 +1156,7 @@ def evaluate_pipeline(
 
 def evaluate_retention(handle: ClientHandle, retention_input: RetentionInput) -> RetentionResult:
     """Evaluate CR-COM-001 message expiry and evidence retention rules (never emits VALID)."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
 
     rc_val = (
@@ -1215,7 +1238,7 @@ def evaluate_diversity(
     policy: DiversityPolicy,
 ) -> DiversityResult:
     """Evaluate P11 candidate diversity metrics (passing is CONTINUE, never VALID)."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
 
     rows = (CrDiversityContribution * len(contributions))()
@@ -1260,8 +1283,8 @@ def verify_presentation(
     inp: PresentationInput,
 ) -> VerificationResult:
     """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
-    handle._require_ptr()
-    policy._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
+    _require_open(policy, PolicyHandle, "policy")
     lib = handle._lib
     # Skip copying opaque presentation/challenge byte payloads for unconditionally blocked D3/D4 ops.
     c_in = CrPresentationInput(
@@ -1289,7 +1312,7 @@ def verify_presentation(
 
 def validate_credential(handle: ClientHandle, inp: CredentialInput) -> VerificationResult:
     """BLOCKED by D3 and D4: always fails closed with CapabilityUnavailableError."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     _ = inp
     # Skip copying opaque credential byte payloads for unconditionally blocked D3/D4 ops.
@@ -1315,7 +1338,7 @@ def conformance_run(
     fixture_json: str | bytes,
 ) -> ConformanceResult:
     """Execute one noncryptographic conformance fixture through the Rust C ABI."""
-    handle._require_ptr()
+    _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
     raw = _encode_utf8_payload(fixture_json, "fixture_json")
     raw_buf, raw_len = make_u8_buffer(raw)

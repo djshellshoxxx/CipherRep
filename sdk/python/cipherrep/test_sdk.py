@@ -1032,6 +1032,60 @@ class LifecycleReplayTests(unittest.TestCase):
                     (cr.VerifierStatus.INVALID, cr.ErrorCode.INVALID_ENCODING, None),
                 )
 
+    def test_one_shot_iterators_are_refused(self) -> None:
+        # An iterator is empty when it is used again, so the second call would check nothing.
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c-old")
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+
+            def pipeline(traces) -> cr.VerificationResult:
+                return cr.evaluate_pipeline(
+                    handle,
+                    policy,
+                    cr.PipelineInput(
+                        version=cr.VersionClaim(major=1, minor=0),
+                        presented_binding=cr.PresentedBinding(
+                            "market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"
+                        ),
+                        presentation=pres,
+                        now=1500,
+                        ratings=[95] * 20,
+                        lifecycle_traces=traces,
+                    ),
+                )
+
+            refused = cr.PipelineLifecycleTrace("authorization", ("issued", "consumed", "consumed"))
+            self.assertEqual(pipeline((refused,)).reason, cr.ErrorCode.DUPLICATE_AUTHORIZATION)
+            for call in (
+                lambda: pipeline(iter([refused])),
+                lambda: pipeline([cr.PipelineLifecycleTrace("authorization", iter(["issued"]))]),
+                lambda: cr.check_freshness(handle, policy, pres, 1500, (c for c in ["c-old"])),
+                lambda: cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, map(str, ["unknown"]))),
+                lambda: cr.lifecycle_replay(handle, "authorization", iter(["issued"])),
+            ):
+                with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
+                    call()
+                self.assertEqual(ctx.exception.code, cr.ErrorCode.INVALID_ENCODING)
+            for seen in (("c-old",), {"c-old"}, {"c-old": 1}.keys()):
+                self.assertEqual(
+                    cr.check_freshness(handle, policy, pres, 1500, seen).reason, cr.ErrorCode.REPLAYED_CHALLENGE
+                )
+
+    def test_a_handle_of_the_other_kind_is_refused(self) -> None:
+        pres = cr.FreshnessPresentation(issued_at=1000, expires_at=2000, snapshot_time=1450, challenge_id="c")
+        with cr.init(default_config()) as handle, cr.load_policy(handle, SAMPLE_POLICY) as policy:
+            for call in (
+                lambda: cr.negotiate_version(policy, 1, 0),
+                lambda: cr.load_policy(policy, SAMPLE_POLICY),
+                lambda: cr.lifecycle_replay(policy, "authorization"),
+                lambda: cr.evaluate_policy(policy, handle, [95]),
+                lambda: cr.evaluate_policy(handle, handle, [95]),
+                lambda: cr.check_freshness(handle, handle, pres, 1500),
+                lambda: cr.negotiate_version(None, 1, 0),
+            ):
+                with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
+                    call()
+                self.assertIn("must be a", str(ctx.exception))
+
     def test_replay_outcomes_and_failures(self) -> None:
         with cr.init(default_config()) as handle:
             empty = cr.lifecycle_replay(handle, cr.LifecycleMachine.AUTHORIZATION)

@@ -386,7 +386,9 @@ function formatTuple(tuple) {
 function formatActual({ envelope }) {
   const gate = ["arithmetic_gate", "lifecycle_gate", "pipeline_gate", "diversity_gate", "gate"].find((key) => envelope[key]);
   const status = envelope.status ? `, status: ${envelope.status}` : "";
-  return `${gate}: ${envelope[gate]}${status} / ${envelope.reason ?? "null"} / ${envelope.final_state ?? "null"}`;
+  // A failed R0 check has no gate, as in `cipherrep-refapp run-fixture`; it has a status only.
+  const outcome = gate ? `${gate}: ${envelope[gate]}${status}` : `status: ${envelope.status}`;
+  return `${outcome} / ${envelope.reason ?? "null"} / ${envelope.final_state ?? "null"}`;
 }
 
 export function evaluateFixtureWithWasm(handle, profile, rawJson) {

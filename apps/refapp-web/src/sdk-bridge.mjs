@@ -314,7 +314,6 @@ function mapConformanceEnvelope(profile, raw) {
     return buildMockEnvelope({
       fixture_id: fixtureId,
       profile,
-      arithmetic_gate: "FAIL",
       status: raw.status,
       reason,
       authorizesClaim: false,

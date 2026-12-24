@@ -58,6 +58,16 @@ export function preserveFocus(container, render) {
   }
 }
 
+export function bringIntoView(node) {
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  node.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+}
+
+// For a result below a table of rows: stay with the rows while the heading and verdict can be seen.
+export function revealResult(node) {
+  if (node.getBoundingClientRect().top > window.innerHeight - 160) bringIntoView(node);
+}
+
 export function badge(label, tone = "neutral") {
   return el("span", { class: `badge badge-${tone}`, text: label });
 }

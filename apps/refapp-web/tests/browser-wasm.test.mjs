@@ -728,6 +728,25 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
       }, `${panel} at ${width}x${height}`);
     }
 
+    // From the top of the page, scroll only as far as the button needs, as a click does.
+    for (const [panel, result] of [["panel-scenarios", ".result-panel"], ["panel-conformance", ".two-col .result-panel"]]) {
+      const room = await evaluate(`(async () => {
+        document.querySelector('[data-panel-target="${panel}"]').click();
+        scrollTo(0, 0);
+        const root = document.querySelector('#${panel}');
+        const box = root.querySelector('${result}');
+        const row = root.querySelector('.table-wrap tbody tr:nth-child(3)');
+        const id = row.querySelector('.row-id').textContent;
+        root.querySelector('.table-wrap').scrollTop = 0;
+        row.querySelector('button').scrollIntoView({ block: 'nearest' });
+        row.querySelector('button').click();
+        for (let i = 0; i < 100 && !box.textContent.includes(id); i++) await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return innerHeight - box.getBoundingClientRect().top;
+      })()`);
+      assert.ok(room >= 160, `${panel} at ${width}x${height}: ${room} px of the result are in view`);
+    }
+
     // Reduced motion is on, so the result must already be in view when the click handler returns.
     for (const label of ["DS-005:", "DS-021 ", "Test validate_credential", "Preset: P10 Full Pass", "Run Pre-Gates"]) {
       const seen = await evaluate(`(() => {

@@ -13,7 +13,7 @@ import {
   parseStrictIJson,
 } from "../sdk-bridge.mjs";
 import { evaluateAllScenarios, buildScenarioReport } from "../scenarios.mjs";
-import { el, clearNode, preserveFocus, PHONE_QUERY, badge, renderEnvelopeResult } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, PHONE_QUERY, badge, renderEnvelopeResult, revealResult } from "../ui-components.mjs";
 
 const PROFILE_FILTERS = Object.freeze([
   "ALL",
@@ -637,8 +637,11 @@ export function initConformancePanel(container, announce) {
     } catch (err) {
       serverStatusMessage = `Failed to run ${item.id}: ${err.message}`;
       announce(serverStatusMessage);
+      renderExplorer();
+      return;
     }
     renderExplorer();
+    revealResult(wasmResultBox);
   }
 
   async function runFilteredSuite() {

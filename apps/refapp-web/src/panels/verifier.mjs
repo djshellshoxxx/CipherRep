@@ -18,7 +18,7 @@ import {
   handle_release,
 } from "../sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario } from "../scenarios.mjs";
-import { el, clearNode, preserveFocus, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge, badRatingNote, fieldNote, inputHint } from "../ui-components.mjs";
+import { el, clearNode, preserveFocus, renderEnvelopeResult, renderSdkError, markInvalidFields, intField, badge, bringIntoView, badRatingNote, fieldNote, inputHint } from "../ui-components.mjs";
 
 const GATE_PRESETS = [
   "DS-005",
@@ -403,14 +403,13 @@ export function initVerifierPanel(container, announce) {
   }
 
   // The result box is below the whole form, so a click has to bring it into view.
-  function showResult(target = outputBox) {
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    target.scrollIntoView({ block: "nearest", behavior: still ? "instant" : "smooth" });
+  function showResult() {
+    bringIntoView(outputBox);
   }
 
   // A bad rating is named under its field, so after a pipeline run that is what must be on screen.
   function showPipelineResult() {
-    showResult(ratingsNote.node.hidden ? outputBox : p10RatingsInp.parentElement);
+    bringIntoView(ratingsNote.node.hidden ? outputBox : p10RatingsInp.parentElement);
   }
 
   // Call after markInvalidFields: the hint is only for a rejection that left nothing marked.

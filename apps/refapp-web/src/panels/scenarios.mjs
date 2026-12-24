@@ -10,6 +10,7 @@ import {
   PHONE_QUERY,
   badge,
   renderEnvelopeResult,
+  revealResult,
   downloadJsonFile,
 } from "../ui-components.mjs";
 
@@ -120,6 +121,7 @@ export function initScenariosPanel(container, announce) {
         onClick: () => {
           selectedId = scenario.id;
           render();
+          revealResult(detailBox);
           announce(`Inspecting ${scenario.id}`);
         },
       });

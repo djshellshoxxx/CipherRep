@@ -284,8 +284,21 @@ class SafetyRuleTests(unittest.TestCase):
             with self.subTest(cond=cond):
                 text = self.plant(self.TEST_STEP, self.TEST_STEP + "        if: %s\n" % cond)
                 self.assert_finding(text, "cache-hit check")
-        ok = self.plant(self.TEST_STEP, self.TEST_STEP + "        if: steps.a.outputs.cache-hit != 'true'\n")
-        self.assertEqual(findings_for(ok), [])
+        step = ("      - if: steps.a.outputs.cache-hit != 'true'\n"
+                "        run: cargo install some-tool --locked\n  cross-eval:\n")
+        self.assertEqual(findings_for(self.plant("  cross-eval:\n", step)), [])
+
+    def test_cache_hit_condition_only_skips_a_cargo_install(self):
+        cond = "        if: steps.a.outputs.cache-hit != 'true'\n"
+        self.assert_finding(self.plant(self.TEST_STEP, self.TEST_STEP + cond), "single cargo install")
+        head = "      - if: steps.a.outputs.cache-hit != 'true'\n"
+        for body in ("        run: cargo install x && cargo test\n",
+                     "        run: cargo install x; cargo test\n",
+                     "        run: |\n          cargo install x\n          cargo test\n",
+                     "        uses: actions/setup-node@v7\n"):
+            with self.subTest(body=body):
+                self.assert_finding(self.plant("  cross-eval:\n", head + body + "  cross-eval:\n"),
+                                    "single cargo install")
 
     def test_build_tree_artifact_rejected(self):
         upload = ("      - uses: actions/upload-artifact@v7\n        with:\n          path: %s\n"
@@ -313,6 +326,7 @@ class RepoCheckTests(unittest.TestCase):
             "tools/build_wasm.py": 'BINDGEN_VERSION = "0.2.0"\n',
             "tools/test_example.py": "",
             "apps/demo/tests/demo.test.mjs": "",
+            "sdk/evm/test_interface.py": "",
             "crates/cipherrep-wasm/Cargo.toml": 'wasm-bindgen = "=%s"\n' % pin,
         }
         for rel, text in files.items():
@@ -323,6 +337,7 @@ class RepoCheckTests(unittest.TestCase):
 
     def test_unreferenced_test_files_and_pin_drift(self):
         step = ("      - run: |\n          python3 tools/test_example.py\n"
+                "          python3 sdk/evm/test_interface.py\n"
                 "          node --test apps/demo/tests/demo.test.mjs\n"
                 "          cargo install wasm-bindgen-cli --version 0.2.0\n")
         with tempfile.TemporaryDirectory() as root:
@@ -330,6 +345,8 @@ class RepoCheckTests(unittest.TestCase):
             self.assertEqual(cw.check_repo(root, [DOCS_WF + step]), [])
             found = cw.check_repo(root, [DOCS_WF + step.replace("python3 tools", "# tools")])
             self.assertEqual(found, ["tools/test_example.py: test file is not run by any workflow step"])
+            found = cw.check_repo(root, [DOCS_WF + step.replace("python3 sdk/evm", "# sdk/evm")])
+            self.assertEqual(found, ["sdk/evm/test_interface.py: test file is not run by any workflow step"])
             self.make_root(root, pin="0.3.0")
             found = cw.check_repo(root, [DOCS_WF + step])
             self.assertTrue(any("does not match" in f for f in found), found)

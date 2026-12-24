@@ -149,6 +149,26 @@ class InstallNativeTests(unittest.TestCase):
         self.assertFalse((self.tmp / "none").exists())
 
 
+@unittest.skipUnless(sys.platform == "linux", "install_native.py handles Linux only")
+class TargetDirTests(unittest.TestCase):
+    def test_installs_from_where_cargo_built(self) -> None:
+        """Overrides other than CARGO_TARGET_DIR must not fall back to ROOT/target."""
+        host = next(
+            line.split()[1]
+            for line in run(["rustc", "-vV"], cwd=ROOT).splitlines()
+            if line.startswith("host:")
+        )
+        with tempfile.TemporaryDirectory(prefix="cipherrep-target-") as tmp:
+            target = Path(tmp).resolve() / "target"
+            env = {**os.environ, "CARGO_BUILD_TARGET_DIR": str(target), "CARGO_BUILD_TARGET": host}
+            env.pop("CARGO_TARGET_DIR", None)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(install_native, "install") as install:
+                rc = install_native.main(["--prefix", str(Path(tmp) / "p"), "--profile", "debug"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(install.call_args.args[1], target / host / "debug")
+
+
 class PlatformGuardTests(unittest.TestCase):
     def test_other_platforms_are_refused(self) -> None:
         for platform in ("darwin", "win32"):

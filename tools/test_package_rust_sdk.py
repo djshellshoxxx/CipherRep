@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -80,6 +81,28 @@ class PackageRustSdkTests(unittest.TestCase):
             cwd=consumer, env=env, capture_output=True, text=True, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_output_symlink_is_replaced_not_followed(self) -> None:
+        out_dir = self.tmp / "out"
+        out = pkg.write_bundle(ROOT, out_dir)
+        victim = self.tmp / "victim"
+        victim.write_text("precious")
+        out.unlink()
+        out.symlink_to(victim)
+        self.assertEqual(pkg.write_bundle(ROOT, out_dir), out)
+        self.assertEqual(victim.read_text(), "precious")
+        self.assertFalse(out.is_symlink())
+        self.assertEqual(out.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(out_dir.iterdir()), [out])
+
+    def test_failed_write_keeps_previous_archive(self) -> None:
+        out_dir = self.tmp / "out"
+        out = pkg.write_bundle(ROOT, out_dir)
+        before = out.read_bytes()
+        with mock.patch.object(tarfile.TarFile, "addfile", side_effect=OSError("disk full")):
+            self.assertEqual(pkg.main(["--out", str(out_dir)]), 2)
+        self.assertEqual(out.read_bytes(), before)
+        self.assertEqual(list(out_dir.iterdir()), [out])
 
     def _copy_inputs(self) -> Path:
         repo = self.tmp / "repo"

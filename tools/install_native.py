@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -67,9 +66,32 @@ def workspace_version() -> str:
     return str(doc["workspace"]["package"]["version"])
 
 
-def build_ffi(profile: str) -> str:
-    """Build cipherrep-ffi and return the libraries its static archive needs."""
+def _artifact_dir(messages: str) -> Path:
+    """Directory holding both libraries, as named by cargo's JSON build messages."""
+    for line in messages.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(doc, dict) or doc.get("reason") != "compiler-artifact":
+            continue
+        if doc.get("target", {}).get("name") != "cipherrep_ffi":
+            continue
+        paths = {Path(f).name: Path(f) for f in doc.get("filenames", [])}
+        if SHARED_LIB in paths and STATIC_LIB in paths:
+            if paths[SHARED_LIB].parent == paths[STATIC_LIB].parent:
+                return paths[SHARED_LIB].parent
+    raise BuildFailure(f"cargo did not report {SHARED_LIB} and {STATIC_LIB}")
+
+
+def build_ffi(profile: str) -> tuple[str, Path]:
+    """Build cipherrep-ffi.
+
+    Returns the libraries its static archive needs and the directory cargo wrote
+    the libraries to.
+    """
     cmd = ["cargo", "rustc", "-p", "cipherrep-ffi", "--lib", "--locked", "--offline"]
+    cmd.append("--message-format=json-render-diagnostics")
     if profile == "release":
         cmd.append("--release")
     cmd += ["--", "--print", "native-static-libs"]
@@ -82,14 +104,7 @@ def build_ffi(profile: str) -> str:
     found = NATIVE_LIBS_RE.findall(proc.stderr)
     if not found:
         raise BuildFailure(f"cargo did not report native-static-libs:\n{proc.stderr.strip()}")
-    return found[-1].strip()
-
-
-def built_lib_dir(profile: str) -> Path:
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    if not target.is_absolute():
-        target = ROOT / target
-    return target / profile
+    return found[-1].strip(), _artifact_dir(proc.stdout)
 
 
 def _write(path: Path, data: bytes, mode: int = 0o644) -> None:
@@ -180,13 +195,13 @@ def main(argv: list[str] | None = None) -> int:
 
     prefix = Path(args.prefix).resolve()
     try:
-        native_libs = args.native_static_libs
+        native_libs, built_dir = args.native_static_libs, None
         if native_libs is None:
-            native_libs = build_ffi(args.profile)
+            native_libs, built_dir = build_ffi(args.profile)
         if args.lib_dir:
             lib_dir, profile = Path(args.lib_dir).resolve(), "prebuilt"
         else:
-            lib_dir, profile = built_lib_dir(args.profile), args.profile
+            lib_dir, profile = built_dir, args.profile
         manifest = install(prefix, lib_dir, native_libs, profile)
     except (SetupError, OSError) as exc:
         print(f"SETUP ERROR: {exc}", file=sys.stderr)

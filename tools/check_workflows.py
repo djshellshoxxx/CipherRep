@@ -15,7 +15,7 @@ Rules (see .github/workflows/*.yml):
   - every step: exactly one of uses/run; uses in the first-party allowlist; checkout fetch-depth 1
   - no secrets context; no publish/release commands
   - no continue-on-error; no job-level if; a step if may only be
-    steps.<id>.outputs.cache-hit != 'true'
+    steps.<id>.outputs.cache-hit != 'true', and only on a step that runs one cargo install
   - actions/cache paths may not contain a 'target' segment or name a whole tree
     ('.', '~', the workspace); upload-artifact may take nothing under target/ except the
     conformance runner binary
@@ -48,12 +48,15 @@ ALLOWED_ACTIONS = frozenset({
 CACHE_HIT_IF = re.compile(r"steps\.[\w-]+\.outputs\.cache-hit != 'true'")
 WHOLE_TREES = frozenset({".", "~", "$HOME", "$GITHUB_WORKSPACE", "${{ github.workspace }}"})
 UPLOADABLE_UNDER_TARGET = "target/release/cipherrep-conformance"
+# One command only: nothing chained onto the install may be skipped with it.
+CACHE_SKIPPABLE_RUN = re.compile(r"cargo install [^\n;&|`()<>]*")
 BINDGEN_INSTALL = re.compile(r"cargo\s+install\s+wasm-bindgen-cli\b[^\n]*")
 BINDGEN_KEY = "wasm-bindgen-cli-"
 # SDK Python tests are found by unittest discovery and are not listed here.
 TEST_GLOBS = (
     "tools/test_*.py",
     "tools/test_*.mjs",
+    "sdk/evm/test_*.py",
     "sdk/contracts/tests/test_*.py",
     "sdk/wasm-ts/test/*.test.mjs",
     "apps/*/tests/*.test.mjs",
@@ -356,8 +359,11 @@ def _normal_path(entry):
 def _check_step_safety(step, where, bad, bindgen):
     if "continue-on-error" in step:
         bad("%s: continue-on-error is not allowed" % where)
-    if "if" in step and not (isinstance(step["if"], str) and CACHE_HIT_IF.fullmatch(step["if"])):
-        bad("%s: the only step condition allowed is a cache-hit check" % where)
+    if "if" in step:
+        if not (isinstance(step["if"], str) and CACHE_HIT_IF.fullmatch(step["if"])):
+            bad("%s: the only step condition allowed is a cache-hit check" % where)
+        elif not CACHE_SKIPPABLE_RUN.fullmatch(str(step.get("run", "")).strip()):
+            bad("%s: a cache-hit check may only skip a single cargo install" % where)
     uses = step.get("uses")
     if isinstance(uses, str) and uses.startswith("actions/cache@"):
         for entry in _path_entries(step):

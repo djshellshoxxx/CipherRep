@@ -345,7 +345,8 @@ pub fn load_policy_document(
 ///
 /// Optional field:
 /// - `protocol_major`: exact non-negative integer; if present and not equal to
-///   `handle.supported_major()`, returns [`SdkErrorCode::UnsupportedVersion`].
+///   `handle.supported_major()`, returns [`SdkErrorCode::UnsupportedVersion`]. It is compared only
+///   here. The policy handle does not remember its client, so load a policy on each client.
 ///
 /// Any other member is rejected.
 ///

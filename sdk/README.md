@@ -47,7 +47,7 @@ The member names are local to the SDK and are not wire names. The types and rang
 | `threshold` | integer | yes | 0 to 100 |
 | `minimum_count` | integer | yes | 1 to 9007199254740991 |
 | `max_snapshot_age` | integer | yes | 0 to 9007199254740991. The unit is not decided ([OD-T1](../docs/owner-decisions.md#od-t1-time-encoding-and-clock-skew)) |
-| `protocol_major` | integer | no | equal to the client's supported major version |
+| `protocol_major` | integer | no | equal to the supported major version of the client that loads the policy. It is compared only then, so load the policy on each client that uses it |
 
 The document is a JSON object in UTF-8, no longer than `max_input_bytes`. Parsing is strict I-JSON: a repeated member name is rejected, and an integer has no decimal point or exponent. A member that is not in the table is rejected.
 

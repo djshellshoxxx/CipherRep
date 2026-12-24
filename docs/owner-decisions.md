@@ -163,7 +163,7 @@ Raised by engineering work on the SDKs. The behavior described as current stays 
 
 ### OD-S5: Error detail through the C ABI
 
-- **OWNER DECISION REQUIRED. Question:** May the C ABI hand its caller the message of a refused configuration or policy? The Rust facade and WASM show it, for example that `threshold` must be within 0 to 100. The C ABI returns only a code, so C, Python and Go callers see `INVALID_INPUT` for every fault. The contract limits C ABI error text to the code, category and status labels, and the public error detail policy is open under D5.
+- **OWNER DECISION REQUIRED. Question:** May the C ABI hand its caller the message of a refused configuration or policy? The Rust facade and WASM show it, for example that `threshold` must be within 0 to 100. The C ABI returns only a code (`INVALID_INPUT`, `INVALID_ENCODING` or `UNSUPPORTED_VERSION`), so C, Python and Go callers do not learn which member is at fault. The contract limits C ABI error text to the code, category and status labels, and the public error detail policy is open under D5.
 - **Options:** (a) add functions that also return the static message for `cr_init` and `cr_policy_load`, which never contains input values; (b) add a finer numeric code instead; (c) keep the labels only.
 - **Recommendation (proposed):** (a), limited to those two calls, because they check local configuration and no presentation.
 - **Blocked artifacts:** specific error text in the C, Python and Go SDKs.

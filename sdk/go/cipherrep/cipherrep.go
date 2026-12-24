@@ -334,7 +334,9 @@ const (
 // ExpiryPolicy configures participant local expiry (CR-COM-retention).
 type ExpiryPolicy struct {
 	Mode ExpiryMode
-	TTL  int64
+	// TTL is counted from the send or read time. Zero is a legal value that expires the message at
+	// once, so a TTL left out by mistake does too. It must be 0 for ExpiryModeNoExpiry.
+	TTL int64
 }
 
 // RetentionAction names the action requested during retention evaluation.
@@ -409,6 +411,7 @@ func (d DiversityContribution) GoString() string {
 type DiversityPolicy struct {
 	MinUniqueCounterparties int64
 	RepeatK                 int64
+	// MinRepeatCounterparties may be 0, which requires no repeat counterparty. A field left out is 0.
 	MinRepeatCounterparties int64
 	PerCounterpartyCap      int64
 	MinSaturatedDepth       int64

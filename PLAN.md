@@ -64,7 +64,7 @@ Newest first. Entries describe the state at their recorded checkpoints. GitHub i
 ### 2026-12-24: Round 5, first use of the SDKs and applications
 
 - **Input:** separate AI agents used the SDKs, the CLI and the Studio with only the documentation, and compared the plan with the repository. The changes below answer what they reported.
-- **SDKs:** the [SDK guide](sdk/README.md) starts with a first program, a sample policy that a test loads, and the rules for each policy member. Policy errors name the member in Rust and WASM. The C, Python and Go bindings still show only a code; whether they may show more is [OD-S5](docs/owner-decisions.md).
+- **SDKs:** the [SDK guide](sdk/README.md) starts with a first program, a sample policy that a test loads, and the rules for each policy member. In Rust and WASM, an error for a missing, mistyped or out-of-range policy member names it. The C, Python and Go bindings still show only a code; whether they may show more is [OD-S5](docs/owner-decisions.md).
 - **CLI:** both binaries report output errors and arguments that are not UTF-8 instead of panicking. `check` has example inputs.
 - **Web Studio:** a result is visible after a click, also on a phone. The export reports the same blocking decisions and pending gates as the CLI, and a test compares them.
 - **Security records:** the [privacy leakage matrix](security/privacy-leakage-matrix.md) has a first draft, with open decisions marked unknown. Old findings carry a dated status with evidence.

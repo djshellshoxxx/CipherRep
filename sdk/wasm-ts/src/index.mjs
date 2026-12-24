@@ -57,8 +57,11 @@ function translate(action) {
   }
 }
 
+// JSON writes NaN and Infinity as null, which reads as an absent value. As text they are refused.
+const keepNonFinite = (_key, value) => (typeof value === 'number' && !Number.isFinite(value) ? String(value) : value);
+
 function encode(value) {
-  try { return JSON.stringify(value) ?? 'null'; }
+  try { return JSON.stringify(value, keepNonFinite) ?? 'null'; }
   catch { throw sdkError('INVALID_INPUT', 'request cannot be represented by the binding transport'); }
 }
 

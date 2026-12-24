@@ -826,8 +826,22 @@ describe("binding decode limits", () => {
       sentAt: 1, now: 2, requestedAction: "evaluate",
     });
     for (const ttl of [undefined, null, 0]) assert.equal(run(ttl).state, "retained", String(ttl));
-    for (const ttl of [5, -1, "x", false]) {
+    for (const ttl of [5, -1, "x", false, NaN, Infinity]) {
       assert.deepEqual(run(ttl), { status: "INVALID", reason: "INVALID_ENCODING", state: null, mock: true }, String(ttl));
+    }
+    handle.free();
+  });
+
+  it("does not read NaN or Infinity as an absent value", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const run = (readAt) => evaluateRetention(handle, {
+      recordClass: "conversational_message", policy: { mode: "after_read", ttl: 10 },
+      sentAt: 100, readAt, now: 500, requestedAction: "evaluate",
+    });
+    assert.equal(run(null).state, "retained");
+    assert.equal(run(200).state, "expired_purge_eligible");
+    for (const readAt of [NaN, Infinity, -Infinity, "200"]) {
+      assert.deepEqual(run(readAt), { status: "INVALID", reason: "INVALID_ENCODING", state: null, mock: true }, String(readAt));
     }
     handle.free();
   });

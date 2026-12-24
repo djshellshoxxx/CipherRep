@@ -23,8 +23,10 @@ export async function loadWasm({ moduleOrPath } = {}) {
       const binding = await import('../pkg/cipherrep_wasm.js');
       await binding.default(moduleOrPath === undefined ? undefined : { module_or_path: moduleOrPath });
       runtime = binding;
-    } catch {
-      throw sdkError('CAPABILITY_UNAVAILABLE', 'Rust/WASM artifact is unavailable or could not be initialized');
+    } catch (cause) {
+      const error = sdkError('CAPABILITY_UNAVAILABLE', 'Rust/WASM artifact is unavailable or could not be initialized');
+      Object.defineProperty(error, 'cause', { value: cause, writable: true, configurable: true });
+      throw error;
     }
   })();
   try { await loading; } finally { loading = undefined; }

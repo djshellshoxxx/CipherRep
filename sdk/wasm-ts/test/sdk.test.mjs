@@ -85,6 +85,22 @@ describe("CipherRep WASM/TS SDK v0", () => {
     assert.equal(probe.status, 0, probe.stderr);
   });
 
+  it("keeps the loader error as a non-enumerable cause", () => {
+    const moduleUrl = new URL("../src/index.mjs", import.meta.url).href;
+    for (const moduleOrPath of ['"/nonexistent/cipherrep.wasm"', "new Uint8Array([0, 1, 2])"]) {
+      const script = `import { loadWasm } from ${JSON.stringify(moduleUrl)};
+        try { await loadWasm({ moduleOrPath: ${moduleOrPath} }); process.exit(10); }
+        catch (e) {
+          if (e.code !== "CAPABILITY_UNAVAILABLE" || e.category !== "CAPABILITY_UNAVAILABLE") process.exit(11);
+          if (e.message !== "CAPABILITY_UNAVAILABLE [CAPABILITY_UNAVAILABLE]: Rust/WASM artifact is unavailable or could not be initialized") process.exit(12);
+          if (!(e.cause instanceof Error)) process.exit(13);
+          if (Object.keys(e).includes("cause")) process.exit(14);
+        }`;
+      const probe = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+      assert.equal(probe.status, 0, `${moduleOrPath}: ${probe.stderr}`);
+    }
+  });
+
   it("rejects fabricated and foreign handles before entering WASM", async () => {
     assert.throws(() => new ClientHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");
     assert.throws(() => new PolicyHandle({}), (e) => e instanceof CipherRepError && e.code === "INVALID_INPUT");

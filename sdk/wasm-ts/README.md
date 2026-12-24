@@ -11,6 +11,8 @@ remote runtime code download, npm publication, or deployment in this package.
 The project remains **UNLICENSED**, private, MOCK and provisional. D1–D5 remain
 open; a successful mock result never authorizes a real reputation claim.
 
+A sample policy document and the member table are in [First program](../README.md#first-program).
+
 ## Build and test
 
 Install the repository Rust toolchain with `wasm32-unknown-unknown` and
@@ -66,8 +68,8 @@ Node consumers pass local bytes explicitly, using `await loadWasm({ moduleOrPath
 readFileSync(wasmPath) })`. Browsers can also supply bytes, a `Response`, or a
 `WebAssembly.Module`. Loading creates no implicit client and reads no clock,
 configuration, storage, or environment. The loader reports
-`CAPABILITY_UNAVAILABLE` when artifacts are missing or corrupt; calling `init`
-before loading fails with the same code. The core operation API stays synchronous.
+`CAPABILITY_UNAVAILABLE` when artifacts are missing or corrupt, with the loader's
+own error as `cause`; calling `init` before loading fails with the same code. The core operation API stays synchronous.
 
 Raw policy and fixture JSON is passed to Rust unchanged so duplicate keys,
 negative zero, unsafe integers, float notation and malformed UTF-8 retain their

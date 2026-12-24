@@ -65,7 +65,8 @@ export function bringIntoView(node) {
 
 // For a result below a table of rows: stay with the rows while the heading and verdict can be seen.
 export function revealResult(node) {
-  if (node.getBoundingClientRect().top > window.innerHeight - 160) bringIntoView(node);
+  const verdict = node.querySelector(".result-header") ?? node;
+  if (verdict.getBoundingClientRect().bottom > window.innerHeight) bringIntoView(node);
 }
 
 export function badge(label, tone = "neutral") {

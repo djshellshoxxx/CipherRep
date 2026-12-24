@@ -767,6 +767,24 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
     return read('#panel-lifecycle');
   })()`);
   assert.deepEqual(pending, ["D5-revocation-and-freshness-policy"]);
+  // On a small phone, with only a strip of the result box showing, the verdict must still come into view.
+  await evaluate.setViewport(320, 700);
+  for (const [panel, result] of [["panel-scenarios", ".result-panel"], ["panel-conformance", ".two-col .result-panel"]]) {
+    const below = await evaluate(`(async () => {
+      document.querySelector('[data-panel-target="${panel}"]').click();
+      const root = document.querySelector('#${panel}');
+      const box = root.querySelector('${result}');
+      const row = root.querySelector('.table-wrap tbody tr:nth-child(4)');
+      const id = row.querySelector('.row-id').textContent;
+      scrollBy(0, box.getBoundingClientRect().top - (innerHeight - 162));
+      row.querySelector('button').click();
+      for (let i = 0; i < 100 && !box.textContent.includes(id); i++) await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return box.querySelector('.result-header').getBoundingClientRect().bottom - innerHeight;
+    })()`);
+    assert.ok(below <= 1, `${panel} at 320x700: the verdict ends ${below} px below the window`);
+  }
+
   assert.deepEqual(evaluate.consoleErrors, []);
 });
 

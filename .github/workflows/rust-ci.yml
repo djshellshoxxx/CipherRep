@@ -1,4 +1,5 @@
-# rust-ci: native Rust, cross-evaluator conformance, native C/Python/Go SDKs, isolated experimental comms, and WASM SDK/Studio checks.
+# rust-ci: native Rust, cross-evaluator conformance, native C/Python/Go SDKs, and WASM SDK/Studio checks.
+# The isolated crates under experimental/ have their own workflow, experimental-ci.yml.
 #
 # Build discipline: the release conformance runner is built ONCE in job rust, uploaded as an artifact,
 # and reused by job cross-eval via tools/compare_evaluators.py --rust-bin (no second cargo build there).
@@ -231,31 +232,3 @@ jobs:
           go version
           CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" go vet ./...
           CGO_LDFLAGS="-L$PWD/../../../target/debug -lcipherrep_ffi -Wl,-rpath,$PWD/../../../target/debug" GOEXPERIMENT=cgocheck2 go test -race -count=1 -v ./...
-
-  experimental-comms:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-      - name: Restore cargo registry and git cache (never target/)
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: "cargo-comms-${{ runner.os }}-${{ hashFiles('experimental/cipherrep-comms/Cargo.lock') }}"
-          restore-keys: "cargo-comms-${{ runner.os }}-"
-      - name: Format check (experimental/cipherrep-comms)
-        working-directory: experimental/cipherrep-comms
-        run: cargo fmt --all -- --check
-      - name: Clippy all features (experimental/cipherrep-comms)
-        working-directory: experimental/cipherrep-comms
-        run: cargo clippy --all-targets --all-features --locked --jobs 2 -- -D warnings
-      - name: Tests default features (experimental/cipherrep-comms)
-        working-directory: experimental/cipherrep-comms
-        run: cargo test --locked --jobs 2
-      - name: Tests all features (experimental/cipherrep-comms)
-        working-directory: experimental/cipherrep-comms
-        run: cargo test --all-features --locked --jobs 2

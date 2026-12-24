@@ -43,7 +43,7 @@ finding F5, which covers the crate-name list above.
 - No `unwrap`, `expect`, `panic` or indexing in non-test code (clippy deny in workspace lints).
 - Checked arithmetic; no wrapping. `[profile.release] overflow-checks = true`.
 - Domain crates do no I/O, read no clock, and hold no global state.
-- Third-party dependencies are recorded in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The experimental communications code is a separate workspace.
+- Third-party dependencies are recorded in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The experimental communications code is a separate workspace. The dCBOR experiment under `experimental/cipherrep-dcbor` is also separate, and nothing may depend on it.
 - Property tests use a fixed-seed NONCRYPTOGRAPHIC SplitMix64 input generator, not a crypto RNG.
 
 ## PROVISIONAL decisions (not normative, owner approval pending)

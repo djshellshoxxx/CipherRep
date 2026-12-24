@@ -339,14 +339,13 @@ class RealAndCliTests(unittest.TestCase):
     def test_real_workflows_pass(self):
         self.assertEqual(cw.check_dir(os.path.join(ROOT, ".github", "workflows")), [])
 
-    def test_real_rust_ci_includes_native_sdks_and_experimental_comms(self):
+    def test_real_rust_ci_includes_native_sdks(self):
         wf_path = os.path.join(ROOT, ".github", "workflows", "rust-ci.yml")
         with open(wf_path, encoding="utf-8") as f:
             doc = cw.parse_subset(f.read())
         self.assertIn("experimental/**", doc["on"]["push"]["paths"])
         self.assertIn("experimental/**", doc["on"]["pull_request"]["paths"])
         self.assertIn("native-sdks", doc["jobs"])
-        self.assertIn("experimental-comms", doc["jobs"])
         rust_runs = "\n".join(st.get("run", "") for st in doc["jobs"]["rust"]["steps"])
         self.assertIn("tools/test_module_boundaries.py", rust_runs)
         self.assertIn("tools/check_isolated_modules.py", rust_runs)
@@ -362,6 +361,23 @@ class RealAndCliTests(unittest.TestCase):
         self.assertIn("GOEXPERIMENT=cgocheck2", native_runs)
         self.assertIn("go test -race -count=1 -v ./...", native_runs)
         self.assertIn("-fsanitize=address,undefined", native_runs)
+
+    def test_real_experimental_ci_covers_both_isolated_workspaces(self):
+        wf_path = os.path.join(ROOT, ".github", "workflows", "experimental-ci.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            doc = cw.parse_subset(f.read())
+        for event in ("push", "pull_request"):
+            self.assertIn("experimental/**", doc["on"][event]["paths"])
+        comms = "\n".join(st.get("run", "") for st in doc["jobs"]["experimental-comms"]["steps"])
+        self.assertIn("cargo test --locked --jobs 2", comms)
+        self.assertIn("cargo test --all-features --locked --jobs 2", comms)
+        dcbor = "\n".join(st.get("run", "") for st in doc["jobs"]["experimental-dcbor"]["steps"])
+        self.assertIn("cargo test --locked --jobs 2", dcbor)
+        self.assertIn("GOPROXY=off go test -race -count=1 ./...", dcbor)
+        self.assertIn("node --test js/test/dcbor.test.mjs", dcbor)
+        self.assertIn("python3 -I harness/compare_dcbor.py", dcbor)
+        self.assertIn("python3 -I harness/fuzz_dcbor.py --cases 20000 --seed 1", dcbor)
+        self.assertIn("python3 -I compare_oracle.py", dcbor)
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:

@@ -57,12 +57,23 @@ function translate(action) {
   }
 }
 
-// JSON writes NaN and Infinity as null, which reads as an absent value. No request member is a
-// boolean, so false is refused in every place.
-const refuseNonFinite = (_key, value) => (typeof value === 'number' && !Number.isFinite(value) ? false : value);
+const OPTIONAL = ['criticalFields', 'knownCriticalFields', 'lifecycleTraces', 'readAt'];
+
+// JSON leaves out functions and members that are not own, and writes NaN, Infinity and an invalid
+// date as null. Rust reads all of these as absent and skips the check. So an optional member is
+// copied in, and the rest is sent as false: no request member is a boolean, false is refused.
+function keepMeaning(key, value) {
+  const plain = value instanceof Number ? value.valueOf() : value;
+  if (typeof plain === 'function' || typeof plain === 'symbol') return false;
+  if (typeof plain === 'number') return Number.isFinite(plain) ? plain : false;
+  if (plain === null) return this[key] === null ? null : false;
+  if (typeof plain !== 'object' || Array.isArray(plain)) return plain;
+  const left = OPTIONAL.filter((name) => name in plain && !Object.prototype.propertyIsEnumerable.call(plain, name));
+  return left.length ? { ...plain, ...Object.fromEntries(left.map((name) => [name, plain[name]])) } : plain;
+}
 
 function encode(value) {
-  try { return JSON.stringify(value, refuseNonFinite) ?? 'null'; }
+  try { return JSON.stringify(value, keepMeaning) ?? 'null'; }
   catch { throw sdkError('INVALID_INPUT', 'request cannot be represented by the binding transport'); }
 }
 

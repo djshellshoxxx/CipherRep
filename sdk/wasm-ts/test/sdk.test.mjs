@@ -872,6 +872,47 @@ describe("binding decode limits", () => {
     handle.free();
   });
 
+  it("does not drop an optional member that JSON would leave out", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const policy = loadPolicy(handle, SAMPLE_POLICY);
+    const request = {
+      version: { major: 1, minor: 0, criticalFields: [] },
+      presentedBinding: { policyId: "market-trade-v1", domainId: "marketplace.trade", suiteId: "suite-a", audienceId: "verifier-1" },
+      presentation: { issuedAt: 1000, expiresAt: 2000, snapshotTime: 1450, challengeId: "c-1" },
+      now: 1500,
+      ratings: Array(20).fill(95),
+    };
+    const run = (input) => evaluatePipeline(handle, policy, input);
+    const traces = (...events) => [{ machine: "authorization", events }];
+    const twice = traces("issued", "consumed", "consumed");
+    class Request {
+      #traces;
+      constructor(list) { Object.assign(this, request); this.#traces = list; }
+      get lifecycleTraces() { return this.#traces; }
+    }
+    assert.equal(run(request).status, "CONTINUE");
+    assert.deepEqual(run(new Request(traces("issued"))), run({ ...request, lifecycleTraces: traces("issued") }));
+    assert.equal(run(new Request(undefined)).status, "CONTINUE");
+    for (const [name, input] of Object.entries({
+      own: { ...request, lifecycleTraces: twice },
+      getter: new Request(twice),
+      inherited: Object.assign(Object.create({ lifecycleTraces: twice }), request),
+      hidden: Object.defineProperty({ ...request }, "lifecycleTraces", { value: twice }),
+    })) assert.equal(run(input).reason, "DUPLICATE_AUTHORIZATION", name);
+    for (const lifecycleTraces of [() => twice, Symbol("traces")]) {
+      assert.equal(run({ ...request, lifecycleTraces }).reason, "INVALID_ENCODING");
+    }
+
+    const message = { recordClass: "conversational_message", policy: { mode: "after_read", ttl: 1 }, sentAt: 0, now: 100, requestedAction: "evaluate" };
+    const read = Object.assign(Object.create({ readAt: 5 }), message);
+    assert.equal(evaluateRetention(handle, read).state, "expired_purge_eligible");
+    for (const readAt of [new Date("x"), new Date(5), new Number(NaN), () => 5]) {
+      assert.equal(evaluateRetention(handle, { ...message, readAt }).reason, "INVALID_ENCODING", String(readAt));
+    }
+    policy.free();
+    handle.free();
+  });
+
   it("applies the list limit before decoding diversity rows", () => {
     const handle = limited(4096, 1);
     const good = { counterpartyId: "cp-a", rating: 90, provenance: "native" };

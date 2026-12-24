@@ -1061,6 +1061,7 @@ class LifecycleReplayTests(unittest.TestCase):
                 lambda: cr.check_freshness(handle, policy, pres, 1500, (c for c in ["c-old"])),
                 lambda: cr.negotiate_version_claim(handle, cr.VersionClaim(1, 0, map(str, ["unknown"]))),
                 lambda: cr.lifecycle_replay(handle, "authorization", iter(["issued"])),
+                lambda: cr.evaluate_policy(handle, policy, iter([95] * 20)),
             ):
                 with self.subTest(call=call), self.assertRaises(cr.InvalidInputError) as ctx:
                     call()

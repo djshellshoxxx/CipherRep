@@ -142,3 +142,21 @@ test(`normal mode unchanged: ${EXPECTED_COUNT} checked, 0 findings, exit 0`, () 
   assert.equal(r.status, 0, r.stdout);
   assert.equal(r.stdout.trim(), `node: checked ${EXPECTED_COUNT} fixture(s); 0 finding(s)`);
 });
+
+test("--list excludes only the root schema from a relocated fixture tree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lm-relocated-"));
+  try {
+    mkdirSync(join(dir, "schema"));
+    writeFileSync(join(dir, "schema", "fixture-v0.1.schema.json"), '{"type":"object"}');
+    mkdirSync(join(dir, "other", "schema"), { recursive: true });
+    writeFileSync(join(dir, "other", "schema", "fixture-v0.1.schema.json"),
+      arithBody([90, 90], 90, 2, { status: "VALID" }).replace("placeholder", "nested-id"));
+    writeFileSync(join(dir, "valid.json"),
+      arithBody([90, 90], 90, 2, { status: "VALID" }).replace("placeholder", "valid-id"));
+    const r = run(["--list", "--fixtures", dir]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(lines(r.stdout), ["nested-id\tVALID\t-\t-", "valid-id\tVALID\t-\t-"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

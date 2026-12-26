@@ -466,11 +466,11 @@ const evaluators = {
   "P11-diversity-confidence": diversity,
 };
 
-function* walk(dir) {
+function* walk(dir, schema = join(dir, "schema", "fixture-v0.1.schema.json")) {
   for (const name of readdirSync(dir).sort()) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) yield* walk(p);
-    else if (name.endsWith(".json") && !p.includes(`${join("fixtures", "schema")}`)) yield p;
+    if (statSync(p).isDirectory()) yield* walk(p, schema);
+    else if (name.endsWith(".json") && p !== schema) yield p;
   }
 }
 

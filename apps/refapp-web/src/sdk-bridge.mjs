@@ -270,6 +270,11 @@ export function evaluateRetention(handle, input, { fixture_id = null } = {}) {
   });
 }
 
+export function summarizeRetainedEvidence(evaluatedEvidence) {
+  const retainedEvidenceCount = evaluatedEvidence.filter((e) => e.evidenceStatus === "RETAINED_INTACT").length;
+  return { evidencePreserved: retainedEvidenceCount === evaluatedEvidence.length, retainedEvidenceCount };
+}
+
 export function evaluate_retention({ now, messages = [], evidenceRecords = [] }) {
   const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 256 } });
   const modeMap = { AfterSend: "after_send", AfterRead: "after_read", NoExpiry: "no_expiry" };
@@ -290,7 +295,7 @@ export function evaluate_retention({ now, messages = [], evidenceRecords = [] })
       const r = sdk.evaluateRetention(handle, { recordClass: "reputation_evidence", policy: { mode: "no_expiry" }, sentAt: rec.sentAt ?? 0, readAt: null, now, requestedAction: "evaluate" });
       return { ...rec, evidenceStatus: r.status === "CONTINUE" && r.state === "retained" ? "RETAINED_INTACT" : r.reason, affectedByMessageExpiry: false };
     });
-    return buildMockEnvelope({ contract: "CR-COM-001-SANDBOX", now, messages: evaluatedMessages, evidenceRecords: evaluatedEvidence, invariant: { evidencePreserved: evaluatedEvidence.every((e) => e.evidenceStatus === "RETAINED_INTACT"), purgedMessageCount, activeMessageCount: evaluatedMessages.length - purgedMessageCount, retainedEvidenceCount: evaluatedEvidence.length } });
+    return buildMockEnvelope({ contract: "CR-COM-001-SANDBOX", now, messages: evaluatedMessages, evidenceRecords: evaluatedEvidence, invariant: { ...summarizeRetainedEvidence(evaluatedEvidence), purgedMessageCount, activeMessageCount: evaluatedMessages.length - purgedMessageCount } });
   } finally { handle_release(handle); }
 }
 

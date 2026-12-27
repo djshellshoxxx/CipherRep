@@ -456,6 +456,23 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   })()`);
   assert.ok(clockText.includes("now = 1100s"));
 
+  // Do not let the sandbox set readAt before the message's own sentAt.
+  const preSend = await evaluate(`(() => {
+    document.querySelector('[data-panel-target="panel-messaging"]').click();
+    const input = document.querySelector('#crcom-clock-input');
+    input.value = '1000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const before = !!document.querySelector('#panel-messaging [data-focus-key="read:msg-002"]');
+    input.value = '1010';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const atSend = !!document.querySelector('#panel-messaging [data-focus-key="read:msg-002"]');
+    input.value = '1100';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-panel-target="panel-conformance"]').click();
+    return { before, atSend };
+  })()`);
+  assert.deepEqual(preSend, { before: false, atSend: true });
+
   // Exercise Section B Offline Bundle Validator in Chrome
   const validBundleText = await evaluate(`(() => {
     document.querySelector('#conf-load-valid-sample').click();

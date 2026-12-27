@@ -6,6 +6,11 @@
 import { init, evaluateRetention, evaluate_retention, handle_release } from "../sdk-bridge.mjs";
 import { el, clearNode, preserveFocus, renderEnvelopeResult, intField, badge } from "../ui-components.mjs";
 
+export function canMarkMessageRead(message, now) {
+  return message?.schedule === "AfterRead" && message.readAt === null &&
+    Number.isSafeInteger(now) && now >= message.sentAt;
+}
+
 function createInitialMessages() {
   return [
     {
@@ -179,14 +184,16 @@ export function initMessagingPanel(container, announce) {
         el("h3", { text: "CR-COM-001 Separation Invariant" }),
         badge(
           `Evidence Preserved: ${envelope.invariant.retainedEvidenceCount}/${evidenceRecords.length}`,
-          "success"
+          envelope.invariant.evidencePreserved ? "success" : "danger"
         ),
         badge(`Purged Messages: ${envelope.invariant.purgedMessageCount}`, "warning"),
       ])
     );
     invariantBanner.appendChild(
       el("p", {
-        text: "Conversational message expiry (AfterSend / AfterRead) is evaluated via sdk/wasm-ts evaluateRetention() strictly on ephemeral chat payloads. Separate ReputationEvidence records remain RETAINED_INTACT.",
+        text: envelope.invariant.evidencePreserved
+          ? "Conversational expiry affects only ephemeral chat payloads. All evaluated ReputationEvidence records are RETAINED_INTACT."
+          : "Not every ReputationEvidence record was confirmed retained. Review the individual evidence statuses.",
       })
     );
 
@@ -209,13 +216,14 @@ export function initMessagingPanel(container, announce) {
         ]),
         el("p", { class: "muted", text: `Sender: ${m.sender} · sentAt=${m.sentAt}s · readAt=${m.readAt === null ? "unread" : `${m.readAt}s`} · TTL=${m.ttlSeconds}s` }),
         el("p", { text: m.bodyPreview }),
-        m.schedule === "AfterRead" && m.readAt === null
+        canMarkMessageRead(m, now)
           ? el("button", {
               type: "button",
               class: "btn btn-primary",
               "data-focus-key": `read:${m.id}`,
               text: `Mark ${m.id} Read at now=${now}s`,
               onClick: () => {
+                if (!canMarkMessageRead(messages[idx], now)) return;
                 messages[idx] = { ...messages[idx], readAt: now };
                 render();
                 announce(`Marked ${m.id} read at ${now} seconds; AfterRead countdown started`);
@@ -234,7 +242,7 @@ export function initMessagingPanel(container, announce) {
         el("div", { class: "sub-box" }, [
           el("div", { class: "card-header" }, [
             el("strong", { text: rec.evidenceId }),
-            badge(rec.evidenceStatus, "success"),
+            badge(rec.evidenceStatus, rec.evidenceStatus === "RETAINED_INTACT" ? "success" : "danger"),
           ]),
           el("p", {
             class: "mono",
@@ -259,7 +267,7 @@ export function initMessagingPanel(container, announce) {
 
   clockInput.addEventListener("input", () => {
     const val = intField(clockInput);
-    if (Number.isInteger(val) && val >= 0) {
+    if (Number.isSafeInteger(val) && val >= 0) {
       now = val;
       announceClock(render());
     }

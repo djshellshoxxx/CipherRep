@@ -22,6 +22,7 @@ import {
   evaluatePipeline,
   evaluateRetention,
   evaluate_retention,
+  summarizeRetainedEvidence,
   getAllowedLifecycleEvents,
   lifecycleApplyEvent,
   evaluateDiversity,
@@ -29,6 +30,7 @@ import {
 } from "../src/sdk-bridge.mjs";
 import { DEMO_SCENARIOS, evaluateScenario, evaluateAllScenarios, buildScenarioReport } from "../src/scenarios.mjs";
 import { runVerifierInspection, runP10Inspection } from "../src/panels/verifier.mjs";
+import { canMarkMessageRead } from "../src/panels/messaging.mjs";
 import { DIVERSITY_PRESETS, parseContributions } from "../src/panels/reputation.mjs";
 import { validateMockBundle, evaluateFixtureWithWasm } from "../src/panels/conformance.mjs";
 import { createStudioServer, STRICT_CSP, META_CSP } from "../server.mjs";
@@ -1519,4 +1521,17 @@ test("theme tokens keep 4.5:1 for text and 3:1 for control borders in all three 
     const start = studio.indexOf(`\n${selector} {`);
     assert.ok(studio.slice(start, studio.indexOf("}", start)).includes("var(--studio-control-border)"), selector);
   }
+});
+
+test("messaging presentation only counts confirmed evidence and refuses pre-send read", () => {
+  assert.deepEqual(summarizeRetainedEvidence([
+    { evidenceStatus: "RETAINED_INTACT" }, { evidenceStatus: "INVALID_ENCODING" },
+  ]), { evidencePreserved: false, retainedEvidenceCount: 1 });
+  assert.deepEqual(summarizeRetainedEvidence([{ evidenceStatus: "RETAINED_INTACT" }]),
+    { evidencePreserved: true, retainedEvidenceCount: 1 });
+  const message = { schedule: "AfterRead", sentAt: 1010, readAt: null };
+  assert.equal(canMarkMessageRead(message, 1000), false);
+  assert.equal(canMarkMessageRead(message, 1010), true);
+  assert.equal(canMarkMessageRead(message, Number.MAX_SAFE_INTEGER + 1), false);
+  assert.equal(canMarkMessageRead({ ...message, readAt: 1010 }, 1011), false);
 });

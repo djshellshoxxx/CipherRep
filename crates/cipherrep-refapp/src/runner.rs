@@ -655,9 +655,14 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     };
 
     // 3. Freshness section
-    let freshness = require_closed_obj(input_obj, "freshness", &["now", "verifier", "presentation"])?;
+    let freshness =
+        require_closed_obj(input_obj, "freshness", &["now", "verifier", "presentation"])?;
     let now = require_int(freshness, "now")?;
-    let fv = require_closed_obj(freshness, "verifier", &["max_snapshot_age", "seen_challenges"])?;
+    let fv = require_closed_obj(
+        freshness,
+        "verifier",
+        &["max_snapshot_age", "seen_challenges"],
+    )?;
     let fp = require_closed_obj(
         freshness,
         "presentation",
@@ -699,7 +704,11 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     }
 
     // 5. Arithmetic section
-    let arith = require_closed_obj(input_obj, "arithmetic", &["ratings", "threshold", "minimum_count"])?;
+    let arith = require_closed_obj(
+        input_obj,
+        "arithmetic",
+        &["ratings", "threshold", "minimum_count"],
+    )?;
     let threshold = require_int(arith, "threshold")?;
     let minimum_count = require_int(arith, "minimum_count")?;
     let Some(ratings_arr) = arith.get("ratings").and_then(StrictJson::as_array) else {
@@ -1270,7 +1279,8 @@ mod tests {
 
     #[test]
     fn pipeline_requires_closed_nested_objects() {
-        let source = include_str!("../../../tests/fixtures/pipeline/pipe-all-gates-pass-continue.json");
+        let source =
+            include_str!("../../../tests/fixtures/pipeline/pipe-all-gates-pass-continue.json");
         let fixture: serde_json::Value = serde_json::from_str(source).unwrap();
         assert!(run_pipeline_str(source).is_ok());
         assert!(run_pipeline_str(&fixture["input"].to_string()).is_ok());
@@ -1293,9 +1303,15 @@ mod tests {
                 .unwrap()
                 .as_object_mut()
                 .unwrap()
-                .insert("unused_note".to_owned(), serde_json::Value::String("note".to_owned()));
+                .insert(
+                    "unused_note".to_owned(),
+                    serde_json::Value::String("note".to_owned()),
+                );
             let result = run_pipeline_str(&changed.to_string());
-            assert!(matches!(result, Err(RefAppError::InvalidInput(_))), "{path}");
+            assert!(
+                matches!(result, Err(RefAppError::InvalidInput(_))),
+                "{path}"
+            );
         }
     }
 

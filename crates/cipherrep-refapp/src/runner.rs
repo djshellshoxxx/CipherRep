@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use cipherrep_sdk::{
     ClientConfig, ExpiryPolicy, FreshnessPresentation, LifecycleMachine, PipelineInput,
-    PipelineLifecycleTrace, PresentedBindingInput, RecordClass, ResourceLimits, RetentionInput,
-    SdkErrorCode, VecReplayStore, VerifierStatus, VersionClaim, check_policy_binding,
-    conformance_run, evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release, init,
-    load_policy, policy_release,
+    PipelineLifecycleTrace, PresentedBindingInput, RecordClass, ResourceLimits, RetentionAction,
+    RetentionInput, RetentionState, SdkErrorCode, VecReplayStore, VerifierStatus, VersionClaim,
+    check_policy_binding, conformance_run, evaluate_pipeline, evaluate_policy, evaluate_retention,
+    handle_release, init, load_policy, policy_release,
 };
 
 use crate::envelope::{
@@ -867,9 +867,20 @@ pub fn run_messaging_demo(
         ExpiryPolicy::AfterSend { ttl } => format!("after-send:{ttl}"),
         ExpiryPolicy::AfterRead { ttl } => format!("after-read:{ttl}"),
     };
+    // A message outcome says nothing about the separate evidence ledger.
     let evidence_preserved = input.record_class == RecordClass::ReputationEvidence
-        || retention.status == VerifierStatus::Continue
-        || retention.status == VerifierStatus::Invalid;
+        && match input.requested_action {
+            RetentionAction::Evaluate => {
+                retention.status == VerifierStatus::Continue
+                    && retention.state == Some(RetentionState::Retained)
+                    && retention.reason.is_none()
+            }
+            RetentionAction::Purge => {
+                retention.status == VerifierStatus::Invalid
+                    && retention.reason == Some(SdkErrorCode::PolicyMismatch)
+                    && retention.state.is_none()
+            }
+        };
 
     env.summary.insert(
         "record_class".to_owned(),

@@ -61,19 +61,25 @@ def _no_constant(name):
     raise ValueError(f"non-JSON constant {name}")
 
 
-def _reject_lone_surrogates(root):
-    stack = [root]
+# Count JSON containers, matching the Rust strict parser (127 accepted, 128 rejected).
+MAX_JSON_DEPTH = 127
+
+
+def _check_tree(root):
+    stack = [(root, 0)]
     while stack:
-        node = stack.pop()
+        node, depth = stack.pop()
+        if isinstance(node, (list, dict)) and depth >= MAX_JSON_DEPTH:
+            raise ValueError("JSON nesting depth exceeds maximum limit")
         if isinstance(node, str):
             if any(0xD800 <= ord(ch) <= 0xDFFF for ch in node):
                 raise ValueError("lone UTF-16 surrogate is not permitted in strict I-JSON")
         elif isinstance(node, list):
-            stack.extend(node)
+            stack.extend((item, depth + 1) for item in node)
         elif isinstance(node, dict):
             for k, v in node.items():
-                stack.append(k)
-                stack.append(v)
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
 
 
 def load_strict(data):
@@ -92,7 +98,7 @@ def _load_strict_text(text):
                             parse_float=_fraction_or_exponent, parse_constant=_no_constant)
     except RecursionError:
         raise ValueError("JSON nesting depth exceeds maximum limit") from None
-    _reject_lone_surrogates(parsed)
+    _check_tree(parsed)
     return parsed
 
 

@@ -39,7 +39,15 @@ export function createChallengeStore(initialIds = []) {
 
 export function init(config) {
   if (!isObj(config)) throw new SdkError("INVALID_INPUT", "INVALID_INPUT", "config must be an object");
-  return sdk.init({ ...config, knownCriticalFields: config.knownCriticalFields ?? config.knownCritical ?? ["policy-id", "audience"] });
+  // The v0 SDK allows extra metadata. Studio accepts only its own options, so a
+  // typo cannot silently select the default critical fields. Rust checks values.
+  const { knownCriticalFields, knownCritical, ...options } = config;
+  if (Object.keys(options).some((key) => !["supportedMajor", "capabilities", "limits"].includes(key)) ||
+      !isObj(options.limits) ||
+      Object.keys(options.limits).some((key) => !["maxInputBytes", "maxListLength"].includes(key))) {
+    throw new SdkError("INVALID_INPUT", "INVALID_INPUT", "invalid Studio configuration or limits");
+  }
+  return sdk.init({ ...options, knownCriticalFields: knownCriticalFields ?? knownCritical ?? ["policy-id", "audience"] });
 }
 
 export function handle_release(handle) {

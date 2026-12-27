@@ -102,6 +102,35 @@ test("sdk-bridge.mjs imports canonical sdk/wasm-ts and contains zero duplicated 
   assert.match(conformanceSrc, /\bconformanceRun\b/, "Panel 7 must delegate fixture execution to sdkBridge.conformanceRun");
 });
 
+test("Studio closes its init options while preserving the SDK and critical-field defaults", () => {
+  const config = { supportedMajor: 1, capabilities: [], limits: { maxInputBytes: 4096, maxListLength: 4 } };
+  // Standalone v0 clients still accept extra metadata, as declared in index.d.ts.
+  canonicalSdk.init({ ...config, label: "demo", limits: { ...config.limits, label: "demo" } }).free();
+  for (const invalid of [
+    { ...config, knownCriticalField: ["a"] },
+    { ...config, limits: { ...config.limits, maxBytes: 5 } },
+    { ...config, limits: null },
+    { ...config, limits: { maxInputBytes: 4096 } },
+    { ...config, knownCritical: [1] },
+  ]) {
+    assert.throws(() => handle_release(init(invalid)), (e) => e instanceof SdkError && e.code === "INVALID_INPUT");
+  }
+  for (const [fields, expected] of [
+    [{}, ["policy-id", "audience"]],
+    [{ knownCritical: ["legacy"] }, ["legacy"]],
+    [{ knownCriticalFields: null, knownCritical: ["legacy"] }, ["legacy"]],
+    [{ knownCritical: ["legacy"], knownCriticalFields: ["current"] }, ["current"]],
+  ]) {
+    const handle = init({ ...config, ...fields });
+    try {
+      assert.equal(canonicalSdk.negotiateVersion(handle, 1, 0, expected).status, "CONTINUE");
+      assert.equal(canonicalSdk.negotiateVersion(handle, 1, 0, ["other"]).reason, "UNSUPPORTED_CRITICAL_FIELD");
+    } finally {
+      handle_release(handle);
+    }
+  }
+});
+
 test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility, and 3 themes", async () => {
   const html = await readFile(join(APP_DIR, "index.html"), "utf8");
   const css = await readFile(join(APP_DIR, "styles.css"), "utf8");
@@ -876,6 +905,7 @@ test("Panel 7: offline refapp-mock-v0 bundle validator accepts genuine exports a
     crypto: "none",
     suite_id: null,
     banner: MOCK_BANNER,
+    operation: "check",
     arithmetic_gate: "PASS",
     status: null,
   };
@@ -994,6 +1024,7 @@ test("Panel 7: batch counts and summary follow cipherrep-refapp verify-bundle", 
   for (const genuine of [single, batch]) {
     const report = validateMockBundle(JSON.stringify(genuine));
     assert.equal(report.valid, true, report.violations.join("; "));
+    assert.deepEqual(report.notices, []);
   }
   const withoutCount = { ...batch };
   delete withoutCount.scenario_count;
@@ -1012,6 +1043,46 @@ test("Panel 7: batch counts and summary follow cipherrep-refapp verify-bundle", 
     const text = JSON.stringify(bundle);
     assert.equal(validateMockBundle(text).valid, false, text);
   }
+});
+
+test("Panel 7 distinguishes Studio previews from verify-bundle singles and batch entries", () => {
+  const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER };
+  const single = { ...header, operation: "check", status: null };
+  const batch = { ...header, operation: "run-scenario", scenario_count: 1, scenarios: [single] };
+  const preview = { ...header, fixture_id: "p10", pipeline_gate: "INVALID", status: "INVALID", authorizesClaim: false };
+  const local = validateMockBundle(JSON.stringify(preview));
+  assert.equal(local.valid, true);
+  assert.match(local.notices.join(), /verify-bundle rejects this shape/);
+  for (const value of [
+    { ...header, status: null }, { ...header, operation: "check" },
+    { ...single, operation: "" }, { ...single, operation: 1 }, { ...single, note: "Studio only" },
+    { ...single, pipeline_gate: "INVALID" }, { ...single, diversity_gate: "INVALID" },
+    { ...single, summary: { pipeline_gate: "INVALID" } },
+    { ...single, summary: { messages: [{ status: "ACTIVE" }] } },
+    { ...preview, operation: "check" },
+  ]) {
+    for (const doc of [value, { ...batch, scenarios: [value] }]) {
+      const result = validateMockBundle(JSON.stringify(doc));
+      assert.equal(result.valid, false, JSON.stringify(doc));
+    }
+  }
+  assert.equal(validateMockBundle({ ...batch, scenarios: [preview] }).valid, false);
+  assert.equal(validateMockBundle({ ...batch, operation: undefined }).valid, false);
+  assert.equal(validateMockBundle({ ...batch, scenario_count: 2, scenarios: [single, { envelope: preview }] }).valid, false);
+  for (const fields of [{ pipeline_gate: "CONTINUE" }, { diversity_gate: "CONTINUE" }, { lifecycle_gate: "INVALID" }]) {
+    assert.equal(validateMockBundle({ ...single, ...fields }).valid, true);
+  }
+});
+
+test("Panel 7 uses the CLI byte and nested depth limits on serialized bundles", () => {
+  const single = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER, operation: "check", status: null };
+  const text = JSON.stringify({ ...single, summary: { detail: "é" } });
+  const limit = text + " ".repeat(1024 * 1024 - Buffer.byteLength(text));
+  assert.equal(validateMockBundle(limit).valid, true);
+  assert.equal(validateMockBundle(limit + " ").valid, false);
+  const nested = (levels) => Array.from({ length: levels }).reduce((value) => ({ inner: value }), 0);
+  assert.equal(validateMockBundle(JSON.stringify({ ...single, summary: nested(32) })).valid, true);
+  assert.equal(validateMockBundle(JSON.stringify({ ...single, summary: nested(33) })).valid, false);
 });
 
 test("P10 policy-load rejection reports the SDK error code", () => {
@@ -1037,6 +1108,7 @@ test("W4-AUD-007: validateMockBundle rejects duplicate-key smuggling and all 5 n
     crypto: "none",
     suite_id: null,
     banner: MOCK_BANNER,
+    operation: "check",
     status: null,
   };
 
@@ -1167,6 +1239,7 @@ test("W4-AUD-008: every refapp-mock-v0 envelope emitted by sdk-bridge.mjs passes
       assert.equal(checkObj.valid, true, `${relPath} envelope failed validateMockBundle(obj): ${checkObj.violations.join("; ")}`);
       const checkStr = validateMockBundle(JSON.stringify(env));
       assert.equal(checkStr.valid, true, `${relPath} envelope failed validateMockBundle(json): ${checkStr.violations.join("; ")}`);
+      assert.match(checkStr.notices.join(), /verify-bundle rejects this shape/, relPath);
 
       const outcome = evaluateFixtureWithWasm(handle, profile, rawJson);
       assert.equal(outcome.match, true, `${relPath} evaluateFixtureWithWasm must still match`);
@@ -1385,7 +1458,7 @@ test("WS-07: diversity presets match their P11 fixtures and envelopes stay mock-
 });
 
 test("apps-1: the bundle validator rejects unknown keys and nested overclaims", () => {
-  const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER };
+  const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER, operation: "check", status: null };
   const forged = [
     { ...header, verified: true, result: "VALID", signature: "ok" },
     { ...header, verifier_result: "VALID" },

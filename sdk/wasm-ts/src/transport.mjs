@@ -31,7 +31,7 @@ export const ERROR_MODEL = Object.freeze([
 
 const CATEGORY_BY_CODE = new Map(ERROR_MODEL.map((e) => [e.code, e.category]));
 
-const MAX_JSON_DEPTH = 128;
+const MAX_JSON_DEPTH = 127; // Match the Rust strict parser (count containers).
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export class CipherRepError extends Error {

@@ -60,6 +60,11 @@ cargo run -q -p cipherrep-refapp -- messaging-demo --class evidence --policy no-
 cargo run -q -p cipherrep-refapp -- pseudonym-preview --domain marketplace.trade --audience verifier-1
 ```
 
+For `messaging-demo`, `summary.evidence_preserved` is true only when the mock SDK
+reports retained reputation evidence or refuses an evidence purge with
+`POLICY_MISMATCH`. A false value means this invocation did not confirm preservation.
+Conversational messages always report false because they do not evaluate evidence.
+
 ### Try your own policy and ratings (`check`, `pipeline`)
 
 Run these from the repository root. The data is synthetic.

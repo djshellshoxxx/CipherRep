@@ -38,6 +38,13 @@ CHROME_BIN=google-chrome node --test apps/refapp-web/tests/browser-wasm.test.mjs
 6. **Demo Scenarios Runner (`DS-001`..`DS-025`) & JSON Export** — Executes all 25 scenarios from [`docs/reference-app/demo-scenarios.md`](../../docs/reference-app/demo-scenarios.md) with filtering and client-side `Blob` JSON export. The export is the batch shape of `cipherrep-refapp run-scenario --all --json`, so `verify-bundle` accepts it; Studio-only detail sits in each entry's `summary`. Reports exported by earlier builds wrapped each envelope: `verify-bundle` rejects them, Panel 7 still checks them and says so, and re-exporting replaces them. The on-screen JSON previews are not bundles.
 7. **Conformance Fixture Explorer & Offline Bundle Validator** — Fetches the local studio server's read-only fixture catalog (`GET /api/fixtures` and `GET /api/fixture/<profile>/<filename>.json`), filters by profile or fixture ID, runs single fixtures or filtered suites live through `sdkBridge.conformanceRun` in Rust/WASM with exact Expected vs Actual `(status, reason, final_state)` verification (the Actual column prints the mapped gate) and execution latency, and provides an offline `refapp-mock-v0` JSON bundle validator that accepts only known envelope keys and enforces anti-overclaim invariants fail-closed.
 
+Panel 7 checks serialized bundles up to 1 MiB. A bundle needs a nonempty
+`operation`, an explicit `status` on each single envelope, and only the CLI's
+allowed keys and gate values. A Studio preview or legacy report gets a warning
+even when its mock claims pass the local checks. Export from Panel 6 to obtain
+the format accepted by `cipherrep-refapp verify-bundle`. These checks establish
+format and mock labeling only.
+
 ## Accessibility, Keyboard Shortcuts & Theme Modes
 
 - **Themes**: **CDL Dark** (default), **Accessible Light**, and **High Contrast** (`data-theme` attribute, persisted in `sessionStorage` only when available, zero tracking).

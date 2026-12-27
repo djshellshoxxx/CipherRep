@@ -382,6 +382,7 @@ fn messaging_demo_enforces_cr_com_001_evidence_preservation_and_disclosures() {
     assert_eq!(conv_purge.status, None);
     assert_eq!(conv_purge.lifecycle_gate.as_deref(), Some("CONTINUE"));
     assert_eq!(conv_purge.final_state.as_deref(), Some("purged"));
+    assert_eq!(conv_purge.summary["evidence_preserved"], false);
     assert!(
         conv_purge
             .disclosures
@@ -406,6 +407,56 @@ fn messaging_demo_enforces_cr_com_001_evidence_preservation_and_disclosures() {
     assert_eq!(ev_purge.lifecycle_gate.as_deref(), Some("INVALID"));
     assert_eq!(ev_purge.reason.as_deref(), Some("POLICY_MISMATCH"));
     assert_eq!(ev_purge.summary["evidence_preserved"], true);
+}
+
+#[test]
+fn messaging_demo_confirms_only_evaluated_evidence_or_a_refused_purge() {
+    let input = RetentionInput {
+        record_class: RecordClass::ReputationEvidence,
+        policy: ExpiryPolicy::NoExpiry,
+        sent_at: 1000,
+        read_at: None,
+        now: 1000,
+        requested_action: RetentionAction::Evaluate,
+    };
+    let retained = run_messaging_demo(input, "inspect").unwrap();
+    assert_eq!(retained.final_state.as_deref(), Some("retained"));
+    assert_eq!(retained.summary["evidence_preserved"], true);
+
+    let message = run_messaging_demo(
+        RetentionInput {
+            record_class: RecordClass::ConversationalMessage,
+            ..input
+        },
+        "inspect",
+    )
+    .unwrap();
+    assert_eq!(message.final_state.as_deref(), Some("retained"));
+    assert_eq!(message.summary["evidence_preserved"], false);
+
+    // A rejected expiry policy is not a purge refusal or a retention confirmation.
+    let rejected = run_messaging_demo(
+        RetentionInput {
+            policy: ExpiryPolicy::AfterSend { ttl: 60 },
+            ..input
+        },
+        "inspect",
+    )
+    .unwrap();
+    assert_eq!(rejected.reason.as_deref(), Some("POLICY_MISMATCH"));
+    assert_eq!(rejected.summary["evidence_preserved"], false);
+
+    let malformed = run_messaging_demo(
+        RetentionInput {
+            now: input.sent_at - 1,
+            requested_action: RetentionAction::Purge,
+            ..input
+        },
+        "purge",
+    )
+    .unwrap();
+    assert_eq!(malformed.reason.as_deref(), Some("INVALID_ENCODING"));
+    assert_eq!(malformed.summary["evidence_preserved"], false);
 }
 
 #[test]

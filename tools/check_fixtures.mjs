@@ -24,7 +24,7 @@ const WS = /[ \t\n\r]*/y;
 const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
 const NUM = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
 
-const MAX_JSON_DEPTH = 128;
+const MAX_JSON_DEPTH = 127; // Match the Rust strict parser (count containers).
 
 function hasLoneSurrogate(str) {
   for (let idx = 0; idx < str.length; idx++) {

@@ -153,12 +153,19 @@ class Runner:
                 found = re.search(r"^VmHWM:\s+(\d+) kB$", status, re.M)
                 if found:
                     self.peak_rss_kib[name] = max(self.peak_rss_kib[name], int(found[1]))
-                process.stdin.close()
             except OSError:
                 pass  # not Linux, or the tool is gone: the batch run reports crashes
             finally:
-                process.wait()
-                timer.cancel()
+                # Deliver EOF even when RSS sampling is unavailable. Otherwise a
+                # normal line tool waits for more input until the timeout kills it.
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass  # the child may already have closed its end of the pipe
+                try:
+                    process.wait()
+                finally:
+                    timer.cancel()
 
 
 def build_commands(args):

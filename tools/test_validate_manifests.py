@@ -139,6 +139,21 @@ class ValidateManifestsTests(unittest.TestCase):
         shutil.copy2(self.root / "sdk/c/cipherrep.module.json", self.root / "sdk/evm/cipherrep.module.json")
         self._assert_finding("not a known SDK package directory")
 
+    def test_target_dependency_inventory_mismatch(self):
+        path = self.root / "crates/cipherrep-types/Cargo.toml"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write('\n[target."cfg(windows)".dev-dependencies]\nexample-test = "1"\n')
+        self._assert_finding("dependencies.external")
+
+    def test_workspace_inherited_dependency_inventory_mismatch(self):
+        workspace = self.root / "Cargo.toml"
+        with workspace.open("a", encoding="utf-8") as stream:
+            stream.write('\n[workspace.dependencies]\nexample-test = "1"\n')
+        path = self.root / "crates/cipherrep-types/Cargo.toml"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write('\n[dev-dependencies]\nexample-test = { workspace = true }\n')
+        self._assert_finding("dependencies.external")
+
     def test_cli_exit_codes(self):
         ok = subprocess.run(
             [sys.executable, "-I", str(TOOLS / "validate_manifests.py"), "--root", str(self.root)],
@@ -152,6 +167,41 @@ class ValidateManifestsTests(unittest.TestCase):
         )
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("FINDING:", bad.stdout)
+
+
+class DependencyInventoryTests(unittest.TestCase):
+    def test_target_and_inherited_dependencies(self):
+        cargo = {"dependencies": {"base": {"workspace": True}},
+                 "target": {"cfg(windows)": {"build-dependencies": {"target-only": "1.2"},
+                                              "dev-dependencies": {"helper": {"workspace": True}}}}}
+        findings = []
+        workspace, external = vm._extract_cargo_deps(
+            cargo, {"base": {"version": "2"}, "helper": {"path": "crates/helper"}}, "Cargo.toml", findings)
+        self.assertEqual(findings, [])
+        self.assertEqual(workspace, {"helper"})
+        self.assertEqual(external, {("base", "2", "runtime"), ("target-only", "1.2", "build")})
+
+    def test_unrepresentable_sources_reported(self):
+        findings = []
+        _, external = vm._extract_cargo_deps(
+            {"dependencies": {"unknown": {"workspace": True}, "unversioned": {},
+                              "git-source": {"git": "https://example.invalid/dummy", "version": "1"}}},
+            {}, "Cargo.toml", findings)
+        self.assertEqual(external, set())
+        self.assertEqual(len(findings), 3)
+
+    def test_fixture_path_must_exist(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = {"publicInterfaces": [], "package": {"artifacts": []},
+                        "consumerExample": None, "test": {"fixturesPath": "vectors"}}
+            findings = []
+            vm.check_paths_exist(manifest, root, "manifest", findings)
+            self.assertTrue(any("test.fixturesPath" in f for f in findings))
+            (root / "vectors").mkdir()
+            findings = []
+            vm.check_paths_exist(manifest, root, "manifest", findings)
+            self.assertEqual(findings, [])
 
 
 if __name__ == "__main__":

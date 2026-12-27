@@ -212,20 +212,33 @@ def _resolve_workspace_field(pkg, ws_pkg, field):
     return val
 
 
-def _extract_cargo_deps(cargo_doc):
+def _extract_cargo_deps(cargo_doc, workspace_deps, rel, findings):
     ws_deps = set()
     ext_deps = set()
-    for section, kind in (("dependencies", "runtime"), ("build-dependencies", "build"), ("dev-dependencies", "dev")):
-        table = cargo_doc.get(section, {})
-        if not isinstance(table, dict):
-            continue
-        for name, spec in table.items():
-            if isinstance(spec, dict) and "path" in spec:
-                ws_deps.add(name)
-            elif isinstance(spec, str):
-                ext_deps.add((name, spec, kind))
-            elif isinstance(spec, dict) and "version" in spec:
-                ext_deps.add((name, spec["version"], kind))
+    targets = cargo_doc.get("target", {})
+    if not isinstance(targets, dict) or any(not isinstance(v, dict) for v in targets.values()):
+        findings.append(f"{rel}: invalid target dependency tables")
+        targets = {}
+    sections = [cargo_doc, *targets.values()]
+    for scope in sections:
+        for section, kind in (("dependencies", "runtime"), ("build-dependencies", "build"), ("dev-dependencies", "dev")):
+            table = scope.get(section, {})
+            if not isinstance(table, dict):
+                findings.append(f"{rel}: invalid {section} table")
+                continue
+            for name, spec in table.items():
+                if isinstance(spec, dict) and spec.get("workspace") is True:
+                    spec = workspace_deps.get(name)
+                if isinstance(spec, dict) and "git" in spec:
+                    findings.append(f"{rel}: {kind} dependency {name!r} uses an unsupported git source")
+                elif isinstance(spec, dict) and "path" in spec:
+                    ws_deps.add(name)
+                elif isinstance(spec, str):
+                    ext_deps.add((name, spec, kind))
+                elif isinstance(spec, dict) and isinstance(spec.get("version"), str):
+                    ext_deps.add((name, spec["version"], kind))
+                else:
+                    findings.append(f"{rel}: {kind} dependency {name!r} has no supported source or version")
     return ws_deps, ext_deps
 
 
@@ -244,6 +257,12 @@ def check_paths_exist(manifest, mdir, rel, findings):
         if not target.is_relative_to(mdir.resolve()) or not target.is_file():
             findings.append(f"{rel}: consumerExample {ce!r} does not exist inside {mdir.name}")
 
+    fixtures = manifest["test"].get("fixturesPath")
+    if fixtures is not None:
+        target = (mdir / fixtures).resolve()
+        if not target.is_relative_to(mdir.resolve()) or not target.exists():
+            findings.append(f"{rel}: test.fixturesPath {fixtures!r} does not exist inside {mdir.name}")
+
 
 def check_workspace_crates(root, schema, findings):
     layers_path = root / LAYERS_REL
@@ -257,6 +276,7 @@ def check_workspace_crates(root, schema, findings):
         findings.append(f"Cargo.toml: unreadable TOML: {exc}")
         return 0
     ws_pkg = ws_cargo.get("workspace", {}).get("package", {})
+    workspace_deps = ws_cargo.get("workspace", {}).get("dependencies", {})
 
     crate_dirs = sorted(p.parent for p in (root / "crates").glob("*/Cargo.toml"))
     seen_ids = set()
@@ -306,7 +326,7 @@ def check_workspace_crates(root, schema, findings):
         elif cid not in layer_map:
             findings.append(f"{mrel}: crate {cid!r} missing from crates/layers.json")
 
-        ws_deps, ext_deps = _extract_cargo_deps(cdoc)
+        ws_deps, ext_deps = _extract_cargo_deps(cdoc, workspace_deps, cargo_rel, findings)
         got_ws = set(doc["dependencies"]["workspace"])
         if got_ws != ws_deps:
             findings.append(f"{mrel}: dependencies.workspace {sorted(got_ws)} != Cargo.toml {sorted(ws_deps)}")

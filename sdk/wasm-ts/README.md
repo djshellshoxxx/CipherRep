@@ -71,6 +71,11 @@ configuration, storage, or environment. The loader reports
 `CAPABILITY_UNAVAILABLE` when artifacts are missing or corrupt, with the loader's
 own error as `cause`; calling `init` before loading fails with the same code. The core operation API stays synchronous.
 
+The v0 SDK ignores extra configuration members. Omitting `knownCriticalFields`
+sets it to an empty list, so check its spelling when using untyped JavaScript.
+The Reference Studio bridge rejects unknown configuration and limit names. It
+accepts `knownCritical` as a local alias and defaults to `["policy-id", "audience"]`.
+
 Raw policy and fixture JSON is passed to Rust unchanged so duplicate keys,
 negative zero, unsafe integers, float notation and malformed UTF-8 retain their
 strict-parser meaning. `transport.mjs` retains the public strict JSON utility and

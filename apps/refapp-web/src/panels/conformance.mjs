@@ -34,12 +34,14 @@ const ALLOWED_NON_PASSING_STATUSES = new Set([
   "INDETERMINATE",
 ]);
 
-// Closed key sets. The first group of each mirrors crates/cipherrep-refapp/src/envelope.rs;
-// the rest are keys that only the studio emits.
+// Exported bundles use the closed key sets from crates/cipherrep-refapp/src/envelope.rs.
 const ENVELOPE_KEYS = new Set([
   "schema", "mode", "crypto", "suite_id", "banner", "operation", "scenario_id", "fixture_id", "profile",
   "status", "reason", "arithmetic_gate", "lifecycle_gate", "pipeline_gate", "diversity_gate", "final_state",
   "gap", "blocking_decisions", "gate_pending", "checks_passed", "provisional_notice", "disclosures", "summary",
+]);
+const STUDIO_KEYS = new Set([
+  ...ENVELOPE_KEYS,
   "gate", "policy_gate", "freshness_gate", "policyId", "checksPassed", "authorizesClaim", "accepted",
   "reasonCode", "nextState", "idempotentReplay", "sdk_error_alias", "rejected_at_state", "rejected_event",
   "blocked", "blockedBy", "note", "suggested_status", "suggested_reason", "sdk_gate_result", "contract",
@@ -59,24 +61,29 @@ const SANDBOX_MESSAGE_STATUSES = new Set([
 
 const GATE_ENUMS = Object.freeze({
   arithmetic_gate: new Set(["PASS", "FAIL"]),
-  diversity_gate: new Set(["CONTINUE", "INVALID"]),
-  pipeline_gate: new Set(["CONTINUE", "INVALID"]),
+  diversity_gate: new Set(["CONTINUE"]),
+  pipeline_gate: new Set(["CONTINUE"]),
   lifecycle_gate: new Set(["CONTINUE", "INVALID"]),
   policy_gate: new Set(["CONTINUE", "INVALID"]),
   freshness_gate: new Set(["CONTINUE", "INVALID"]),
   gate: new Set(["CONTINUE", "INVALID"]),
 });
 const GENERIC_GATE_VALUES = new Set(["PASS", "FAIL", "CONTINUE", "INVALID"]);
-const MAX_WALK_DEPTH = 64;
+const MAX_WALK_DEPTH = 32;
+const MAX_BUNDLE_BYTES = 1024 * 1024;
+
+const STUDIO_PREVIEW_NOTICE =
+  "Studio preview only. cipherrep-refapp verify-bundle rejects this shape. Use the Panel 6 export for a bundle.";
 
 const LEGACY_REPORT_NOTICE =
   "Report from an earlier Studio build: cipherrep-refapp verify-bundle rejects this shape. Export it again from Panel 6.";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-function validateGateFields(obj, pathLabel, violations) {
+function validateGateFields(obj, pathLabel, violations, studio = false) {
   for (const [key, val] of Object.entries(obj)) {
     if (key === "gate" || key.endsWith("_gate")) {
+      if (studio && (key === "pipeline_gate" || key === "diversity_gate") && val === "INVALID") continue;
       const allowed = Object.hasOwn(GATE_ENUMS, key) ? GATE_ENUMS[key] : GENERIC_GATE_VALUES;
       if (val === "VALID" || typeof val !== "string" || !allowed.has(val)) {
         violations.push(
@@ -93,7 +100,7 @@ function validateKeys(obj, allowed, pathLabel, violations) {
   }
 }
 
-function validateEnvelopeObject(obj, pathLabel, violations, allowedKeys = ENVELOPE_KEYS) {
+function validateEnvelopeObject(obj, pathLabel, violations, { batch = false, studio = false } = {}) {
   if (!isPlainObject(obj)) {
     violations.push(`${pathLabel} must be a JSON object.`);
     return;
@@ -126,7 +133,14 @@ function validateEnvelopeObject(obj, pathLabel, violations, allowedKeys = ENVELO
     );
   }
 
-  if (Object.hasOwn(obj, "status") && obj.status !== null && obj.status !== undefined) {
+  if ((!studio || Object.hasOwn(obj, "operation")) &&
+      (typeof obj.operation !== "string" || obj.operation.length === 0)) {
+    violations.push(`${pathLabel}.operation must be a non-empty string.`);
+  }
+  if (!studio && !batch && !Object.hasOwn(obj, "status")) {
+    violations.push(`${pathLabel}.status must be explicitly present.`);
+  }
+  if (Object.hasOwn(obj, "status") && obj.status !== null) {
     if (obj.status === "VALID" || obj.status === "CONTINUE") {
       violations.push(
         `${pathLabel}.status must NEVER be "${obj.status}" in refapp-mock-v0 (illegal overclaim).`
@@ -146,18 +160,18 @@ function validateEnvelopeObject(obj, pathLabel, violations, allowedKeys = ENVELO
     violations.push(`${pathLabel}.summary must be a JSON object.`);
   }
 
-  validateKeys(obj, allowedKeys, pathLabel, violations);
-  validateGateFields(obj, pathLabel, violations);
+  validateKeys(obj, batch ? BATCH_KEYS : studio ? STUDIO_KEYS : ENVELOPE_KEYS, pathLabel, violations);
+  validateGateFields(obj, pathLabel, violations, studio);
 }
 
-function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
+function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0, studio = false) {
   if (depth > MAX_WALK_DEPTH) {
     violations.push(`${pathLabel} exceeds maximum nesting depth (${MAX_WALK_DEPTH}).`);
     return;
   }
   if (Array.isArray(node)) {
     for (let idx = 0; idx < node.length; idx++) {
-      scanNestedAntiOverclaim(node[idx], `${pathLabel}[${idx}]`, violations, depth + 1);
+      scanNestedAntiOverclaim(node[idx], `${pathLabel}[${idx}]`, violations, depth + 1, studio);
     }
     return;
   }
@@ -176,7 +190,7 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
       );
     } else if (
       !ALLOWED_NON_PASSING_STATUSES.has(node.status) &&
-      !(/\.messages\[\d+\]$/.test(pathLabel) && SANDBOX_MESSAGE_STATUSES.has(node.status))
+      !(studio && /\.messages\[\d+\]$/.test(pathLabel) && SANDBOX_MESSAGE_STATUSES.has(node.status))
     ) {
       violations.push(
         `${pathLabel}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE (got ${JSON.stringify(node.status)}).`
@@ -197,21 +211,21 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0) {
     violations.push(`${pathLabel}.suite_id must be null in Stage R-B mock mode.`);
   }
 
-  validateGateFields(node, pathLabel, violations);
+  validateGateFields(node, pathLabel, violations, studio);
 
   for (const [key, val] of Object.entries(node)) {
     if (key === "envelope") {
-      validateEnvelopeObject(val, `${pathLabel}.envelope`, violations);
+      validateEnvelopeObject(val, `${pathLabel}.envelope`, violations, { studio });
       if (isPlainObject(val)) {
         for (const [ek, ev] of Object.entries(val)) {
-          scanNestedAntiOverclaim(ev, `${pathLabel}.envelope.${ek}`, violations, depth + 2);
+          scanNestedAntiOverclaim(ev, `${pathLabel}.envelope.${ek}`, violations, depth + 2, studio);
         }
       } else {
-        scanNestedAntiOverclaim(val, `${pathLabel}.envelope`, violations, depth + 1);
+        scanNestedAntiOverclaim(val, `${pathLabel}.envelope`, violations, depth + 1, studio);
       }
       continue;
     }
-    scanNestedAntiOverclaim(val, `${pathLabel}.${key}`, violations, depth + 1);
+    scanNestedAntiOverclaim(val, `${pathLabel}.${key}`, violations, depth + 1, studio);
   }
 }
 
@@ -232,8 +246,8 @@ function validateBatchCounts(doc, violations) {
 /**
  * Offline fail-closed validator for refapp-mock-v0 JSON bundles
  * (supports Web Studio exported reports, cipherrep-refapp --json --out batches, and single envelopes).
- * Reports from earlier Studio builds wrapped each envelope; they are still checked, and `notices`
- * says that verify-bundle rejects them.
+ * A valid result with notices is a Studio-only preview or legacy report. Only the
+ * anti-overclaim checks passed for those shapes. Neither is a CLI bundle.
  */
 export function validateMockBundle(input) {
   let doc = input;
@@ -249,6 +263,9 @@ export function validateMockBundle(input) {
       };
     }
     try {
+      if (input.length > MAX_BUNDLE_BYTES || new TextEncoder().encode(input).length > MAX_BUNDLE_BYTES) {
+        throw new Error("Bundle exceeds the 1 MiB verify-bundle limit.");
+      }
       doc = parseStrictIJson(input);
     } catch (err) {
       return {
@@ -256,7 +273,7 @@ export function validateMockBundle(input) {
         schema: null,
         mode: null,
         envelopeCount: 0,
-        violations: [`Invalid strict I-JSON syntax: ${err.message}`],
+        violations: [`Invalid bundle input: ${err.message}`],
         notices: [],
       };
     }
@@ -275,9 +292,15 @@ export function validateMockBundle(input) {
 
   const violations = [];
   let envelopeCount = 1;
-  validateEnvelopeObject(doc, "root", violations, Object.hasOwn(doc, "scenarios") ? BATCH_KEYS : ENVELOPE_KEYS);
+  // buildMockEnvelope always includes fixture_id and omits operation. Never
+  // reinterpret an operation-bearing export or a mixed batch as a preview.
+  const batch = Object.hasOwn(doc, "scenarios");
+  const preview = !batch && !Object.hasOwn(doc, "operation") && Object.hasOwn(doc, "fixture_id");
+  const legacy = batch && Array.isArray(doc.scenarios) && doc.scenarios.length > 0 &&
+    doc.scenarios.every((item) => isPlainObject(item) && Object.hasOwn(item, "envelope") && !Object.hasOwn(item, "schema"));
+  validateEnvelopeObject(doc, "root", violations, { batch, studio: preview || legacy });
 
-  if (Object.hasOwn(doc, "scenarios") && doc.scenarios !== undefined) {
+  if (batch) {
     if (!Array.isArray(doc.scenarios) || doc.scenarios.length === 0) {
       violations.push("root.scenarios must be a non-empty array when present.");
     } else {
@@ -289,53 +312,20 @@ export function validateMockBundle(input) {
           violations.push(`${itemPath} must be a JSON object.`);
           return;
         }
-        const hasEnvelope = Object.hasOwn(item, "envelope");
-        const hasSchema = Object.hasOwn(item, "schema");
-        if (hasEnvelope) {
-          validateEnvelopeObject(item.envelope, `${itemPath}.envelope`, violations);
-        }
-        if (hasSchema || !hasEnvelope) {
-          validateEnvelopeObject(item, itemPath, violations);
-        } else {
+        if (legacy) {
           validateKeys(item, WRAPPER_KEYS, itemPath, violations);
-        }
-        if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
-          violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);
-        }
-        if (Object.hasOwn(item, "crypto") && item.crypto !== "none") {
-          violations.push(`${itemPath}.crypto must equal "none" (got ${JSON.stringify(item.crypto)}).`);
-        }
-        if (Object.hasOwn(item, "suite_id") && item.suite_id !== null) {
-          violations.push(`${itemPath}.suite_id must be null in Stage R-B mock mode.`);
-        }
-        if (Object.hasOwn(item, "status") && item.status !== null && item.status !== undefined) {
-          if (item.status === "VALID" || item.status === "CONTINUE") {
-            violations.push(
-              `${itemPath}.status must NEVER be "${item.status}" in refapp-mock-v0.`
-            );
-          } else if (typeof item.status !== "string" || !ALLOWED_NON_PASSING_STATUSES.has(item.status)) {
-            violations.push(
-              `${itemPath}.status must be null or one of INVALID/UNSUPPORTED/STALE/INDETERMINATE.`
-            );
-          }
-        }
-        validateGateFields(item, itemPath, violations);
-        for (const [k, v] of Object.entries(item)) {
-          if (k === "envelope") {
-            if (isPlainObject(v)) {
-              for (const [ek, ev] of Object.entries(v)) {
-                scanNestedAntiOverclaim(ev, `${itemPath}.envelope.${ek}`, violations, 2);
-              }
-            }
-          } else {
-            scanNestedAntiOverclaim(v, `${itemPath}.${k}`, violations, 1);
+          scanNestedAntiOverclaim(item, itemPath, violations, 0, true);
+        } else {
+          validateEnvelopeObject(item, itemPath, violations);
+          for (const [key, value] of Object.entries(item)) {
+            scanNestedAntiOverclaim(value, `${itemPath}.${key}`, violations);
           }
         }
       });
     }
   }
 
-  if (Object.hasOwn(doc, "results") && doc.results !== undefined) {
+  if (preview && Object.hasOwn(doc, "results")) {
     if (!Array.isArray(doc.results) || doc.results.length === 0) {
       violations.push("root.results must be a non-empty array when present.");
     } else {
@@ -347,21 +337,21 @@ export function validateMockBundle(input) {
           return;
         }
         if (Object.hasOwn(item, "schema")) {
-          validateEnvelopeObject(item, itemPath, violations);
+          validateEnvelopeObject(item, itemPath, violations, { studio: true });
         } else {
-          validateKeys(item, new Set([...ENVELOPE_KEYS, ...WRAPPER_KEYS]), itemPath, violations);
+          validateKeys(item, new Set([...STUDIO_KEYS, ...WRAPPER_KEYS]), itemPath, violations);
         }
         if (Object.hasOwn(item, "mode") && item.mode !== "MOCK") {
           violations.push(`${itemPath}.mode must equal "MOCK" (got ${JSON.stringify(item.mode)}).`);
         }
-        scanNestedAntiOverclaim(item, itemPath, violations, 1);
+        scanNestedAntiOverclaim(item, itemPath, violations, 0, true);
       });
     }
   }
 
   for (const [key, val] of Object.entries(doc)) {
     if (key === "scenarios" || key === "results") continue;
-    scanNestedAntiOverclaim(val, `root.${key}`, violations, 1);
+    scanNestedAntiOverclaim(val, `root.${key}`, violations, 0, preview);
   }
 
   return {
@@ -370,9 +360,7 @@ export function validateMockBundle(input) {
     mode: typeof doc.mode === "string" ? doc.mode : null,
     envelopeCount,
     violations,
-    notices: Array.isArray(doc.scenarios) && doc.scenarios.some((item) => isPlainObject(item) && Object.hasOwn(item, "envelope"))
-      ? [LEGACY_REPORT_NOTICE]
-      : [],
+    notices: legacy ? [LEGACY_REPORT_NOTICE] : preview ? [STUDIO_PREVIEW_NOTICE] : [],
   };
 }
 
@@ -431,26 +419,26 @@ export function initBundleValidator(container, announce, { canLoadValidSample = 
   function renderBundleValidation(rawText) {
     clearNode(bundleResultBox);
     const report = validateMockBundle(rawText);
-    const legacy = report.valid && report.notices.length > 0;
+    const studioOnly = report.valid && report.notices.length > 0;
 
     bundleResultBox.appendChild(
       el("div", { class: "result-header" }, [
         el("strong", { text: "Offline Anti-Overclaim Validation Report" }),
         el("div", { class: "badge-row" }, [
           badge(
-            legacy
-              ? "LEGACY STUDIO REPORT"
+            studioOnly
+              ? report.notices.includes(LEGACY_REPORT_NOTICE) ? "LEGACY STUDIO REPORT" : "STUDIO PREVIEW ONLY"
               : report.valid
                 ? "VALID refapp-mock-v0 BUNDLE"
                 : `REJECTED (${report.violations.length} violation${report.violations.length === 1 ? "" : "s"})`,
-            legacy ? "warning" : report.valid ? "success" : "danger"
+            studioOnly ? "warning" : report.valid ? "success" : "danger"
           ),
           badge(`Envelopes checked: ${report.envelopeCount}`, "info"),
         ]),
       ])
     );
 
-    for (const notice of legacy ? report.notices : []) {
+    for (const notice of studioOnly ? report.notices : []) {
       bundleResultBox.appendChild(el("div", { class: "callout callout-warning", text: notice }));
     }
 
@@ -462,8 +450,8 @@ export function initBundleValidator(container, announce, { canLoadValidSample = 
         })
       );
       announce(
-        legacy
-          ? `Anti-overclaim checks passed. ${LEGACY_REPORT_NOTICE}`
+        studioOnly
+          ? `Anti-overclaim checks passed. ${report.notices.join(" ")}`
           : "Bundle validation passed all refapp-mock-v0 anti-overclaim invariants"
       );
     } else {

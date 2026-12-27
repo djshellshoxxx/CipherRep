@@ -161,7 +161,7 @@ pub fn render(v: &Verdict) -> String {
     )
 }
 
-/// Run every `*.json` fixture under `dir` (skipping `schema/` directories).
+/// Run every `*.json` fixture under `dir` except the root fixture schema.
 ///
 /// # Errors
 /// Returns [`RunError`] if `dir` is not a directory or a directory or file cannot be read.
@@ -184,8 +184,8 @@ pub fn run(dir: &Path, opts: &RunOptions) -> Result<Report, RunError> {
         }
     }
     for (rel, path) in files {
-        let text = fs::read_to_string(&path).map_err(|e| io_err(&path, &e))?;
-        if let Some(result) = check_text(&rel, &text, opts.profiles.as_deref()) {
+        let bytes = fs::read(&path).map_err(|e| io_err(&path, &e))?;
+        if let Some(result) = check_bytes(&rel, &bytes, opts.profiles.as_deref()) {
             report.results.push(result);
         }
     }
@@ -211,11 +211,12 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<
         let path = entry.path();
         let file_type = entry.file_type().map_err(|e| io_err(&path, &e))?;
         if file_type.is_dir() {
-            if path.file_name().and_then(|n| n.to_str()) == Some("schema") {
-                continue;
-            }
             collect(root, &path, out)?;
         } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            // Match the Node and Python runners even for relocated fixture trees.
+            if path.strip_prefix(root).ok() == Some(Path::new("schema/fixture-v0.1.schema.json")) {
+                continue;
+            }
             let rel = path
                 .strip_prefix(root)
                 .map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
@@ -233,12 +234,20 @@ fn str_field(doc: &Json, key: &str) -> Option<String> {
 }
 
 /// Returns `None` when the fixture is outside the profile filter.
-fn check_text(rel: &str, text: &str, filter: Option<&[String]>) -> Option<FixtureResult> {
+fn check_bytes(rel: &str, bytes: &[u8], filter: Option<&[String]>) -> Option<FixtureResult> {
     let mut result = FixtureResult {
         rel: rel.to_owned(),
         fixture_id: None,
         verdict: None,
         findings: Vec::new(),
+    };
+    // Bad bytes are a per-file finding, even under a profile filter. Only
+    // filesystem errors should abort the entire run.
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        result
+            .findings
+            .push("strict parse failed: invalid UTF-8".to_owned());
+        return Some(result);
     };
     let doc = match parse_strict(text) {
         Ok(d) => d,

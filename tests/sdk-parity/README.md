@@ -25,6 +25,11 @@ A runner fails on an unknown op or member, and unless the cases it ran plus thos
 
 These values follow from the documented rules, not from running a binding.
 
+- **Version precedence** ([P06](../../spec/versioning-and-compatibility.md)). A client supporting major 1 rejects both 0 and 2 with `UNSUPPORTED_VERSION`, even with an unknown critical field or a mismatched audience. On major 1, minor 9 passes with both known fields in reverse order. Inserting one unknown field between them gives `UNSUPPORTED_CRITICAL_FIELD`.
+- **Freshness precedence** ([P02](../../spec/verifier-outcomes.md)). At tick 1500 a seen challenge cannot mask expiry at 1500, on its own or in the pipeline. With expiry at 2000 and maximum age 100, snapshot tick 1400 reaches the replay check. Tick 1399 instead gives `STALE_SNAPSHOT`.
+- **Terminal states** ([P05](../../spec/schemas/registry/state-machines.v0.json)). Consuming an expired authorization or including a superseded contribution has no legal edge. Replaying a trace that tries to consume or include again after revocation gives `INVALID_TRANSITION` with no final state.
+- **Capability boundaries**. The `mock` capability grants no cryptographic operations. Presentation verification and credential validation still return `CAPABILITY_UNAVAILABLE` with D3 and D4. The undecided snapshot and presentation machines return the same error with B15, including after valid traces in a pipeline.
+
 - `diversity-distinct-thresholds`: the per-counterparty counts are 5, 4, 2, 1 and 1, so U = 5 and T = 13. With `repeatK` 4, two counterparties repeat (R = 2). With `perCounterpartyCap` 3, D = 3+3+2+1+1 = 10. The minima 5, 2, 10 and 13 equal U, R, D and T, so the case passes exactly at every bound (`spec/relationship-diversity-confidence.md`). All six policy values differ, and swapping any two changes the verdict or a metric.
 - `retention-after-read-before-deadline`: `after_read` expires at `now >= readAt + ttl` = 1101, so at 1100 the message is retained. Under `after_send` the deadline would be `sentAt + ttl` = 1100 and it would be expired.
 - `diversity-legacy`, `diversity-external`, `diversity-wrapped`: only `native` ratings are eligible (`spec/native-issuance-policy.md`), so one other label gives `INVALID / INVALID_ELIGIBILITY` with zeroed metrics. Read as `native`, the same rows would pass.

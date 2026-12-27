@@ -75,6 +75,8 @@ def check_negative():
 # Generated at runtime, not committed: tools/validate_docs.py requires every *.json to be UTF-8,
 # so a committed invalid-UTF-8 file would fail the docs check. Bytes are a noncryptographic fixture.
 GENERATED_NEGATIVE = {
+    "depth-128-arrays": (b"[" * 128 + b"]" * 128, "nesting depth"),
+    "depth-128-mixed": (b'{"a":[' * 64 + b']}' * 64, "nesting depth"),
     "invalid-utf8": (b'{"fixture_version": "0.1", "a": "\xff"}\n', "invalid UTF-8"),
     "negative-zero": (b'{"fixture_version": "0.1", "a": -0}\n', "negative zero"),
     "lone-surrogate": (b'{"fixture_version": "0.1", "a": "\\uD800"}\n', "lone UTF-16 surrogate"),
@@ -106,10 +108,12 @@ def check_boundary_accept():
             '{"input": {"a": 9007199254740991, "b": -9007199254740991, "c": 1.5, "d": 0}}\n',
             encoding="utf-8",
         )
+        nested = Path(d) / "depth-127.json"
+        nested.write_text('{"a":[' * 63 + '["[{}]"]' + ']}' * 63, encoding="utf-8")
         for tool in TOOLS:
             if tool == "node" and NODE is None:
                 return
-            r = run(tool, ["--parse-only", str(p)])
+            r = run(tool, ["--parse-only", str(p), str(nested)])
             if r.returncode == 0:
                 print(f"PASS: {tool} accepts boundary control")
             else:

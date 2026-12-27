@@ -479,6 +479,17 @@ describe("CipherRep WASM/TS SDK v0", () => {
     handle.free();
   });
 
+  it("matches the Rust SDK's 127-container JSON nesting boundary", () => {
+    const nested = (leaf) => '{"a":['.repeat(63) + leaf + ']}'.repeat(63);
+    assert.doesNotThrow(() => parseStrictIJson(nested('["[{}]"]')));
+    for (const leaf of ["[[]]", '{"b":{}}']) {
+      assert.throws(
+        () => parseStrictIJson(nested(leaf)),
+        (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING"
+      );
+    }
+  });
+
   it("rejects deeply nested JSON without RangeError and rejects -0 (AUD-009)", () => {
     const deepArrays = "[".repeat(20000) + "]".repeat(20000);
     assert.throws(

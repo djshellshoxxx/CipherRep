@@ -8,7 +8,7 @@ use cipherrep_conformance::json::{Json, parse_strict};
 use cipherrep_conformance::runner::{Report, RunOptions, run};
 
 /// Baseline fixture paths (relative to `tests/fixtures/`) that existed at commit 96145ed,
-/// excluding `schema/`. Pinned so that a deleted baseline fixture fails closed. Noncryptographic
+/// excluding the fixture schema. Pinned so that a deleted baseline fixture fails closed. Noncryptographic
 /// test data. Adding fixtures is allowed; removing or renaming a baseline entry is a failure.
 const BASELINE: &str = include_str!("baseline_fixtures.txt");
 const BASELINE_COUNT: usize = 74;
@@ -17,16 +17,13 @@ fn fixtures_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
 }
 
-/// Forward-slash paths of every `*.json` under `root`, skipping `schema/` dirs.
+/// Forward-slash paths of every `*.json` under `root`, skipping the root fixture schema.
 /// Walks the filesystem directly, independent of the runner's collector.
 fn json_files_on_disk(root: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                if path.file_name().is_some_and(|n| n == "schema") {
-                    continue;
-                }
                 walk(root, &path, out);
             } else if path.extension().is_some_and(|e| e == "json") {
                 let rel = path.strip_prefix(root).unwrap();
@@ -34,7 +31,10 @@ fn json_files_on_disk(root: &Path) -> Vec<String> {
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect();
-                out.push(parts.join("/"));
+                let relative = parts.join("/");
+                if relative != "schema/fixture-v0.1.schema.json" {
+                    out.push(relative);
+                }
             }
         }
     }
@@ -148,6 +148,38 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn malformed_utf8_is_a_finding_and_only_the_root_schema_is_excluded() {
+    let dir = scratch_dir("utf8");
+    let schema = dir.join("schema");
+    let nested = dir.join("sub").join("schema");
+    std::fs::create_dir_all(&schema).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(dir.join("a.json"), [0xff]).unwrap();
+    std::fs::write(schema.join("fixture-v0.1.schema.json"), "ignored").unwrap();
+    let valid = fixtures_root().join("arithmetic/arithmetic-count-equals-min-valid.json");
+    std::fs::copy(&valid, schema.join("real.json")).unwrap();
+    std::fs::copy(&valid, nested.join("fixture-v0.1.schema.json")).unwrap();
+    let opts = RunOptions {
+        profiles: Some(vec!["R0-arithmetic".to_owned()]),
+    };
+    let report = run(&dir, &opts).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(report.checked(), 3);
+    assert_eq!(report.findings().len(), 1);
+    assert!(report.findings()[0].contains("a.json: strict parse failed: invalid UTF-8"));
+    assert!(report.results()[0].verdict.is_none());
+    assert!(report.results()[1..].iter().all(|r| r.verdict.is_some()));
+}
+
+#[test]
+fn nesting_limit_counts_arrays_and_objects_together() {
+    let nested = |leaf: &str| format!("{}{leaf}{}", r#"{"a":["#.repeat(63), "]}".repeat(63));
+    assert!(parse_strict(&nested(r#"["[{}]"]"#)).is_ok());
+    assert!(parse_strict(&nested("[[]]")).is_err());
+    assert!(parse_strict(&nested(r#"{"b":{}}"#)).is_err());
 }
 
 #[test]

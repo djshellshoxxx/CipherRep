@@ -480,6 +480,24 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   })()`);
   assert.ok(validBundleText.includes("VALID refapp-mock-v0 BUNDLE"));
 
+  const panelChecks = await evaluate(`(() => {
+    const input = document.querySelector('#conf-bundle-input');
+    const { schema, mode, crypto, suite_id, banner } = JSON.parse(input.value);
+    const check = (fields) => {
+      input.value = JSON.stringify({ schema, mode, crypto, suite_id, banner, ...fields });
+      document.querySelector('#conf-validate-bundle').click();
+      return document.querySelector('#panel-conformance').textContent;
+    };
+    return [
+      check({ fixture_id: 'test', pipeline_gate: 'INVALID', status: 'INVALID' }),
+      check({ operation: 'check', status: null, pipeline_gate: 'INVALID' }),
+    ];
+  })()`);
+  assert.match(panelChecks[0], /STUDIO PREVIEW ONLY/);
+  assert.match(panelChecks[0], /verify-bundle rejects this shape/);
+  assert.doesNotMatch(panelChecks[0], /VALID refapp-mock-v0 BUNDLE/);
+  assert.match(panelChecks[1], /REJECTED/);
+
   const forgedBundleText = await evaluate(`(() => {
     document.querySelector('#conf-load-forged-sample').click();
     return document.querySelector('#panel-conformance').textContent;

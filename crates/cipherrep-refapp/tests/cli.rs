@@ -276,6 +276,7 @@ fn cli_messaging_demo_conversational_expiry_and_evidence_purge_rejection() {
     assert!(ev["status"].is_null());
     assert_eq!(ev["lifecycle_gate"], "CONTINUE");
     assert_eq!(ev["final_state"], "expired_purge_eligible");
+    assert_eq!(ev["summary"]["evidence_preserved"], false);
 
     let purge_out = run_cli(&[
         "messaging-demo",

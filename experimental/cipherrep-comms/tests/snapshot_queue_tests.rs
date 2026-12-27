@@ -477,6 +477,98 @@ fn snapshot_rollback_protection_and_evidence_monotonicity_fail_closed() -> Resul
 }
 
 #[test]
+fn vault_restores_evidence_independently_and_only_as_an_unchanged_superset()
+-> Result<(), CommsError> {
+    let mut rng = DeterministicTestRng::from_seed([0x89; 32]);
+    let backup_key = SecretKey::from_bytes([0xA1; 32]);
+    let mut source = VaultCompartment::new(SecretKey::from_bytes([0xB1; 32]), &mut rng)?;
+    let id = MessageId([3; 16]);
+    source.store_message(id, b"unrelated", RetentionPolicy::NoExpiry, 10, None)?;
+    let messages = source.export_snapshot(&backup_key, 4, SNAPSHOT_SUITE, 11, &mut rng)?;
+    let first = sample_evidence(1, 11);
+    let second = sample_evidence(2, 12);
+    source.record_evidence(first.clone())?;
+    let small =
+        source
+            .evidence_ledger()
+            .export_snapshot(&backup_key, 5, SNAPSHOT_SUITE, &mut rng)?;
+    source.record_evidence(second.clone())?;
+    let full =
+        source
+            .evidence_ledger()
+            .export_snapshot(&backup_key, 6, SNAPSHOT_SUITE, &mut rng)?;
+
+    let (mut vault, _) = VaultCompartment::import_snapshot(
+        &messages,
+        &backup_key,
+        SecretKey::from_bytes([0xC1; 32]),
+        4,
+        13,
+        &mut rng,
+    )?;
+    // Even a fresh ledger enforces the caller's independent record-count floor.
+    assert_eq!(
+        vault.restore_evidence_from_snapshot(&small, &backup_key, 5, 2),
+        Err(CommsError::EvidenceImmutabilityViolation)
+    );
+    assert!(vault.evidence_ledger().is_empty());
+    assert_eq!(
+        vault
+            .restore_evidence_from_snapshot(&small, &backup_key, 5, 1)?
+            .restored_count,
+        1
+    );
+
+    let mut changed = EvidenceLedger::default();
+    changed.append(sample_evidence(1, 15))?;
+    changed.append(second.clone())?;
+    let changed = changed.export_snapshot(&backup_key, 7, SNAPSHOT_SUITE, &mut rng)?;
+    assert_eq!(
+        vault.restore_evidence_from_snapshot(&changed, &backup_key, 5, 0),
+        Err(CommsError::EvidenceImmutabilityViolation)
+    );
+    assert_eq!(
+        vault.restore_evidence_from_snapshot(&full, &backup_key, 7, 1),
+        Err(CommsError::SnapshotRollbackRejected)
+    );
+    let wrong_key = SecretKey::from_bytes([0xD1; 32]);
+    assert_eq!(
+        vault.restore_evidence_from_snapshot(&full, &wrong_key, 6, 1),
+        Err(CommsError::AuthenticationFailed)
+    );
+    assert_eq!(vault.evidence_ledger().len(), 1);
+    assert_eq!(
+        vault.evidence_ledger().get(&first.evidence_id),
+        Some(&first)
+    );
+
+    let report = vault.restore_evidence_from_snapshot(&full, &backup_key, 6, 1)?;
+    assert_eq!(
+        report,
+        EvidenceRestoreReport {
+            generation: 6,
+            restored_count: 2
+        }
+    );
+    // A low caller floor cannot remove live records.
+    assert_eq!(
+        vault.restore_evidence_from_snapshot(&small, &backup_key, 5, 0),
+        Err(CommsError::EvidenceImmutabilityViolation)
+    );
+    assert_eq!(vault.evidence_ledger().len(), 2);
+    assert_eq!(
+        vault.evidence_ledger().get(&first.evidence_id),
+        Some(&first)
+    );
+    assert_eq!(
+        vault.evidence_ledger().get(&second.evidence_id),
+        Some(&second)
+    );
+    assert_eq!(vault.read_message(&id, 14)?.as_slice(), b"unrelated");
+    Ok(())
+}
+
+#[test]
 fn snapshot_cross_compartment_substitution_tampering_and_debug_redaction() -> Result<(), CommsError>
 {
     let mut rng = DeterministicTestRng::from_seed([0x88u8; 32]);

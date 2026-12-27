@@ -122,7 +122,7 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   **only** the per-message key, nonce, and ciphertext held inside the current in-process
   `VaultCompartment` instance. Neither erases the message from snapshots exported earlier or from
   copies elsewhere. Importing such a snapshot brings a removed message back, and so does restoring it
-  into the same vault, except for an `AfterRead` message that was read before it was removed.
+  into the same vault, except while it remembers a read `AfterRead` message as removed.
 - `VaultCompartment::export_snapshot` / `import_snapshot` and `EvidenceLedger::export_snapshot` /
   `import_snapshot` encrypt each compartment under separate HKDF-SHA256 keys derived from
   `(backup_key, generation, suite, domain_label)` with distinct domain labels
@@ -137,8 +137,14 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   last backup (`W4-AUD-001`); this depends on the caller's random number generator. The persisted
   monotonic `storage_counter` remains as a second measure. Vault snapshots skip already-expired conversational records before decryption during export (`export_now`) and before
   key derivation / AEAD sealing during restore (`W4-AUD-011`), enforce rollback detection
-  (`generation < min_accepted_generation` -> `SnapshotRollbackRejected`), verify append-only
-  evidence monotonicity, and serialize into exact-sized zero-reallocation `PlaintextBuf` buffers.
+  (`generation < min_accepted_generation` -> `SnapshotRollbackRejected`), and serialize into
+  exact-sized zero-reallocation `PlaintextBuf` buffers.
+- `VaultCompartment::import_snapshot` restores messages with an empty evidence ledger. Restore
+  evidence separately with `restore_evidence_from_snapshot`. It authenticates the evidence snapshot,
+  checks the generation and record-count floors, and requires every live record to be present
+  unchanged before replacing the ledger. A failed evidence restore leaves both compartments as
+  they were when that call began. Keep the floors independently of the backups. After a restart
+  the floors alone cannot establish which records were present before the restart.
 - One snapshot holds at most 65,536 records and 16 MiB of encoded records. `store_message`,
   `EvidenceLedger::append`, and `record_evidence` enforce this on entry: a record that fits in no
   snapshot is refused with `PlaintextTooLarge` (also an evidence `domain_id` over 64 KiB), and one
@@ -151,12 +157,12 @@ immutable `ReputationEvidenceRecord`s in `EvidenceLedger`.
   to set such limits themselves.
 - `restore_messages_from_snapshot` keeps the earliest first-read time of a message known to the vault
   or the snapshot, also for `AfterRead` messages that already expired and left the vault (the most
-  recent 65,536 of them). An `AfterRead` message that was removed after it was read is not restored,
-  even before its deadline. For this, the vault keeps the message ID, sending time, and first-read time
-  of those messages in memory after their key and content are gone. Nothing of this is written to a
-  snapshot. After a restart, `import_snapshot` restores the read state stored in the snapshot, so a
-  message that was read after the backup is unread again, and only `min_accepted_generation` can
-  keep that snapshot out.
+  recent 65,536 distinct IDs, ordered by last update). While its entry is retained, an `AfterRead`
+  message removed after it was read is not restored, even before its deadline. The vault keeps
+  the message ID, sending time, and first-read time in memory after the key and content are gone.
+  This history is absent from snapshots. After a restart, `import_snapshot` restores the read
+  state stored in the snapshot, so a message read after the backup is unread again, and only
+  `min_accepted_generation` can keep that snapshot out.
 - `OfflineQueue` operates strictly inside the transport compartment (holding only encrypted
   `RatchetMessage` / `StaticPskMessage` wire envelopes, never plaintext or decryption keys),
   enforces authenticated `sent_at` consistency between `QueuedEnvelope` and its AEAD-bound wire

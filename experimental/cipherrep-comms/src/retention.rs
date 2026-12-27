@@ -18,7 +18,7 @@
 //! screenshots/copies.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use hkdf::Hkdf;
 use rand_core::CryptoRngCore;
@@ -31,8 +31,9 @@ use crate::aead::{
 };
 use crate::error::CommsError;
 use crate::snapshot::{
-    EVIDENCE_PAYLOAD_HEADER_LEN, MAX_SNAPSHOT_RECORDS, VAULT_PAYLOAD_HEADER_LEN, admit_record,
-    evidence_record_len, vault_record_len,
+    EVIDENCE_PAYLOAD_HEADER_LEN, EncryptedEvidenceSnapshot, EvidenceRestoreReport,
+    MAX_SNAPSHOT_RECORDS, VAULT_PAYLOAD_HEADER_LEN, admit_record, evidence_record_len,
+    vault_record_len,
 };
 use crate::suite::{CommSuite, PROTOCOL_VERSION, hkdf_labels};
 
@@ -433,11 +434,14 @@ pub struct PurgeReport {
 #[derive(Default)]
 struct ReadLatches {
     by_id: BTreeMap<MessageId, ReadLatch>,
-    order: VecDeque<MessageId>,
+    // One entry per ID. Refreshing many latches during restore must not scan a queue per ID.
+    order: BTreeMap<usize, MessageId>,
+    next_position: usize,
 }
 
 #[derive(Clone, Copy)]
 struct ReadLatch {
+    position: usize,
     /// Tells a reused ID from the same message.
     sent_at: u64,
     read_at: u64,
@@ -457,18 +461,32 @@ impl ReadLatches {
         let (RetentionPolicy::AfterRead { .. }, Some(read_at)) = (retention, read_at) else {
             return;
         };
+        // Positions only order this in-memory history. Compact before the counter wraps.
+        if self.next_position == usize::MAX {
+            for (position, key) in core::mem::take(&mut self.order).into_values().enumerate() {
+                if let Some(known) = self.by_id.get_mut(&key) {
+                    known.position = position;
+                    self.order.insert(position, key);
+                }
+            }
+            self.next_position = self.order.len();
+        }
+        let position = self.next_position;
+        self.next_position += 1;
         let latch = ReadLatch {
+            position,
             sent_at,
             read_at: self
                 .get(id, sent_at)
                 .map_or(read_at, |known| known.read_at.min(read_at)),
             removed,
         };
-        if self.by_id.insert(id, latch).is_none() {
-            self.order.push_back(id);
+        if let Some(previous) = self.by_id.insert(id, latch) {
+            self.order.remove(&previous.position);
         }
+        self.order.insert(position, id);
         if self.order.len() > MAX_SNAPSHOT_RECORDS
-            && let Some(oldest) = self.order.pop_front()
+            && let Some((_, oldest)) = self.order.pop_first()
         {
             self.by_id.remove(&oldest);
         }
@@ -843,6 +861,27 @@ impl VaultCompartment {
         self.evidence.append(record)
     }
 
+    /// Restores only the evidence ledger, leaving messages and first-read history untouched.
+    ///
+    /// Each existing record must be present unchanged. On any error the ledger stays intact.
+    /// Keep the evidence generation and record-count floors outside the backup. After
+    /// [message import](Self::import_snapshot) this ledger starts empty, so these floors are
+    /// especially important. They cannot establish the contents of missing prior state.
+    pub fn restore_evidence_from_snapshot(
+        &mut self,
+        snapshot: &EncryptedEvidenceSnapshot,
+        backup_key: &SecretKey,
+        min_accepted_generation: u64,
+        min_record_count: usize,
+    ) -> Result<EvidenceRestoreReport, CommsError> {
+        self.evidence.restore_with_floor(
+            snapshot,
+            backup_key,
+            min_accepted_generation,
+            min_record_count,
+        )
+    }
+
     /// Borrows the read-only separated reputation evidence ledger.
     #[must_use]
     pub fn evidence_ledger(&self) -> &EvidenceLedger {
@@ -1076,6 +1115,82 @@ impl fmt::Debug for VaultCompartment {
 mod tests {
     use super::*;
     use crate::snapshot::tests::SnapshotTestRng;
+
+    #[test]
+    fn latch_position_compaction_preserves_order_and_refreshes_reused_ids() {
+        let mut latches = ReadLatches::default();
+        let policy = RetentionPolicy::AfterRead { ttl_secs: 100 };
+        let [a, b, c] = [1, 2, 3].map(|n| MessageId([n; 16]));
+        latches.remember(a, policy, 10, Some(11), false);
+        latches.remember(b, policy, 10, Some(12), false);
+        latches.remember(a, policy, 10, Some(13), true);
+        latches.next_position = usize::MAX;
+        latches.remember(c, policy, 10, Some(14), false);
+        assert_eq!(
+            latches.order.values().copied().collect::<Vec<_>>(),
+            [b, a, c]
+        );
+        assert!(
+            latches
+                .get(a, 10)
+                .is_some_and(|l| l.removed && l.read_at == 11)
+        );
+        latches.remember(a, policy, 30, Some(31), false);
+        assert!(latches.get(a, 10).is_none());
+        assert!(
+            latches
+                .get(a, 30)
+                .is_some_and(|l| !l.removed && l.read_at == 31)
+        );
+        assert_eq!(
+            latches.order.values().copied().collect::<Vec<_>>(),
+            [b, c, a]
+        );
+    }
+
+    #[test]
+    fn recently_removed_read_message_survives_latch_eviction() -> Result<(), CommsError> {
+        let mut rng = SnapshotTestRng::new(0x3D);
+        let backup_key = SecretKey::from_bytes([0x2A; 32]);
+        let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x33; 32]), &mut rng)?;
+        let policy = RetentionPolicy::AfterRead { ttl_secs: 100 };
+        let id = MessageId([0; 16]);
+        vault.store_message(id, b"read once", policy, 10, None)?;
+        let snap = vault.export_snapshot(
+            &backup_key,
+            1,
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+            10,
+            &mut rng,
+        )?;
+        vault.mark_read(&id, 11)?;
+        vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 12)?;
+
+        // Fill the remaining history without sealing 65,535 unrelated messages.
+        let other = |n: usize| MessageId((n as u128).to_be_bytes());
+        for n in 1..MAX_SNAPSHOT_RECORDS {
+            vault
+                .read_latches
+                .remember(other(n), policy, 10, Some(12), false);
+        }
+        vault.remove_message(&id)?;
+        vault
+            .read_latches
+            .remember(other(MAX_SNAPSHOT_RECORDS), policy, 10, Some(13), false);
+        assert_eq!(vault.read_latches.by_id.len(), MAX_SNAPSHOT_RECORDS);
+        assert_eq!(vault.read_latches.order.len(), MAX_SNAPSHOT_RECORDS);
+        let report = vault.restore_messages_from_snapshot(&snap, &backup_key, 1, 14)?;
+        assert_eq!((report.restored_count, report.purged_on_restore), (0, 1));
+        assert!(!vault.contains_message(&id));
+        assert!(vault.read_latches.get(other(1), 10).is_none());
+        assert!(
+            vault
+                .read_latches
+                .get(id, 10)
+                .is_some_and(|l| l.removed && l.read_at == 11)
+        );
+        Ok(())
+    }
 
     #[test]
     fn tampering_stored_retention_ttl_fails_vault_aead_authentication() -> Result<(), CommsError> {

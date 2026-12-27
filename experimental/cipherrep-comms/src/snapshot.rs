@@ -141,8 +141,9 @@ pub struct VaultRestoreReport {
     pub purged_on_restore: usize,
 }
 
-/// Summary returned by [`EvidenceLedger::import_snapshot`] and
-/// [`EvidenceLedger::restore_monotonic_from_snapshot`].
+/// Summary returned by [`EvidenceLedger::import_snapshot`],
+/// [`EvidenceLedger::restore_monotonic_from_snapshot`] and
+/// [`VaultCompartment::restore_evidence_from_snapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvidenceRestoreReport {
     /// Authenticated generation counter of the restored evidence snapshot.
@@ -940,6 +941,9 @@ impl VaultCompartment {
     /// sealed under `storage_key` (accepting either [`SecretKey`] or heap-pinned `Box<SecretKey>`),
     /// enforcing rollback rejection and filtering expired records BEFORE sealing.
     ///
+    /// The new vault has an empty evidence ledger. Restore its independent evidence snapshot
+    /// with [`Self::restore_evidence_from_snapshot`].
+    ///
     /// Guarantees:
     /// - Rejects cross-compartment snapshots ([`CommsError::SnapshotDomainMismatch`]).
     /// - Rejects unsupported snapshot suites ([`CommsError::UnsupportedSuite`], `W4-AUD-011`).
@@ -1243,8 +1247,22 @@ impl EvidenceLedger {
         backup_key: &SecretKey,
         min_accepted_generation: u64,
     ) -> Result<EvidenceRestoreReport, CommsError> {
-        let (imported, report) =
-            Self::import_snapshot(snapshot, backup_key, min_accepted_generation, self.len())?;
+        self.restore_with_floor(snapshot, backup_key, min_accepted_generation, 0)
+    }
+
+    pub(crate) fn restore_with_floor(
+        &mut self,
+        snapshot: &EncryptedEvidenceSnapshot,
+        backup_key: &SecretKey,
+        min_accepted_generation: u64,
+        min_record_count: usize,
+    ) -> Result<EvidenceRestoreReport, CommsError> {
+        let (imported, report) = Self::import_snapshot(
+            snapshot,
+            backup_key,
+            min_accepted_generation,
+            min_record_count.max(self.len()),
+        )?;
 
         for existing in self.iter() {
             match imported.get(&existing.evidence_id) {

@@ -1,0 +1,136 @@
+{
+  "captured": "2026-12-27",
+  "repository": "djshellshoxxx/CipherRep",
+  "initial_main": "83445ceb534c2f0def02f108e6aafbe95b61b9a6",
+  "initial_open_issues": 0,
+  "initial_remote_branches": 31,
+  "retained": [
+    {
+      "ref": "agy/core-protocol-r1",
+      "head": "ba0cd62b6ff27e2aabcf2c525d247ff97cd33f97",
+      "delta": "Ownership manifest only. Keep P13, traceability, attestation and log claims visible. Reconcile with current main before editing these paths."
+    },
+    {
+      "pr": 31,
+      "ref": "nodata/project-thread-wdzfxp",
+      "head": "216df1379ac2398132f7198a51d79d97a89e2f37",
+      "delta": "Standing scan list. Keep draft. Revalidate each report against the current source."
+    }
+  ],
+  "initial_merged_ancestors_excluding_main": 21,
+  "merged": [
+    {
+      "pr": 32,
+      "ref": "fix/duetscan-relocated-fixtures-20261226",
+      "head": "ab28f04d956351d1a7fe0b898be9491d03f1b33c",
+      "merge": "5e4523bb8b7ae4fd5488ffe7633ca46ce688db2f",
+      "successful_runs": [
+        52005882524,
+        52005882558
+      ]
+    },
+    {
+      "pr": 33,
+      "ref": "fix/duetscan-studio-messaging-20261226",
+      "head": "7405ebf4c66e91ff6a844af4140fd4940a76dd05",
+      "merge": "8e1653313fce0a78ee3733856dd834175aa22e84",
+      "successful_runs": [
+        52006599548,
+        52006599557
+      ]
+    },
+    {
+      "pr": 34,
+      "ref": "dot/duetscan-cli-option-values-20261227",
+      "head": "11e0e65c20824ad8cd4d0f1702adcbebe31e66a3",
+      "merge": "8c7705b1bf7df24420fb5cedcb09b0abb24e4d4b",
+      "successful_runs": [
+        52085936305,
+        52085936345
+      ]
+    },
+    {
+      "pr": 35,
+      "ref": "dot/duetscan-pipeline-nested-keys-20261227",
+      "head": "7684d389de9dd77e08b2a19556360cde13705ee6",
+      "merge": "c885cf2ef761f25bb228f6e847eca8ba178a10e0",
+      "successful_runs": [
+        52088025983,
+        52088025992
+      ]
+    },
+    {
+      "pr": 36,
+      "ref": "dot/duetscan-dcbor-rss-eof-20261227",
+      "head": "faf042f5d7557fc9b60b5f37a62599836844733d",
+      "merge": "0f2484c244d7e02ecd4844c6f3f2eebc652da3bd",
+      "successful_runs": [
+        52087908744,
+        52087908807,
+        52087908774
+      ]
+    },
+    {
+      "pr": 37,
+      "ref": "dot/duetscan-external-consumer-artifact-20261227",
+      "head": "8574912b2cba28c9a5fb22df6c8c19c6b73dd7d3",
+      "merge": "4b3479a65417ca48370428c0c1ba8617a7311616",
+      "successful_runs": [
+        52088289286,
+        52088289295
+      ]
+    },
+    {
+      "pr": 38,
+      "ref": "dot/duetscan-manifest-inventory-20261227",
+      "head": "1411a020a89d8dec861dbab900742f0866d43146",
+      "merge": "efbb1fdcc2880f3d5a77cbafab77aca053bf7032",
+      "successful_runs": [
+        52088943076,
+        52088943101
+      ]
+    }
+  ],
+  "base_for_new_candidates": "efbb1fdcc2880f3d5a77cbafab77aca053bf7032",
+  "reviewed_candidates": [
+    {
+      "pr": 39,
+      "ref": "fix/vault-restore-recent-reads-20261227",
+      "head": "1e409c706c0032513103fc2de6e068cd9c8494f4",
+      "scope": "Vault evidence restore and read-latch recency"
+    },
+    {
+      "pr": 40,
+      "ref": "integration/portable-sdk-20261227",
+      "head": "0ae8d7b15d08584a0c218d6bbf3e6098ec971065",
+      "scope": "Rust and JS fixture handling, SDK parity, CLI and Studio reporting"
+    },
+    {
+      "pr": 41,
+      "ref": "integration/verifier-conformance-20261227",
+      "head": "7b7b26503f593447a091e229d69682a815291eae",
+      "scope": "Fallible Rust replay lookups and separate CBOR test vectors"
+    }
+  ],
+  "tested_combined_tree": "be938b26bf0447563d57d0767ddda4bd45321237",
+  "verification": {
+    "scope": "Local synthetic, provisional SDK and mock consumer checks for this tree. Recheck GitHub by current head for merge status and required jobs.",
+    "rust_workspace_including_doc_tests": 234,
+    "python_sdk": 47,
+    "node_sdk_and_studio": 66,
+    "chromium": 13,
+    "typed_cases_per_runner": 141,
+    "typed_runners": ["rust", "python-ctypes", "go-cgo", "wasm-ts"],
+    "noncryptographic_fixtures": 177,
+    "differential_cases": 300,
+    "cli_studio_sample": 116,
+    "external_consumers": 4,
+    "experimental_dcbor_cases": 669,
+    "limitations": [
+      "Local LeakSanitizer unavailable under tracing. C11 harness and ASan/UBSan passed with leak detection off. Require unmodified hosted checks.",
+      "Comms module was tested separately on identical module contents. Default and all-feature test counts overlap.",
+      "CLI and Studio samples cover selected shapes. Studio can reject additional metadata. The CLI is authoritative.",
+      "No production cryptography, wire-format qualification, privacy assurance, release or publication."
+    ]
+  }
+}

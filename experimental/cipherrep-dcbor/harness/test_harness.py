@@ -107,6 +107,26 @@ class Stubs(unittest.TestCase):
         self.assertEqual((doc["crashes"], doc["oom"], doc["divergences"]), (0, 0, []))
         self.assertEqual(set(doc["timing_indicative_not_a_benchmark"]), {"go", "rust"})
 
+    def test_peak_rss_closes_stdin_when_proc_status_is_unavailable(self):
+        # A normal EOF-driven line tool must exit; the missing OS statistic is
+        # not a failed batch and must not leave it waiting for the timeout.
+        children = []
+        real_popen = compare.subprocess.Popen
+
+        def launch(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        runner = compare.Runner({"stub": [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]}, 2.0)
+        with mock.patch.object(compare.Path, "read_text", side_effect=OSError("no /proc")), \
+             mock.patch.object(compare.subprocess, "Popen", side_effect=launch):
+            runner.sample_peak_rss("stub", (64, 4, 8, 32), ["V"])
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0].returncode, 0)
+        self.assertTrue(children[0].stdin.closed)
+        self.assertNotIn("stub", runner.peak_rss_kib)
+
     def test_timing_leaves_out_start_up_and_noise(self):
         case = {"op": "encode", "value": "i0", "hex": "00"}
         # A file without cases is legal and has nothing to time.

@@ -8,7 +8,7 @@ experimental/<name>/:
      (a nested workspace needs Cargo.lock and THIRD-PARTY-NOTICES.md)
   E3 README.md and SECURITY_STATUS.md say experimental-unqualified; README.md links the CDL
      homepage and project index
-  E4 the manifest passes the CR-ENG-002 schema and declares qualification experimental-unqualified
+  E4 the manifest passes the CR-ENG-002 schema, references existing paths, and declares qualification experimental-unqualified
   E5 cargo metadata --locked resolves, and no path dependency leaves the directory
   E6 no Cargo.toml, go.mod, go.work or package.json outside experimental/ points into it
   E7 tools/check_licenses.py rules pass for each workspace (legacy 'A/B' read as OR, with a NOTE)
@@ -91,6 +91,7 @@ def _check_manifest(mdir, rel, schema, findings):
     if len(findings) != before:
         return
     vm.check_manifest_semantics(doc, mrel, findings)
+    vm.check_paths_exist(doc, mdir, mrel, findings)
     if doc["qualification"] != QUALIFICATION:
         findings.append(f"{mrel}: qualification {doc['qualification']!r} must be {QUALIFICATION!r}")
 

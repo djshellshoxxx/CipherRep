@@ -142,5 +142,25 @@ class CheckExperimentalTests(unittest.TestCase):
         self.assertEqual(ce.check(ROOT)[0], [])
 
 
+class ExperimentalManifestPathTests(unittest.TestCase):
+    def test_manifest_paths_checked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            schema = json.loads((ROOT / ce.vm.SCHEMA_REL).read_text())
+            manifest = json.loads((ROOT / "experimental/cipherrep-comms/cipherrep.module.json").read_text())
+            manifest["test"]["fixturesPath"] = "vectors"
+            write(directory / "cipherrep.module.json", json.dumps(manifest))
+            findings = []
+            ce._check_manifest(directory, "experimental/demo", schema, findings)
+            self.assertTrue(any("publicInterfaces" in f for f in findings))
+            self.assertTrue(any("test.fixturesPath" in f for f in findings))
+            for path in ("src/lib.rs", "Cargo.toml"):
+                write(directory / path, "")
+            (directory / "vectors").mkdir()
+            findings = []
+            ce._check_manifest(directory, "experimental/demo", schema, findings)
+            self.assertEqual(findings, [])
+
+
 if __name__ == "__main__":
     unittest.main()

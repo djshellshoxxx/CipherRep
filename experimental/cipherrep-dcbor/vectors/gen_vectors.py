@@ -343,6 +343,25 @@ def boundaries():
                 "a1695f5f70726f746f5f5ff5")
     c.encode("key-order", s + ", nested maps",
              "{ i2 { t62 T t61 F } i1 [ { i-1 b i0 t } ] }", "a20181a20060204002a26161f46162f5")
+    # Map head a2, a nine-byte integer key (1b + eight argument bytes), then false (f4).
+    # The second key starts at 1 + 9 + 1 = 11. Its low bit distinguishes 2^53 + 1 from 2^53.
+    s = "PROFILE.md, distinct map keys at 2^53 and 2^53 + 1"
+    adjacent = "a21b0020000000000000f41b0020000000000001f5"
+    c.roundtrip("key-identity", s, "{ i9007199254740992 F i9007199254740993 T }", adjacent)
+    c.closed("key-identity", s, "[ i9007199254740992 ]", adjacent, "UNKNOWN_KEY", 11)
+
+    # U+00E4 and U+0061 U+0308 stay distinct. Head 62 sorts before 63 regardless of the
+    # text bytes. After a2, 62 c3 a4 and false, the decomposed key starts at byte 5.
+    s = "PROFILE.md, no normalization of composed and decomposed text keys"
+    distinct = "a262c3a4f46361cc88f5"
+    c.roundtrip("key-identity", s, "{ tc3a4 F t61cc88 T }", distinct)
+    c.closed("key-identity", s, "[ tc3a4 ]", distinct, "UNKNOWN_KEY", 5)
+
+    # Each second key sorts below the first. Steps 7 and 8 precede the order check in step 10.
+    s = "PROFILE.md, key decoding before key order"
+    c.reject("key-precedence", s + ", 18 00 below 20", "a220f61800f6", "NON_SHORTEST", 3)
+    c.reject("key-precedence", s + ", 61 ff below 62 61 61", "a2626161f661fff6", "INVALID_UTF8", 5)
+
     s = "PROFILE.md, map keys"
     c.encode_error("key-duplicate", s, "{ i1 T i1 F }", "DUPLICATE_KEY")
     c.encode_error("key-duplicate", s, "{ i1 T i2 T i1 T }", "DUPLICATE_KEY")
@@ -485,6 +504,9 @@ def small_limits():
     c.reject("input", s + ", 17 bytes in profile", "83" + "4400000000" * 2 + "81" + "4400000000",
              "INPUT_TOO_LONG", 0)
     c.closed("input", s + ", closed map", "[ ]", "00" * 17, "INPUT_TOO_LONG", 0)
+    # Only the one-pair map is limited, not its four allowed keys or their five-byte text.
+    c.closed("allowed-keys", "PROFILE.md, caller key set exempt from item and string limits",
+             "[ t6162636465 i0 i1 i2 ]", "a102f6")
     c.encode_error("output", s + ", 17 bytes", "[ b00000000 b00000000 [ b00000000 ] ]", "OUTPUT_TOO_LONG")
     c.encode_error("output", s + ", nesting first", "[ b00000000 b00000000 [ b00000000 [ ] ] ]",
                    "DEPTH_EXCEEDED")

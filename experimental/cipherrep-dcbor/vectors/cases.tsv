@@ -280,6 +280,12 @@ roundtrip	boundary/key-order/03	65536,32,1024,65536	{ tefbfbf61 i0 tf0908080 i1 
 encode	boundary/key-order/04	65536,32,1024,65536	{ tf0908080 i1 tefbfbf61 i0 }	a264efbfbf610064f090808001	-	-	-	-
 roundtrip	boundary/key-order/05	65536,32,1024,65536	{ t5f5f70726f746f5f5f T }	a1695f5f70726f746f5f5ff5	-	-	-	41b1f01cc1dae14b1288cb5ce4e904e8aad89b31d9f597683654ffada35067c9
 encode	boundary/key-order/06	65536,32,1024,65536	{ i2 { t62 T t61 F } i1 [ { i-1 b i0 t } ] }	a20181a20060204002a26161f46162f5	-	-	-	-
+roundtrip	boundary/key-identity/01	65536,32,1024,65536	{ i9007199254740992 F i9007199254740993 T }	a21b0020000000000000f41b0020000000000001f5	-	-	-	c4558a0be3d2dbd3eeabcf74d105290b8b3b991397dd42fa110f11d48942b459
+closed-map	boundary/key-identity/02	65536,32,1024,65536	-	a21b0020000000000000f41b0020000000000001f5	[ i9007199254740992 ]	UNKNOWN_KEY	11	-
+roundtrip	boundary/key-identity/03	65536,32,1024,65536	{ tc3a4 F t61cc88 T }	a262c3a4f46361cc88f5	-	-	-	e6b1de21b10a093b8bd904f861bd69345266fa3d989f00a087005d1f6d808492
+closed-map	boundary/key-identity/04	65536,32,1024,65536	-	a262c3a4f46361cc88f5	[ tc3a4 ]	UNKNOWN_KEY	5	-
+decode-error	boundary/key-precedence/01	65536,32,1024,65536	-	a220f61800f6	-	NON_SHORTEST	3	-
+decode-error	boundary/key-precedence/02	65536,32,1024,65536	-	a2626161f661fff6	-	INVALID_UTF8	5	-
 encode-error	boundary/key-duplicate/01	65536,32,1024,65536	{ i1 T i1 F }	-	-	DUPLICATE_KEY	-	-
 encode-error	boundary/key-duplicate/02	65536,32,1024,65536	{ i1 T i2 T i1 T }	-	-	DUPLICATE_KEY	-	-
 encode-error	boundary/key-duplicate/03	65536,32,1024,65536	[ { t61 T t61 T } ]	-	-	DUPLICATE_KEY	-	-
@@ -424,6 +430,7 @@ decode-error	small-limits/input/02	16,2,3,4	-	00000000000000000000000000000000	-
 decode-error	small-limits/input/03	16,2,3,4	-	0000000000000000000000000000000000	-	INPUT_TOO_LONG	0	-
 decode-error	small-limits/input/04	16,2,3,4	-	8344000000004400000000814400000000	-	INPUT_TOO_LONG	0	-
 closed-map	small-limits/input/05	16,2,3,4	-	0000000000000000000000000000000000	[ ]	INPUT_TOO_LONG	0	-
+closed-map	small-limits/allowed-keys/01	16,2,3,4	-	a102f6	[ t6162636465 i0 i1 i2 ]	-	-	-
 encode-error	small-limits/output/01	16,2,3,4	[ b00000000 b00000000 [ b00000000 ] ]	-	-	OUTPUT_TOO_LONG	-	-
 encode-error	small-limits/output/02	16,2,3,4	[ b00000000 b00000000 [ b00000000 [ ] ] ]	-	-	DEPTH_EXCEEDED	-	-
 roundtrip	small-limits/string/01	16,2,3,4	b00000000	4400000000	-	-	-	093f931703155bc6bf1c13039ffdb49856410b2b359c93cab8e52059073ecef9

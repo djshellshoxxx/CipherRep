@@ -51,12 +51,44 @@ pub fn check_freshness<S: ChallengeStore + ?Sized>(
     max_snapshot_age: u64,
     store: &S,
 ) -> Outcome {
+    let Ok(outcome) = try_check_freshness(now, presentation, max_snapshot_age, |challenge| {
+        Ok::<_, core::convert::Infallible>(store.has_seen(challenge))
+    });
+    outcome
+}
+
+/// Check freshness using a fallible, read-only challenge lookup.
+///
+/// The lookup is called once, and only after the time checks pass. It returns
+/// `Ok(true)` for a seen challenge and `Ok(false)` for an unseen challenge.
+/// Recording an accepted challenge remains the caller's responsibility.
+///
+/// # Example
+///
+/// ```
+/// use cipherrep_verifier::{Identifier, Instant, Presentation, try_check_freshness};
+///
+/// let tick = |n| Instant::new(n).unwrap();
+/// let id = Identifier::new("synthetic-1").unwrap();
+/// let input = Presentation::new(tick(1), tick(10), tick(3), id).unwrap();
+/// let result = try_check_freshness(tick(4), &input, 2, |_| Err("unavailable"));
+/// assert_eq!(result, Err("unavailable"));
+/// ```
+///
+/// # Errors
+/// Propagates a lookup error unchanged, without issuing a verifier outcome.
+pub fn try_check_freshness<E>(
+    now: Instant,
+    presentation: &Presentation<'_>,
+    max_snapshot_age: u64,
+    lookup: impl FnOnce(Identifier<'_>) -> Result<bool, E>,
+) -> Result<Outcome, E> {
     if presentation.issued_at > now || presentation.snapshot_time > now {
-        return Outcome::rejected(Reason::NotYetValid);
+        return Ok(Outcome::rejected(Reason::NotYetValid));
     }
     // Half-open window: now == expires_at is already outside the presentation.
     if now >= presentation.expires_at {
-        return Outcome::rejected(Reason::ExpiredPresentation);
+        return Ok(Outcome::rejected(Reason::ExpiredPresentation));
     }
     // Both instants are non-negative and snapshot_time <= now, so this cannot
     // overflow; a failed subtraction is treated as stale (fail closed).
@@ -66,12 +98,12 @@ pub fn check_freshness<S: ChallengeStore + ?Sized>(
         .and_then(|d| u64::try_from(d).ok());
     match age {
         Some(a) if a <= max_snapshot_age => {}
-        _ => return Outcome::rejected(Reason::StaleSnapshot),
+        _ => return Ok(Outcome::rejected(Reason::StaleSnapshot)),
     }
-    if store.has_seen(presentation.challenge_id) {
-        return Outcome::rejected(Reason::ReplayedChallenge);
+    if lookup(presentation.challenge_id)? {
+        return Ok(Outcome::rejected(Reason::ReplayedChallenge));
     }
-    Outcome::continue_()
+    Ok(Outcome::continue_())
 }
 
 #[cfg(test)]

@@ -2,6 +2,12 @@
 
 **All architecture and security designs are planning drafts until explicitly marked accepted.**
 
+## Developer quick start
+
+- [SDK implementation and verification map](engineering/sdk-verification-map.md)
+- [First program and policy inputs](../sdk/README.md#first-program)
+- [External consumers](../examples/README.md)
+
 ## Architecture and specification
 - [System architecture](../ARCHITECTURE.md)
 - [Cryptographic construction](../spec/cryptographic-design.md)
@@ -51,6 +57,11 @@
 - [Complete eligible rating set and negative events](adr/0004-reputation-completeness.md)
 - [Unlinkability and Sybil-resistance model](adr/0005-identity-and-sybil-resistance.md)
 - [Aggregation decentralization and custody](adr/0006-aggregation-deployment.md)
+- [Native ratings](adr/0007-native-ratings-only.md)
+- [Product policy defaults](adr/0008-product-policy-defaults.md)
+- [Relationship diversity](adr/0009-relationship-diversity-weighting.md)
+- [Rust workspace layout](adr/0010-rust-workspace-crate-layout.md)
+- [Accepted Rust/WASM binding scope](adr/0011-rust-wasm-binding.md)
 
 ## Existing foundation
 - [Protocol](../spec/protocol.md)

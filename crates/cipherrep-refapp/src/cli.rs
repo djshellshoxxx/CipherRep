@@ -419,6 +419,14 @@ fn next_value<'a>(
 ) -> Result<&'a OsStr, RefAppError> {
     *idx += 1;
     match tokens.get(*idx) {
+        // A following long option or short help flag is not an explicit value.
+        // Use a path such as ./--json for a filename that starts with two hyphens.
+        // Inspect the native string without losing non-UTF-8 paths or signed numbers.
+        Some(v) if v.as_encoded_bytes().starts_with(b"--") || v.as_os_str() == OsStr::new("-h") => {
+            Err(RefAppError::Usage(format!(
+                "flag `{flag}` requires a value, not another option"
+            )))
+        }
         Some(v) if !v.is_empty() => Ok(v.as_os_str()),
         _ => Err(RefAppError::Usage(format!(
             "flag `{flag}` requires a non-empty value"
@@ -914,6 +922,46 @@ mod tests {
         assert!(parse_args(["run-scenario"]).is_err());
         assert!(parse_args(["unknown-cmd"]).is_err());
         assert!(parse_args::<[&str; 0], &str>([]).is_err());
+    }
+
+    #[test]
+    fn value_flags_do_not_consume_following_options() {
+        for args in [
+            ["doctor", "--out", "--json"],
+            ["verify-bundle", "--input", "--json"],
+            ["doctor", "--out", "-h"],
+            ["doctor", "--out", "--unknown"],
+        ] {
+            assert!(matches!(parse_args(args), Err(RefAppError::Usage(_))));
+        }
+        assert_eq!(
+            parse_args(["doctor", "--out", "./--json"]).unwrap(),
+            Command::Doctor {
+                json: false,
+                out: Some(PathBuf::from("./--json")),
+            }
+        );
+        assert!(matches!(
+            parse_args([
+                "messaging-demo",
+                "--class",
+                "conversational",
+                "--policy",
+                "no-expiry",
+                "--sent-at",
+                "-2",
+                "--now",
+                "-1",
+                "--action",
+                "inspect",
+            ])
+            .unwrap(),
+            Command::MessagingDemo {
+                sent_at: -2,
+                now: -1,
+                ..
+            }
+        ));
     }
 
     #[test]

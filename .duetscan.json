@@ -4,7 +4,10 @@
   "updated": "2026-12-26",
   "scanned": {
     "main": "83445ceb534c2f0def02f108e6aafbe95b61b9a6",
-    "prs": {},
+    "prs": {
+      "32": "ab28f04d956351d1a7fe0b898be9491d03f1b33c",
+      "33": "7405ebf4c66e91ff6a844af4140fd4940a76dd05"
+    },
     "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms (aead, ratchet, queue, suite, otp, retention and snapshot mostly), dcbor codecs in Rust, Go, JS and Python, most tools, CI workflows, JS example and part of the Python one, references to missing files. Circuits and adapters hold only a planned README. Not covered or only skimmed: comms error.rs and the restore path in snapshot.rs and retention.rs; dcbor harness and oracle; C test file; Rust and Go examples; validate_manifests, validate_sdk_contracts, check_external_consumers, check_isolated_modules, check_experimental, check_abi_symbols, check_ffi_header; docs prose. Owner-decision gates (D1-D5, B15, OD-*, license) left out on purpose."
   },
   "issues": [

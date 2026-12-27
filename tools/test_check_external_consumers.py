@@ -6,6 +6,7 @@ Run: python3 -I tools/test_check_external_consumers.py
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -13,12 +14,64 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import check_external_consumers as cec  # noqa: E402
+
+
+class StaticAndArtifactTests(unittest.TestCase):
+    def test_build_uses_reported_artifact_not_an_old_default_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = cec.default_ffi_lib_name()
+            old = root / "target" / "debug" / name
+            fresh = root / "configured-target" / "debug" / name
+            for lib in (old, fresh):
+                lib.parent.mkdir(parents=True)
+                lib.touch()
+            manifest = root / "crates/cipherrep-ffi/Cargo.toml"
+            message = {"reason": "compiler-artifact", "manifest_path": str(manifest),
+                       "target": {"name": "cipherrep_ffi", "crate_types": ["cdylib", "rlib"]},
+                       "filenames": [str(fresh)]}
+            result = subprocess.CompletedProcess([], 0, json.dumps(message) + "\n", "")
+            with mock.patch.object(cec.subprocess, "run", return_value=result) as build:
+                self.assertEqual(cec.resolve_ffi_lib(root, None, False), fresh.resolve())
+                self.assertIn("--message-format=json-render-diagnostics", build.call_args.args[0])
+            # Explicit skip-build and --ffi-lib are still intentional prebuilt modes.
+            self.assertEqual(cec.resolve_ffi_lib(root, str(old), True), old.resolve())
+            with mock.patch.object(cec.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
+                with self.assertRaises(cec.SetupError):
+                    cec.resolve_ffi_lib(root, None, False)
+
+    def test_python_public_imports_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            example = Path(tmp)
+            path = example / "consumer.py"
+            path.write_text("from cipherrep import init\n", encoding="utf-8")
+            cec.check_python_static(example)
+            path.write_text("from cipherrep import _ffi\n", encoding="utf-8")
+            with self.assertRaises(cec.ConsumerFailure):
+                cec.check_python_static(example)
+
+    def test_compact_js_imports_and_reexports_check_specifiers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            example = Path(tmp)
+            path = example / "consumer.mjs"
+            (example / cec.JS_INSTALLED_SCRIPT).write_text('import "@cipherrep/sdk-v0";', encoding="utf-8")
+            good = 'import{x}from"' + cec.JS_SDK_IMPORT + '";'
+            path.write_text(good, encoding="utf-8")
+            cec.check_js_static(example)
+            for statement in (
+                'import{x}from"../../sdk/wasm-ts/src/transport.mjs";',
+                'export * from "../../sdk/wasm-ts/src/transport.mjs";',
+            ):
+                path.write_text(good + "\n" + statement, encoding="utf-8")
+                with self.assertRaises(cec.ConsumerFailure):
+                    cec.check_js_static(example)
 
 
 class CheckExternalConsumersTests(unittest.TestCase):

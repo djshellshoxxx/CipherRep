@@ -76,8 +76,9 @@ FORBIDDEN_SUBSTRINGS = (
     "crates/cipherrep-ffi",
 )
 
+# Recognize literal side-effect, compact named, dynamic imports and re-exports.
 JS_IMPORT_RE = re.compile(
-    r"""(?:import\s+(?:[^;]*?\s+from\s+)?|import\s*\(\s*)["']([^"']+)["']""",
+    r"""(?:\bimport\s*(?:\(\s*|[^;"']*?\bfrom\b\s*)?|\bexport\s*(?:\*[^;"']*?|\{[^}]*\})\s*from\b\s*)["']([^"']+)["']""",
     re.DOTALL,
 )
 JS_SDK_IMPORT = "../../sdk/wasm-ts/src/index.mjs"
@@ -119,7 +120,7 @@ def resolve_ffi_lib(root: Path, ffi_lib_arg: str | None, skip_build: bool) -> Pa
     if not skip_build:
         try:
             proc = subprocess.run(
-                ["cargo", "build", "-p", "cipherrep-ffi", "--locked"],
+                ["cargo", "build", "-p", "cipherrep-ffi", "--locked", "--message-format=json-render-diagnostics"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -132,13 +133,43 @@ def resolve_ffi_lib(root: Path, ffi_lib_arg: str | None, skip_build: bool) -> Pa
                 f"cargo build -p cipherrep-ffi --locked failed:\n{proc.stderr.strip()}"
             )
 
+        # Bind consumers to the artifact Cargo reported for this build, rather
+        # than guessing a target directory that may contain an older library.
+        manifest = (root / "crates" / "cipherrep-ffi" / "Cargo.toml").resolve()
+        lib_name = default_ffi_lib_name()
+        artifacts = set()
+        for line in proc.stdout.splitlines():
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+                continue
+            target = message.get("target", {})
+            manifest_path = message.get("manifest_path")
+            if (target.get("name") != "cipherrep_ffi"
+                    or "cdylib" not in target.get("crate_types", [])
+                    or not isinstance(manifest_path, str)
+                    or (root / manifest_path).resolve() != manifest):
+                continue
+            for filename in message.get("filenames", []):
+                candidate = (root / filename).resolve()
+                if candidate.name == lib_name and candidate.is_file():
+                    artifacts.add(candidate)
+        if len(artifacts) != 1:
+            raise SetupError("cargo did not report exactly one existing cipherrep-ffi shared library")
+        return next(iter(artifacts))
+
+    # --skip-build explicitly opts into an existing artifact; respect the
+    # environment's target directory rather than falling back to the default.
     lib_name = default_ffi_lib_name()
+    target_dir = (root / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     for profile in ("debug", "release"):
-        candidate = (root / "target" / profile / lib_name).resolve()
+        candidate = (target_dir / profile / lib_name).resolve()
         if candidate.is_file():
             return candidate
     raise SetupError(
-        f"compiled FFI library {lib_name} not found under {root / 'target'}; "
+        f"compiled FFI library {lib_name} not found under {target_dir}; "
         "build cipherrep-ffi or pass --ffi-lib"
     )
 
@@ -220,6 +251,9 @@ def check_python_static(example_dir: Path) -> None:
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if mod == "cipherrep" and node.level == 0:
+                for alias in node.names:
+                    if alias.name.startswith("_"):
+                        raise ConsumerFailure(f"python-consumer forbidden private import: {alias.name}")
                 continue
             if mod.startswith("cipherrep.") or node.level > 0:
                 raise ConsumerFailure(f"python-consumer forbidden deep/relative import: {mod!r}")

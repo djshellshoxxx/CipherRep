@@ -42,12 +42,10 @@ use cipherrep_reputation::{
 };
 use cipherrep_types::{Outcome, Reason, Status};
 use cipherrep_verifier::{
-    ChallengeStore, Identifier, LocalVersion, MessageVersion, VerifierGateInput,
-    check_freshness as core_check_freshness, check_noncrypto_pipeline,
-    check_policy_binding as core_check_policy_binding, check_version_gate,
+    Identifier, LocalVersion, MessageVersion, VerifierGateInput,
+    check_policy_binding as core_check_policy_binding, check_version_gate, try_check_freshness,
+    try_check_noncrypto_pipeline,
 };
-
-use std::cell::Cell;
 
 pub use crate::conformance::KNOWN_PROFILES;
 pub use crate::error::{ErrorCategory, SdkError, SdkErrorCode, VerifierStatus};
@@ -572,49 +570,24 @@ fn charge_binding(
     budget.charge(&presented.audience_id)
 }
 
-/// Adapts a [`ReplayStore`] to the core's yes/no store and remembers a failed lookup.
-struct ReplayStoreBridge<'a, S: ReplayStore + ?Sized> {
-    store: &'a S,
-    failed: Cell<bool>,
-}
-
-impl<'a, S: ReplayStore + ?Sized> ReplayStoreBridge<'a, S> {
-    fn new(store: &'a S) -> Self {
-        Self {
-            store,
-            failed: Cell::new(false),
-        }
-    }
-
-    /// Discard the core outcome if the store could not answer.
-    fn check_available(&self) -> Result<(), SdkError> {
-        if self.failed.get() {
-            return Err(SdkError::new(
-                SdkErrorCode::CapabilityUnavailable,
-                "replay store is unavailable",
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl<S: ReplayStore + ?Sized> ChallengeStore for ReplayStoreBridge<'_, S> {
-    fn has_seen(&self, challenge: Identifier<'_>) -> bool {
-        match self.store.lookup(challenge.as_str()) {
-            ReplayLookup::Unseen => false,
-            ReplayLookup::Seen => true,
-            // Answer "seen" so the core cannot pass; the caller then gets an error.
-            ReplayLookup::Unavailable => {
-                self.failed.set(true);
-                true
-            }
-        }
+/// Keep lookup failure separate from either replay verdict.
+fn replay_lookup<S: ReplayStore + ?Sized>(
+    store: &S,
+    challenge: Identifier<'_>,
+) -> Result<bool, SdkError> {
+    match store.lookup(challenge.as_str()) {
+        ReplayLookup::Unseen => Ok(false),
+        ReplayLookup::Seen => Ok(true),
+        ReplayLookup::Unavailable => Err(SdkError::new(
+            SdkErrorCode::CapabilityUnavailable,
+            "replay store is unavailable",
+        )),
     }
 }
 
 /// Check presentation freshness and replay against caller-supplied `now` and `store`.
 ///
-/// Delegates to `cipherrep-verifier::check_freshness`. Does not read any system clock
+/// Delegates to `cipherrep-verifier::try_check_freshness`. Does not read any system clock
 /// or mutate `store`. Returns [`VerifierStatus::Continue`] on gate pass (never an authorization).
 ///
 /// # Errors
@@ -661,9 +634,9 @@ pub fn check_freshness<S: ReplayStore + ?Sized>(
     let Ok((now, decoded)) = decode_freshness(presentation, now) else {
         return Ok(invalid_enc());
     };
-    let bridge = ReplayStoreBridge::new(store);
-    let outcome = core_check_freshness(now, &decoded, policy.max_snapshot_age, &bridge);
-    bridge.check_available()?;
+    let outcome = try_check_freshness(now, &decoded, policy.max_snapshot_age, |challenge| {
+        replay_lookup(store, challenge)
+    })?;
     Ok(gates::result(
         outcome,
         Some(&policy.policy_id),
@@ -804,7 +777,7 @@ pub fn conformance_run_bytes(
 ///
 /// Validates all sub-stage encodings up front (fail-closed encoding precedence), then delegates
 /// deterministic gate ordering and non-overclaim normalization to
-/// `cipherrep-verifier::check_noncrypto_pipeline`:
+/// `cipherrep-verifier::try_check_noncrypto_pipeline`:
 /// 1. Version gate (P06) against `handle` (`supported_major`, `known_critical_fields`)
 /// 2. Policy binding (P02) against `policy`
 /// 3. Freshness and replay (P02) against `policy.max_snapshot_age()`, `input.now`, and `store`
@@ -1014,11 +987,12 @@ fn pipeline_inner<S: ReplayStore + ?Sized>(
         presentation,
         max_snapshot_age: policy.max_snapshot_age,
     };
-    let bridge = ReplayStoreBridge::new(store);
-    let outcome = check_noncrypto_pipeline(&verifier_input, &bridge, lifecycle_outcomes, || {
-        evaluate(&input.ratings, policy.threshold, policy.minimum_count)
-    });
-    bridge.check_available()?;
+    let outcome = try_check_noncrypto_pipeline(
+        &verifier_input,
+        |challenge| replay_lookup(store, challenge),
+        lifecycle_outcomes,
+        || evaluate(&input.ratings, policy.threshold, policy.minimum_count),
+    )?;
 
     let mut passed = vec!["version_gate", "policy_binding", "freshness"];
     if !input.lifecycle_traces.is_empty() {

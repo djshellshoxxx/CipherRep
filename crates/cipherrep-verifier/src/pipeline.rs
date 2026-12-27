@@ -10,8 +10,8 @@
 //! `Status::Continue` with `reason: None` and NEVER emit `Status::Valid`.
 //! Cryptographic verification remains gated on open owner decisions D1/D3/D4.
 
-use crate::freshness::{ChallengeStore, Presentation, check_freshness};
-use crate::ident::Instant;
+use crate::freshness::{ChallengeStore, Presentation, try_check_freshness};
+use crate::ident::{Identifier, Instant};
 use crate::policy::{PresentedBinding, VerifierPolicy, check_policy_binding};
 use crate::version::{LocalVersion, MessageVersion, check_version_gate};
 use cipherrep_types::{Outcome, Reason, Status};
@@ -50,19 +50,29 @@ pub fn check_verifier_pipeline<S: ChallengeStore + ?Sized>(
     input: &VerifierGateInput<'_>,
     store: &S,
 ) -> Outcome {
+    let Ok(outcome) = try_check_verifier_pipeline(input, |challenge| {
+        Ok::<_, core::convert::Infallible>(store.has_seen(challenge))
+    });
+    outcome
+}
+
+fn try_check_verifier_pipeline<E>(
+    input: &VerifierGateInput<'_>,
+    lookup: impl FnOnce(Identifier<'_>) -> Result<bool, E>,
+) -> Result<Outcome, E> {
     let version = check_version_gate(&input.local_version, &input.message_version);
     if version != Outcome::continue_() {
-        return version;
+        return Ok(version);
     }
     let policy = check_policy_binding(&input.verifier_policy, &input.presented_binding);
     if policy != Outcome::continue_() {
-        return policy;
+        return Ok(policy);
     }
-    check_freshness(
+    try_check_freshness(
         input.now,
         &input.presentation,
         input.max_snapshot_age,
-        store,
+        lookup,
     )
 }
 
@@ -91,33 +101,53 @@ where
     L: IntoIterator<Item = Outcome>,
     A: FnOnce() -> Outcome,
 {
-    let verifier_outcome = check_verifier_pipeline(verifier, store);
+    let Ok(outcome) = try_check_noncrypto_pipeline(
+        verifier,
+        |challenge| Ok::<_, core::convert::Infallible>(store.has_seen(challenge)),
+        lifecycle_gates,
+        arithmetic_gate,
+    );
+    outcome
+}
+
+/// Run the same gates as [`check_noncrypto_pipeline`] with a fallible replay lookup.
+/// Earlier rejections never call the lookup. A failed lookup stops evaluation
+/// before consuming lifecycle outcomes or invoking the arithmetic gate.
+///
+/// # Errors
+/// Propagates the lookup error with no verifier outcome. See [`try_check_freshness`].
+pub fn try_check_noncrypto_pipeline<E>(
+    verifier: &VerifierGateInput<'_>,
+    lookup: impl FnOnce(Identifier<'_>) -> Result<bool, E>,
+    lifecycle_gates: impl IntoIterator<Item = Outcome>,
+    arithmetic_gate: impl FnOnce() -> Outcome,
+) -> Result<Outcome, E> {
+    let verifier_outcome = try_check_verifier_pipeline(verifier, lookup)?;
     if verifier_outcome != Outcome::continue_() {
-        return verifier_outcome;
+        return Ok(verifier_outcome);
     }
     for gate in lifecycle_gates {
         match gate.status {
             Status::Continue if gate.is_well_formed() => {}
             // A lifecycle gate may not claim VALID or attach a reason to a pass.
             Status::Valid | Status::Continue => {
-                return Outcome::rejected(Reason::InvalidEncoding);
+                return Ok(Outcome::rejected(Reason::InvalidEncoding));
             }
-            _ => return gate,
+            _ => return Ok(gate),
         }
     }
     let arith = arithmetic_gate();
-    match arith.status {
+    Ok(match arith.status {
         Status::Valid | Status::Continue if arith.is_well_formed() => Outcome::continue_(),
         Status::Valid | Status::Continue => Outcome::rejected(Reason::InvalidEncoding),
         _ => arith,
-    }
+    })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use crate::ident::Identifier;
 
     struct Seen<'a>(&'a [&'a str]);
 
@@ -168,6 +198,84 @@ mod tests {
             now: t(1500),
             presentation: Presentation::new(t(1000), t(2000), t(1450), id("c-new")).unwrap(),
             max_snapshot_age: 100,
+        }
+    }
+
+    #[test]
+    fn unavailable_replay_lookup_returns_no_verdict_and_stops_downstream_work() {
+        let fixture = base_fixture();
+        let input = valid_input(&fixture);
+        let mut lifecycle_called = false;
+        let mut arithmetic_called = false;
+        let mut queries = Vec::new();
+        let result = try_check_noncrypto_pipeline(
+            &input,
+            |challenge| {
+                queries.push(challenge.as_str().to_owned());
+                Err("store unavailable")
+            },
+            core::iter::once_with(|| {
+                lifecycle_called = true;
+                Outcome::continue_()
+            }),
+            || {
+                arithmetic_called = true;
+                Outcome::valid()
+            },
+        );
+        assert_eq!(queries, ["c-new"]);
+        assert_eq!(result, Err("store unavailable"));
+        assert!(!lifecycle_called);
+        assert!(!arithmetic_called);
+    }
+
+    #[test]
+    fn rejected_inputs_do_not_disclose_the_challenge_to_the_lookup() {
+        let f = base_fixture();
+        let mut old = valid_input(&f);
+        old.now = t(2000);
+        let mut unknown = valid_input(&f);
+        unknown.message_version = MessageVersion::new(2, 0, &f.critical);
+        let mut unbound = valid_input(&f);
+        unbound.presented_binding = PresentedBinding::new(
+            id("market-trade-v1"),
+            id("marketplace.trade"),
+            id("suite-a"),
+            id("elsewhere"),
+        );
+        for (input, reason) in [
+            (old, Reason::ExpiredPresentation),
+            (unknown, Reason::UnsupportedVersion),
+            (unbound, Reason::AudienceMismatch),
+        ] {
+            let result = try_check_noncrypto_pipeline(
+                &input,
+                |_| Err("unexpected lookup"),
+                [],
+                Outcome::valid,
+            );
+            assert_eq!(result, Ok(Outcome::rejected(reason)));
+        }
+    }
+
+    #[test]
+    fn successful_lookup_preserves_the_original_verifier_outcome() {
+        let f = base_fixture();
+        let input = valid_input(&f);
+        for seen in [true, false] {
+            let store = if seen { Seen(&["c-new"]) } else { Seen(&[]) };
+            let result =
+                try_check_noncrypto_pipeline(&input, |_| Ok::<_, ()>(seen), [], Outcome::valid);
+            let expected = if seen {
+                Outcome::rejected(Reason::ReplayedChallenge)
+            } else {
+                Outcome::continue_()
+            };
+            assert_eq!(result, Ok(expected));
+            assert_eq!(
+                check_noncrypto_pipeline(&input, &store, [], Outcome::valid),
+                expected
+            );
         }
     }
 

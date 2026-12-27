@@ -13,6 +13,7 @@
   {"id": "small-limits/input/03", "source": "PROFILE.md, input limit, 17 bytes", "op": "decode-error", "hex": "0000000000000000000000000000000000", "error": "INPUT_TOO_LONG", "offset": 0, "rfc_class": "not-well-formed"},
   {"id": "small-limits/input/04", "source": "PROFILE.md, input limit, 17 bytes in profile", "op": "decode-error", "hex": "8344000000004400000000814400000000", "error": "INPUT_TOO_LONG", "offset": 0, "rfc_class": "limit"},
   {"id": "small-limits/input/05", "source": "PROFILE.md, input limit, closed map", "op": "closed-map", "allowed": "[ ]", "hex": "0000000000000000000000000000000000", "error": "INPUT_TOO_LONG", "offset": 0},
+  {"id": "small-limits/allowed-keys/01", "source": "PROFILE.md, caller key set exempt from item and string limits", "op": "closed-map", "allowed": "[ t6162636465 i0 i1 i2 ]", "hex": "a102f6"},
   {"id": "small-limits/output/01", "source": "PROFILE.md, input limit, 17 bytes", "op": "encode-error", "value": "[ b00000000 b00000000 [ b00000000 ] ]", "error": "OUTPUT_TOO_LONG"},
   {"id": "small-limits/output/02", "source": "PROFILE.md, input limit, nesting first", "op": "encode-error", "value": "[ b00000000 b00000000 [ b00000000 [ ] ] ]", "error": "DEPTH_EXCEEDED"},
   {"id": "small-limits/string/01", "source": "PROFILE.md, string limit", "op": "roundtrip", "value": "b00000000", "hex": "4400000000", "sha256": "093f931703155bc6bf1c13039ffdb49856410b2b359c93cab8e52059073ecef9"},

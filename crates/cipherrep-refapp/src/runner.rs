@@ -1279,10 +1279,39 @@ mod tests {
 
     #[test]
     fn pipeline_requires_closed_nested_objects() {
-        let source =
-            include_str!("../../../tests/fixtures/pipeline/pipe-all-gates-pass-continue.json");
-        let fixture: serde_json::Value = serde_json::from_str(source).unwrap();
-        assert!(run_pipeline_str(source).is_ok());
+        // Keep unit fixtures inside this crate; the shared corpus is exercised
+        // independently by the conformance suite.
+        let fixture = serde_json::json!({
+            "fixture_id": "unit-closed-pipeline",
+            "profile": "P10-pipeline",
+            "input": {
+                "version": {
+                    "local": {"major": 1, "known_critical": ["policy-id", "audience"]},
+                    "message": {"major": 1, "minor": 0, "critical": ["policy-id"]}
+                },
+                "policy": {
+                    "verifier": {
+                        "policy_id": "market-trade-v1", "domain_id": "marketplace.trade",
+                        "allowed_suites": ["suite-a"], "audience_id": "verifier-1"
+                    },
+                    "presentation": {
+                        "policy_id": "market-trade-v1", "domain_id": "marketplace.trade",
+                        "suite_id": "suite-a", "audience_id": "verifier-1"
+                    }
+                },
+                "freshness": {
+                    "now": 1500,
+                    "verifier": {"max_snapshot_age": 100, "seen_challenges": ["c-old"]},
+                    "presentation": {
+                        "issued_at": 1000, "expires_at": 2000,
+                        "snapshot_time": 1450, "challenge_id": "c-new"
+                    }
+                },
+                "lifecycle": [{"machine": "authorization", "events": ["issued", "consumed"]}],
+                "arithmetic": {"ratings": [95, 90, 85], "threshold": 90, "minimum_count": 3}
+            }
+        });
+        assert!(run_pipeline_str(&fixture.to_string()).is_ok());
         assert!(run_pipeline_str(&fixture["input"].to_string()).is_ok());
         for path in [
             "/input/version",

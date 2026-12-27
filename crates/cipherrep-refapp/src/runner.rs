@@ -621,9 +621,9 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     }
 
     // 1. Version section
-    let version = require_obj(input_obj, "version")?;
-    let local = require_obj(version, "local")?;
-    let message = require_obj(version, "message")?;
+    let version = require_closed_obj(input_obj, "version", &["local", "message"])?;
+    let local = require_closed_obj(version, "local", &["major", "known_critical"])?;
+    let message = require_closed_obj(version, "message", &["major", "minor", "critical"])?;
     let local_major = require_int(local, "major")?;
     let known_critical = optional_str_list(local, "known_critical")?;
     let msg_major = require_int(message, "major")?;
@@ -631,9 +631,17 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     let msg_critical = require_str_list(message, "critical")?;
 
     // 2. Policy section
-    let policy_sec = require_obj(input_obj, "policy")?;
-    let pv = require_obj(policy_sec, "verifier")?;
-    let pp = require_obj(policy_sec, "presentation")?;
+    let policy_sec = require_closed_obj(input_obj, "policy", &["verifier", "presentation"])?;
+    let pv = require_closed_obj(
+        policy_sec,
+        "verifier",
+        &["policy_id", "domain_id", "allowed_suites", "audience_id"],
+    )?;
+    let pp = require_closed_obj(
+        policy_sec,
+        "presentation",
+        &["policy_id", "domain_id", "suite_id", "audience_id"],
+    )?;
     let v_policy_id = require_str(pv, "policy_id")?;
     let v_domain_id = require_str(pv, "domain_id")?;
     let v_audience_id = require_str(pv, "audience_id")?;
@@ -647,10 +655,19 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     };
 
     // 3. Freshness section
-    let freshness = require_obj(input_obj, "freshness")?;
+    let freshness =
+        require_closed_obj(input_obj, "freshness", &["now", "verifier", "presentation"])?;
     let now = require_int(freshness, "now")?;
-    let fv = require_obj(freshness, "verifier")?;
-    let fp = require_obj(freshness, "presentation")?;
+    let fv = require_closed_obj(
+        freshness,
+        "verifier",
+        &["max_snapshot_age", "seen_challenges"],
+    )?;
+    let fp = require_closed_obj(
+        freshness,
+        "presentation",
+        &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
+    )?;
     let max_snapshot_age = require_int(fv, "max_snapshot_age")?;
     let seen_challenges = require_str_list(fv, "seen_challenges")?;
     let presentation = FreshnessPresentation {
@@ -669,6 +686,12 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
             ));
         };
         for entry in entries {
+            if !entry.has_only_keys(&["machine", "events"]) {
+                return Err(RefAppError::InvalidInput(
+                    "pipeline lifecycle entry contains unexpected keys or is not an object"
+                        .to_owned(),
+                ));
+            }
             let machine_str = require_str(entry, "machine")?;
             let Some(machine) = LifecycleMachine::from_label(machine_str) else {
                 return Err(RefAppError::InvalidInput(format!(
@@ -681,7 +704,11 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     }
 
     // 5. Arithmetic section
-    let arith = require_obj(input_obj, "arithmetic")?;
+    let arith = require_closed_obj(
+        input_obj,
+        "arithmetic",
+        &["ratings", "threshold", "minimum_count"],
+    )?;
     let threshold = require_int(arith, "threshold")?;
     let minimum_count = require_int(arith, "minimum_count")?;
     let Some(ratings_arr) = arith.get("ratings").and_then(StrictJson::as_array) else {
@@ -1095,9 +1122,17 @@ pub fn run_doctor() -> MockEnvelope {
     env
 }
 
-fn require_obj<'a>(obj: &'a StrictJson, key: &str) -> Result<&'a StrictJson, RefAppError> {
+// Keep the standalone pipeline's nested input schema closed like the SDK P10 decoder.
+fn require_closed_obj<'a>(
+    obj: &'a StrictJson,
+    key: &str,
+    allowed: &[&str],
+) -> Result<&'a StrictJson, RefAppError> {
     match obj.get(key) {
-        Some(v @ StrictJson::Object(_)) => Ok(v),
+        Some(v @ StrictJson::Object(_)) if v.has_only_keys(allowed) => Ok(v),
+        Some(StrictJson::Object(_)) => Err(RefAppError::InvalidInput(format!(
+            "field `{key}` contains unexpected keys"
+        ))),
         Some(_) => Err(RefAppError::InvalidInput(format!(
             "field `{key}` must be a JSON object"
         ))),
@@ -1240,6 +1275,73 @@ mod tests {
         assert!(!ha.contains("93"));
         assert!(!ja.contains("77"));
         assert!(!ja.contains("93"));
+    }
+
+    #[test]
+    fn pipeline_requires_closed_nested_objects() {
+        // Keep unit fixtures inside this crate; the shared corpus is exercised
+        // independently by the conformance suite.
+        let fixture = serde_json::json!({
+            "fixture_id": "unit-closed-pipeline",
+            "profile": "P10-pipeline",
+            "input": {
+                "version": {
+                    "local": {"major": 1, "known_critical": ["policy-id", "audience"]},
+                    "message": {"major": 1, "minor": 0, "critical": ["policy-id"]}
+                },
+                "policy": {
+                    "verifier": {
+                        "policy_id": "market-trade-v1", "domain_id": "marketplace.trade",
+                        "allowed_suites": ["suite-a"], "audience_id": "verifier-1"
+                    },
+                    "presentation": {
+                        "policy_id": "market-trade-v1", "domain_id": "marketplace.trade",
+                        "suite_id": "suite-a", "audience_id": "verifier-1"
+                    }
+                },
+                "freshness": {
+                    "now": 1500,
+                    "verifier": {"max_snapshot_age": 100, "seen_challenges": ["c-old"]},
+                    "presentation": {
+                        "issued_at": 1000, "expires_at": 2000,
+                        "snapshot_time": 1450, "challenge_id": "c-new"
+                    }
+                },
+                "lifecycle": [{"machine": "authorization", "events": ["issued", "consumed"]}],
+                "arithmetic": {"ratings": [95, 90, 85], "threshold": 90, "minimum_count": 3}
+            }
+        });
+        assert!(run_pipeline_str(&fixture.to_string()).is_ok());
+        assert!(run_pipeline_str(&fixture["input"].to_string()).is_ok());
+        for path in [
+            "/input/version",
+            "/input/version/local",
+            "/input/version/message",
+            "/input/policy",
+            "/input/policy/verifier",
+            "/input/policy/presentation",
+            "/input/freshness",
+            "/input/freshness/verifier",
+            "/input/freshness/presentation",
+            "/input/lifecycle/0",
+            "/input/arithmetic",
+        ] {
+            let mut changed = fixture.clone();
+            changed
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    "unused_note".to_owned(),
+                    serde_json::Value::String("note".to_owned()),
+                );
+            let result = run_pipeline_str(&changed.to_string());
+            assert!(
+                matches!(result, Err(RefAppError::InvalidInput(_))),
+                "{path}"
+            );
+        }
     }
 
     #[test]

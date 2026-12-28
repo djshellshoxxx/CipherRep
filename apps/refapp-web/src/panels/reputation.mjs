@@ -40,16 +40,27 @@ export const DIVERSITY_PRESETS = Object.freeze([
     rows: nativeRows(["cp-only"], Array(100).fill(95)),
     policy: { minUniqueCounterparties: 5, repeatK: 2, minRepeatCounterparties: 1, perCounterpartyCap: 5, minSaturatedDepth: 20, minTotalRatings: 20 },
   },
+  {
+    label: "Non-native provenance (external)",
+    fixture_id: "div-provenance-external-rejected",
+    rows: [
+      "cp-1,95,native",
+      "cp-1,90,native",
+      "cp-2,85,native",
+      "cp-3,100,external",
+    ].join("\n"),
+    policy: { minUniqueCounterparties: 2, repeatK: 2, minRepeatCounterparties: 1, perCounterpartyCap: 5, minSaturatedDepth: 3, minTotalRatings: 3 },
+  },
 ]);
 
-/** One `counterpartyId,rating,provenance` row per line. Identifiers are not trimmed; Rust judges the values. */
+/** One `counterpartyId,rating,provenance` row per line. Identifiers and provenance are not trimmed; Rust judges the values. */
 export function parseContributions(text) {
-  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
+  return text.split(/\r?\n/).filter((line) => line.trim() !== "").map((line) => {
     const [counterpartyId, rating = "", ...rest] = line.split(",");
     return {
       counterpartyId,
       rating: /^-?\d+$/.test(rating.trim()) ? Number(rating.trim()) : Number.NaN,
-      provenance: rest.join(",").trim(),
+      provenance: rest.join(","),
     };
   });
 }
@@ -64,7 +75,7 @@ function createDiversitySection(announce) {
 
   // Names the first bad rating by its line in the box, or says what to check when nothing is marked.
   function explain(reason) {
-    const lines = rowsInput.value.split("\n");
+    const lines = rowsInput.value.split(/\r?\n/);
     const filled = lines.flatMap((line, i) => (line.trim() ? [{ number: i + 1, rating: line.split(",")[1] ?? "" }] : []));
     const bad = filled[firstBadRating(filled.map((row) => row.rating))];
     rowsNote.set(bad ? `Not a whole number from 0 to 100, line ${bad.number}: ${bad.rating.trim() || "(empty)"}` : "");
@@ -104,7 +115,11 @@ function createDiversitySection(announce) {
       );
     }
     renderEnvelopeResult(resultBox, envelope, { heading: "P11 Diversity Gate Output" });
-    announce(`diversity_gate ${envelope.diversity_gate}${envelope.reason ? ` ${envelope.reason}` : ""}`);
+    announce(
+      envelope.diversity_gate
+        ? `diversity_gate ${envelope.diversity_gate}`
+        : `P11 diversity rejected: ${envelope.status}${envelope.reason ? ` ${envelope.reason}` : ""}`
+    );
   }
 
   return el("div", { class: "card", id: "rep-diversity-section" }, [
@@ -308,9 +323,9 @@ export function initReputationPanel(container, announce) {
   clearNode(container);
   container.appendChild(
     el("div", { class: "panel-intro" }, [
-      el("h2", { text: "2. Reputation Threshold & Selective Disclosure Explorer" }),
+      el("h2", { text: "2. Reputation Threshold, P11 Counterparty Diversity & Selective Disclosure Explorer" }),
       el("p", {
-        text: "Test DS-001..DS-004 or DS-020, or enter custom synthetic ratings [0..100]. Passing R0 emits arithmetic_gate: PASS — never status: VALID.",
+        text: "Test DS-001..DS-004 or DS-020, enter custom synthetic ratings [0..100], or evaluate P11 counterparty diversity and native-provenance eligibility below. Passing R0 emits arithmetic_gate: PASS — never status: VALID.",
       }),
     ])
   );

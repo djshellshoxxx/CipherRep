@@ -80,10 +80,9 @@ const LEGACY_REPORT_NOTICE =
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-function validateGateFields(obj, pathLabel, violations, studio = false) {
+function validateGateFields(obj, pathLabel, violations) {
   for (const [key, val] of Object.entries(obj)) {
     if (key === "gate" || key.endsWith("_gate")) {
-      if (studio && (key === "pipeline_gate" || key === "diversity_gate") && val === "INVALID") continue;
       const allowed = Object.hasOwn(GATE_ENUMS, key) ? GATE_ENUMS[key] : GENERIC_GATE_VALUES;
       if (val === "VALID" || typeof val !== "string" || !allowed.has(val)) {
         violations.push(
@@ -161,7 +160,7 @@ function validateEnvelopeObject(obj, pathLabel, violations, { batch = false, stu
   }
 
   validateKeys(obj, batch ? BATCH_KEYS : studio ? STUDIO_KEYS : ENVELOPE_KEYS, pathLabel, violations);
-  validateGateFields(obj, pathLabel, violations, studio);
+  validateGateFields(obj, pathLabel, violations);
 }
 
 function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0, studio = false) {
@@ -211,7 +210,7 @@ function scanNestedAntiOverclaim(node, pathLabel, violations, depth = 0, studio 
     violations.push(`${pathLabel}.suite_id must be null in Stage R-B mock mode.`);
   }
 
-  validateGateFields(node, pathLabel, violations, studio);
+  validateGateFields(node, pathLabel, violations);
 
   for (const [key, val] of Object.entries(node)) {
     if (key === "envelope") {

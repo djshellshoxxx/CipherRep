@@ -106,6 +106,39 @@ class StaticAndArtifactTests(unittest.TestCase):
             path.write_text('import/**/"' + cec.JS_SDK_IMPORT + '";', encoding="utf-8")
             cec.check_js_static(example)
 
+    def test_c_public_headers_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            example = Path(tmp)
+            main_c = example / "main.c"
+            good = "#include <cipherrep.h>\n#include <stdio.h>\nint main(void) { return 0; }\n"
+            main_c.write_text(good, encoding="utf-8")
+            cec.check_c_static(example)
+
+            for bad in (
+                '#include "../../sdk/c/cipherrep.h"\nint main(void) { return 0; }\n',
+                '#include "cipherrep.h"\nint main(void) { return 0; }\n',
+                '#include <../cipherrep.h>\nint main(void) { return 0; }\n',
+                '#include <cipherrep.h>\n#include <unistd.h>\nint main(void) { return 0; }\n',
+                '#include <cipherrep.h>\n#include SOME_MACRO\nint main(void) { return 0; }\n',
+                '#include <stdio.h>\nint main(void) { return 0; }\n',
+                '#include <cipherrep.h>\n/* cipherrep_verifier */\nint main(void) { return 0; }\n',
+            ):
+                with self.subTest(bad=bad):
+                    main_c.write_text(bad, encoding="utf-8")
+                    with self.assertRaises(cec.ConsumerFailure):
+                        cec.check_c_static(example)
+
+    def test_python_and_go_consumers_use_typed_apis(self) -> None:
+        py_text = (ROOT / "examples/python-consumer/consumer.py").read_text(encoding="utf-8")
+        self.assertNotIn("conformance_run", py_text)
+        for api in ("evaluate_pipeline", "evaluate_retention", "evaluate_diversity", "lifecycle_replay"):
+            self.assertIn(api, py_text)
+
+        go_text = (ROOT / "examples/go-consumer/main.go").read_text(encoding="utf-8")
+        self.assertNotIn("ConformanceRun", go_text)
+        for api in ("EvaluatePipeline", "EvaluateRetention", "EvaluateDiversity", "LifecycleReplay"):
+            self.assertIn(api, go_text)
+
 
 class CheckExternalConsumersTests(unittest.TestCase):
     ffi_lib: Path
@@ -151,13 +184,14 @@ class CheckExternalConsumersTests(unittest.TestCase):
             check=False,
         )
 
-    def test_baseline_all_four_consumers_pass_in_clean_temp_dirs(self) -> None:
+    def test_baseline_all_five_consumers_pass_in_clean_temp_dirs(self) -> None:
         proc = self._run_cli("--skip-build", "--ffi-lib", str(self.ffi_lib))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        for name in ("rust", "python", "go", "js"):
+        for name in ("rust", "python", "go", "js", "c"):
             self.assertIn(f"PASS [{name}]", proc.stdout)
         self.assertIn("PASS [js] mode=MOCK backend=rust-wasm", proc.stdout)
-        self.assertIn("4/4 external consumer(s)", proc.stdout)
+        self.assertIn("diversity=CONTINUE", proc.stdout)
+        self.assertIn("5/5 external consumer(s)", proc.stdout)
 
     def test_missing_and_corrupt_wasm_fail_closed(self) -> None:
         repo = self._make_temp_repo()
@@ -484,6 +518,65 @@ class CheckExternalConsumersTests(unittest.TestCase):
             "python",
         )
         self.assertEqual(missing_lib.returncode, 2)
+
+    def test_planted_diversity_valid_overclaim_fails_cli(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/js-consumer/consumer.mjs",
+            "diversity_gate: divPass.status,",
+            'diversity_gate: "VALID",',
+        )
+        proc = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "js",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("overclaim", proc.stderr)
+
+    def test_planted_c_consumer_static_and_overclaim_failures(self) -> None:
+        repo = self._make_temp_repo()
+        self._mutate(
+            repo,
+            "examples/c-consumer/main.c",
+            "\n#include <cipherrep.h>\n",
+            '\n#include "../../sdk/c/cipherrep.h"\n',
+        )
+        static_fail = self._run_cli(
+            "--root",
+            str(repo),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "c",
+        )
+        self.assertEqual(static_fail.returncode, 1, static_fail.stdout + static_fail.stderr)
+        self.assertIn("forbidden include", static_fail.stderr)
+
+        repo2 = self._make_temp_repo()
+        self._mutate(
+            repo2,
+            "examples/c-consumer/main.c",
+            '\\"authorizes_claim\\":false,',
+            '\\"authorizes_claim\\":true,',
+        )
+        overclaim = self._run_cli(
+            "--root",
+            str(repo2),
+            "--skip-build",
+            "--ffi-lib",
+            str(self.ffi_lib),
+            "--consumers",
+            "c",
+        )
+        self.assertEqual(overclaim.returncode, 1, overclaim.stdout + overclaim.stderr)
+        self.assertIn("overclaim", overclaim.stderr)
 
 
 if __name__ == "__main__":

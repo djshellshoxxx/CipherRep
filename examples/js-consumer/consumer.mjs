@@ -11,12 +11,14 @@ import {
   CipherRepError,
   checkFreshness,
   checkPolicyBinding,
+  evaluateDiversity,
   evaluatePipeline,
   evaluatePolicy,
   evaluateRetention,
   handleRelease,
   init,
   lifecycleApplyEvent,
+  lifecycleReplay,
   loadPolicy,
   loadWasm,
   negotiateVersion,
@@ -133,6 +135,23 @@ function run() {
     }
     require(doubleBlocked, "expected AUTHORIZATION_ALREADY_CONSUMED");
 
+    // Lifecycle replay (contribution valid path + authorization double-consume rejection)
+    const replayOk = lifecycleReplay(handle, "contribution", ["validated", "included", "revoked"]);
+    require(
+      replayOk.status === "CONTINUE" &&
+        replayOk.reason === null &&
+        replayOk.finalState === "revoked",
+      "lifecycleReplay contribution trace did not reach 'revoked'"
+    );
+
+    const replayDup = lifecycleReplay(handle, "authorization", ["issued", "consumed", "consumed"]);
+    require(
+      replayDup.status === "INVALID" &&
+        replayDup.reason === "DUPLICATE_AUTHORIZATION" &&
+        replayDup.finalState === null,
+      "lifecycleReplay double-consume was not rejected with DUPLICATE_AUTHORIZATION"
+    );
+
     // Noncryptographic P10 pipeline (CONTINUE, never VALID)
     const pipeRes = evaluatePipeline(
       handle,
@@ -150,6 +169,52 @@ function run() {
     require(
       pipeRes.status === "CONTINUE" && pipeRes.mock === true && pipeRes.authorizesClaim === false,
       "evaluatePipeline must emit CONTINUE with mock=true and authorizesClaim=false"
+    );
+
+    // P11 counterparty diversity & native-provenance eligibility (CONTINUE, never VALID)
+    const divPolicy = {
+      minUniqueCounterparties: 3,
+      repeatK: 2,
+      minRepeatCounterparties: 2,
+      perCounterpartyCap: 2,
+      minSaturatedDepth: 5,
+      minTotalRatings: 6,
+    };
+    const divContributions = [
+      { counterpartyId: "cp-a", rating: 90, provenance: "native" },
+      { counterpartyId: "cp-a", rating: 85, provenance: "native" },
+      { counterpartyId: "cp-a", rating: 80, provenance: "native" },
+      { counterpartyId: "cp-b", rating: 75, provenance: "native" },
+      { counterpartyId: "cp-b", rating: 70, provenance: "native" },
+      { counterpartyId: "cp-c", rating: 65, provenance: "native" },
+    ];
+    const divPass = evaluateDiversity(handle, {
+      contributions: divContributions,
+      policy: divPolicy,
+    });
+    require(
+      divPass.status === "CONTINUE" &&
+        divPass.reason === null &&
+        divPass.mock === true &&
+        divPass.uniqueCounterparties === 3 &&
+        divPass.repeatCounterparties === 2 &&
+        divPass.saturatedDepth === 5 &&
+        divPass.totalRatings === 6,
+      "evaluateDiversity did not return expected CONTINUE metrics"
+    );
+
+    const divExt = evaluateDiversity(handle, {
+      contributions: [
+        ...divContributions,
+        { counterpartyId: "cp-ext", rating: 100, provenance: "external" },
+      ],
+      policy: divPolicy,
+    });
+    require(
+      divExt.status === "INVALID" &&
+        divExt.reason === "INVALID_ELIGIBILITY" &&
+        divExt.mock === true,
+      "evaluateDiversity did not reject external provenance with INVALID_ELIGIBILITY"
     );
 
     // CR-COM-001 retention: conversational purge vs ReputationEvidence preservation
@@ -242,7 +307,9 @@ function run() {
       replay_detected: replayDetected,
       lifecycle_next_state: step2.nextState,
       lifecycle_double_consume_blocked: doubleBlocked,
+      lifecycle_replay_final_state: replayOk.finalState,
       pipeline_status: pipeRes.status,
+      diversity_gate: divPass.status,
       conversational_purged: conversationalPurged,
       evidence_preserved: evidencePreserved,
       d3_d4_blocked: true,

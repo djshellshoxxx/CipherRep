@@ -283,6 +283,29 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
     assert.deepEqual(view.envelope.blockedBy, ["B15"]);
   }
 
+  // Interactive custom trace runner replays sequences live in Rust/WASM via lifecycleReplay.
+  const customTraces = await evaluate(`(() => {
+    const panel = document.querySelector('#panel-lifecycle');
+    const select = document.querySelector('#lc-machine-select');
+    const trace = document.querySelector('#lc-trace-input');
+    const run = document.querySelector('#lc-trace-run-btn');
+    select.value = 'authorization';
+    select.dispatchEvent(new Event('change'));
+    return ['issued, consumed', 'issued, consumed, consumed', 'consumed'].map((seq) => {
+      trace.value = seq;
+      run.click();
+      return JSON.parse(panel.querySelector('.json-preview').textContent);
+    });
+  })()`);
+  assert.equal(customTraces[0].lifecycle_gate, "CONTINUE");
+  assert.equal(customTraces[0].final_state, "consumed");
+  assert.equal(customTraces[1].lifecycle_gate, "INVALID");
+  assert.equal(customTraces[1].reason, "DUPLICATE_AUTHORIZATION");
+  assert.equal(customTraces[1].final_state, null);
+  assert.equal(customTraces[2].lifecycle_gate, "INVALID");
+  assert.equal(customTraces[2].reason, "INVALID_TRANSITION");
+  assert.equal(customTraces[2].final_state, null);
+
   // Empty or out-of-range fields replace the previous result instead of passing or keeping it.
   const badInput = await evaluate(`(() => {
     document.querySelector('[data-panel-target="panel-reputation"]').click();
@@ -341,7 +364,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   assert.equal(badInput.emptyNow, "true");
   assert.equal(badInput.restoredNow, null);
 
-  // The P11 section starts empty, shows the integer counts for a preset and rejects an empty field.
+  // The P11 section starts empty, shows the integer counts for a preset, rejects non-native provenance, and rejects an empty field.
   const diversity = await evaluate(`(() => {
     document.querySelector('[data-panel-target="panel-reputation"]').click();
     const section = document.querySelector('#rep-diversity-section');
@@ -353,14 +376,20 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
     });
     click('Synthetic preset: 20 counterparties x 5');
     const preset = view();
+    click('Synthetic preset: Non-native provenance (external)');
+    const externalPreset = view();
     document.querySelector('#rep-div-repeatK').value = '';
     click('Evaluate P11 Diversity Gate');
-    return { empty: before === null, preset, rejected: view() };
+    return { empty: before === null, preset, externalPreset, rejected: view() };
   })()`);
   assert.equal(diversity.empty, true);
   assert.equal(diversity.preset.envelope.diversity_gate, "CONTINUE");
   assert.equal(diversity.preset.envelope.status, null);
   assert.deepEqual(diversity.preset.counts, ["20", "20", "100", "100"]);
+  assert.equal(diversity.externalPreset.envelope.diversity_gate, undefined);
+  assert.equal(diversity.externalPreset.envelope.status, "INVALID");
+  assert.equal(diversity.externalPreset.envelope.reason, "INVALID_ELIGIBILITY");
+  assert.equal(diversity.rejected.envelope.diversity_gate, undefined);
   assert.equal(diversity.rejected.envelope.reason, "INVALID_ENCODING");
   assert.deepEqual(diversity.rejected.counts, []);
 
@@ -489,6 +518,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
       return document.querySelector('#panel-conformance').textContent;
     };
     return [
+      check({ fixture_id: 'test', status: 'INVALID', reason: 'POLICY_MISMATCH' }),
       check({ fixture_id: 'test', pipeline_gate: 'INVALID', status: 'INVALID' }),
       check({ operation: 'check', status: null, pipeline_gate: 'INVALID' }),
     ];
@@ -497,6 +527,7 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   assert.match(panelChecks[0], /verify-bundle rejects this shape/);
   assert.doesNotMatch(panelChecks[0], /VALID refapp-mock-v0 BUNDLE/);
   assert.match(panelChecks[1], /REJECTED/);
+  assert.match(panelChecks[2], /REJECTED/);
 
   const forgedBundleText = await evaluate(`(() => {
     document.querySelector('#conf-load-forged-sample').click();

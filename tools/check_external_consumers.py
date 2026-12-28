@@ -2,24 +2,27 @@
 """CR-ENG-002 MOD-05 external consumer verification harness (stdlib only, fail-closed).
 
 Builds `cipherrep-ffi` (unless `--skip-build` is passed) and verifies every
-external consumer in `examples/` (`rust`, `python`, `go`, `js`) inside a fresh
-temporary directory strictly outside the repository using only declared public
-SDK dependencies:
+external consumer in `examples/` (`rust`, `python`, `go`, `js`, `c`) inside a
+fresh temporary directory strictly outside the repository using only declared
+public SDK dependencies:
 
   1. Static boundary check: rejects deep imports into internal crates/modules
-     (`cipherrep-verifier`, `cipherrep-types`, `cipherrep._ffi`, etc.) and checks
-     standalone manifest hygiene (`[workspace]`, `UNLICENSED`, `publish = false`).
+     (`cipherrep-verifier`, `cipherrep-types`, `cipherrep._ffi`, quoted local C
+     includes, etc.) and checks standalone manifest hygiene (`[workspace]`,
+     `UNLICENSED`, `publish = false`).
   2. Clean-temp-dir isolation: copies each consumer into a fresh
      `tempfile.TemporaryDirectory()` outside the repo, stages only the declared
      SDK package / compiled native and WASM artifacts, rewrites only the
      declared dependency reference, and builds + runs the consumer. The Rust
      consumer builds against the extracted SDK source bundle, the Python
      consumer against the wheel installed in a fresh venv, the Go consumer from
-     a vendored copy of the module (with and without the pkg-config tag), and the
-     JS consumers against the packed and installed npm tarball.
+     a vendored copy of the module (with and without the pkg-config tag), the
+     JS consumers against the packed and installed npm tarball, and the C
+     consumer against the installed native prefix via `pkg-config`.
   3. Output & overclaim verification: parses JSON stdout and fails closed on any
      build/runtime error, missing assertion (`mode == "MOCK"`, `d3_d4_blocked`,
-     `evidence_preserved`, `replay_detected`, etc.), or unexpected `VALID` /
+     `evidence_preserved`, `replay_detected`, `diversity_gate`,
+     `lifecycle_replay_final_state`, etc.), or unexpected `VALID` /
      `authorizes_claim: true` overclaim.
 
 Exit codes: 0 pass; 1 consumer/verification failure; 2 setup/usage error.
@@ -33,6 +36,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -50,7 +54,7 @@ import install_native  # noqa: E402
 import package_rust_sdk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-CONSUMERS = ("rust", "python", "go", "js")
+CONSUMERS = ("rust", "python", "go", "js", "c")
 
 FORBIDDEN_RUST_CRATES = (
     "cipherrep-types",
@@ -332,6 +336,57 @@ def check_js_static(example_dir: Path) -> None:
             raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
 
 
+C_ALLOWED_STDLIB_HEADERS = frozenset({
+    "errno.h",
+    "inttypes.h",
+    "limits.h",
+    "stdbool.h",
+    "stddef.h",
+    "stdint.h",
+    "stdio.h",
+    "stdlib.h",
+    "string.h",
+})
+_C_INCLUDE_LINE_RE = re.compile(r"^\s*#\s*include\b(.*)$")
+_C_ANGLE_INCLUDE_RE = re.compile(r"^\s*<(?P<header>[^<>\"\s]+)>\s*(?://.*|/\*.*\*/)?\s*$")
+
+
+def check_c_static(example_dir: Path) -> None:
+    main_c = example_dir / "main.c"
+    if not main_c.is_file():
+        raise ConsumerFailure(f"c-consumer missing main.c in {example_dir}")
+
+    source_files = sorted(list(example_dir.rglob("*.c")) + list(example_dir.rglob("*.h")))
+    saw_cipherrep_header = False
+    for src_file in source_files:
+        text = src_file.read_text(encoding="utf-8")
+        _scan_forbidden_substrings(src_file, text)
+        for line in text.splitlines():
+            inc_match = _C_INCLUDE_LINE_RE.match(line)
+            if not inc_match:
+                continue
+            angle = _C_ANGLE_INCLUDE_RE.match(inc_match.group(1))
+            if not angle:
+                raise ConsumerFailure(
+                    f"c-consumer forbidden include directive in {src_file.name}: {line.strip()!r}"
+                )
+            header = angle.group("header")
+            if "/" in header or "\\" in header or ".." in header:
+                raise ConsumerFailure(
+                    f"c-consumer forbidden path include in {src_file.name}: <{header}>"
+                )
+            if header == "cipherrep.h":
+                if src_file == main_c:
+                    saw_cipherrep_header = True
+                continue
+            if header not in C_ALLOWED_STDLIB_HEADERS:
+                raise ConsumerFailure(
+                    f"c-consumer forbidden header include in {src_file.name}: <{header}>"
+                )
+    if not saw_cipherrep_header:
+        raise ConsumerFailure("c-consumer main.c must include <cipherrep.h>")
+
+
 def check_js_tarball(tarball: Path) -> None:
     with tarfile.open(tarball) as tar:
         names = {m.name.removeprefix("package/") for m in tar.getmembers()}
@@ -389,7 +444,7 @@ def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, o
         raise ConsumerFailure(
             f"{consumer_name}: overclaim: r0_pass_authorizes_claim must be false, got {data.get('r0_pass_authorizes_claim')!r}"
         )
-    for gate_key in ("version_gate", "policy_binding", "freshness", "pipeline_status"):
+    for gate_key in ("version_gate", "policy_binding", "freshness", "pipeline_status", "diversity_gate"):
         if data.get(gate_key) == "VALID":
             raise ConsumerFailure(f"{consumer_name}: overclaim: {gate_key} emitted VALID instead of CONTINUE")
 
@@ -408,7 +463,9 @@ def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, o
         "replay_detected": True,
         "lifecycle_next_state": "consumed",
         "lifecycle_double_consume_blocked": True,
+        "lifecycle_replay_final_state": "revoked",
         "pipeline_status": "CONTINUE",
+        "diversity_gate": "CONTINUE",
         "conversational_purged": True,
         "evidence_preserved": True,
         "d3_d4_blocked": True,
@@ -427,12 +484,10 @@ def verify_consumer_summary(consumer_name: str, stdout_text: str) -> dict[str, o
 
 
 def _make_external_tempdir(root: Path, consumer_name: str) -> tempfile.TemporaryDirectory[str]:
-    tmp = tempfile.TemporaryDirectory(prefix=f"cipherrep-mod05-{consumer_name}-")
-    tmp_resolved = Path(tmp.name).resolve()
-    if tmp_resolved.is_relative_to(root.resolve()):
-        tmp.cleanup()
-        raise SetupError(f"temp dir {tmp_resolved} must be outside repository root {root}")
-    return tmp
+    try:
+        return check_isolated_modules._make_external_tempdir(root, f"mod05-{consumer_name}")
+    except check_isolated_modules.SetupError as exc:
+        raise SetupError(str(exc)) from exc
 
 
 def _run_cmd(cmd: list[str], cwd: Path, env: dict[str, str], label: str) -> subprocess.CompletedProcess[str]:
@@ -645,11 +700,54 @@ def run_js_consumer(root: Path, _ffi_lib: Path) -> dict[str, object]:
         return summary
 
 
+def run_c_consumer(root: Path, ffi_lib: Path) -> dict[str, object]:
+    example_dir = root / "examples" / "c-consumer"
+    check_c_static(example_dir)
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if sys.platform != "linux" or shutil.which("pkg-config") is None or cc is None:
+        raise SetupError("c consumer: requires Linux, pkg-config, and a C11 compiler")
+
+    with _make_external_tempdir(root, "c") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        consumer_dir = tmp_path / "c-consumer"
+        shutil.copytree(example_dir, consumer_dir)
+
+        prefix = tmp_path / "prefix"
+        try:
+            install_native.install(prefix, ffi_lib.parent, "", "prebuilt", shared_only=True)
+        except (install_native.SetupError, OSError) as exc:
+            raise SetupError(f"c consumer: native install: {exc}") from exc
+
+        base_path = os.environ.get("PATH", "")
+        pkg_env = {"PATH": base_path, "PKG_CONFIG_PATH": str(prefix / "lib" / "pkgconfig")}
+        cflags_proc = _run_cmd(
+            ["pkg-config", "--cflags", "cipherrep"], consumer_dir, pkg_env, "c pkg-config cflags"
+        )
+        libs_proc = _run_cmd(
+            ["pkg-config", "--libs", "cipherrep"], consumer_dir, pkg_env, "c pkg-config libs"
+        )
+        cflags = shlex.split(cflags_proc.stdout)
+        libs = shlex.split(libs_proc.stdout)
+
+        bin_path = tmp_path / "cipherrep-c-consumer"
+        build_env = {"PATH": base_path}
+        _run_cmd(
+            [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *cflags, "main.c", *libs, "-o", str(bin_path)],
+            consumer_dir,
+            build_env,
+            "c build",
+        )
+        run_env = {"PATH": base_path, "LD_LIBRARY_PATH": str(prefix / "lib")}
+        proc = _run_cmd([str(bin_path)], consumer_dir, run_env, "c run")
+        return verify_consumer_summary("c", proc.stdout)
+
+
 RUNNERS = {
     "rust": run_rust_consumer,
     "python": run_python_consumer,
     "go": run_go_consumer,
     "js": run_js_consumer,
+    "c": run_c_consumer,
 }
 
 
@@ -662,7 +760,7 @@ def run_all(
 ) -> dict[str, dict[str, object]]:
     if not root.is_dir():
         raise SetupError(f"root directory does not exist: {root}")
-    needs_ffi = any(c in ("python", "go") for c in consumers)
+    needs_ffi = any(c in ("python", "go", "c") for c in consumers)
     ffi_lib = resolve_ffi_lib(root, ffi_lib_arg, skip_build) if needs_ffi else Path()
     results: dict[str, dict[str, object]] = {}
     for name in consumers:
@@ -684,7 +782,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--consumers",
         default=",".join(CONSUMERS),
-        help="comma-separated subset of consumers to verify (rust,python,go,js)",
+        help="comma-separated subset of consumers to verify (rust,python,go,js,c)",
     )
     args = ap.parse_args(argv)
 
@@ -717,6 +815,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"PASS [{name}] mode={summary['mode']}{backend} "
             f"pipeline={summary['pipeline_status']} "
+            f"diversity={summary['diversity_gate']} "
             f"d3_d4_blocked={summary['d3_d4_blocked']} "
             f"evidence_preserved={summary['evidence_preserved']}"
         )

@@ -1,0 +1,18 @@
+{
+  "policy": {
+    "min_unique_counterparties": 3,
+    "repeat_k": 2,
+    "min_repeat_counterparties": 2,
+    "per_counterparty_cap": 2,
+    "min_saturated_depth": 5,
+    "min_total_ratings": 6
+  },
+  "contributions": [
+    { "counterparty_id": "example-cp-a", "rating": 90, "provenance": "native" },
+    { "counterparty_id": "example-cp-a", "rating": 85, "provenance": "native" },
+    { "counterparty_id": "example-cp-a", "rating": 80, "provenance": "native" },
+    { "counterparty_id": "example-cp-b", "rating": 75, "provenance": "native" },
+    { "counterparty_id": "example-cp-b", "rating": 70, "provenance": "native" },
+    { "counterparty_id": "example-cp-c", "rating": 65, "provenance": "native" }
+  ]
+}

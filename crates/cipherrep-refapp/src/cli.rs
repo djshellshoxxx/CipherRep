@@ -14,8 +14,9 @@ use crate::envelope::{MOCK_BANNER, RefAppError, verify_output_safety};
 use crate::format::{render_batch, render_envelope};
 use crate::onboarding::run_onboarding;
 use crate::runner::{
-    DEFAULT_MAX_INPUT_BYTES, resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_target,
-    run_messaging_demo, run_pipeline_str, run_pseudonym_preview, run_verify_bundle_str,
+    DEFAULT_MAX_INPUT_BYTES, resolve_fixtures_dir, run_check_str, run_diversity_str, run_doctor,
+    run_fixture_target, run_messaging_demo, run_pipeline_str, run_pseudonym_preview,
+    run_verify_bundle_str,
 };
 use crate::scenarios::{run_all_scenarios, run_scenario};
 use crate::storage::{read_bounded_utf8, write_atomic_file};
@@ -77,6 +78,15 @@ pub enum Command {
     /// Evaluate a full P10 noncryptographic verification pipeline JSON document.
     Pipeline {
         /// Path to pipeline JSON input file.
+        input_path: PathBuf,
+        /// Emit `refapp-mock-v0` JSON.
+        json: bool,
+        /// Optional explicit file path to write output.
+        out: Option<PathBuf>,
+    },
+    /// Evaluate a P11 relationship-diversity and native-issuance JSON document.
+    Diversity {
+        /// Path to diversity JSON input file.
         input_path: PathBuf,
         /// Emit `refapp-mock-v0` JSON.
         json: bool,
@@ -167,6 +177,11 @@ COMMANDS:
       Evaluate the full P10 noncryptographic pipeline via cipherrep-sdk::evaluate_pipeline
       (reports gate_pending on CONTINUE; never emits status: VALID).
 
+  diversity --input <diversity.json> [--json] [--out FILE]
+      Evaluate P11 candidate relationship-diversity metrics and native-issuance
+      provenance via cipherrep-sdk::evaluate_diversity (reports diversity_gate: CONTINUE
+      with D1/D3/D4 gate_pending; never emits raw counterparty_id or status: VALID).
+
   messaging-demo --class <conversational|evidence>
                  --policy <no-expiry|after-send:N|after-read:N>
                  --sent-at N [--read-at N] --now N
@@ -189,12 +204,13 @@ COMMANDS:
 EXAMPLES (from the repository root; synthetic data):
   cipherrep-refapp check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json
   cipherrep-refapp pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json
+  cipherrep-refapp diversity --input crates/cipherrep-refapp/examples-data/diversity.json
 
 SAFETY & PRIVACY BOUNDARIES:
   - Zero cryptography, zero network access, zero telemetry, zero default persistence.
   - Files are written ONLY when --out <FILE> is explicitly provided, using crash-safe
     atomic persistence (unique sibling temp file + sync_all + atomic rename).
-  - Raw ratings arrays and challenge values are never printed or logged.
+  - Raw ratings arrays, counterparty_id values, and challenge values are never printed or logged.
 "
     )
 }
@@ -231,6 +247,7 @@ where
         "run-fixture" => parse_run_fixture(rest),
         "check" => parse_check(rest),
         "pipeline" => parse_pipeline(rest),
+        "diversity" => parse_diversity(rest),
         "messaging-demo" => parse_messaging_demo(rest),
         "pseudonym-preview" => parse_pseudonym_preview(rest),
         "verify-bundle" => parse_verify_bundle(rest),
@@ -317,6 +334,18 @@ pub fn execute_command(cmd: &Command) -> Result<(String, Option<PathBuf>), RefAp
             let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
             let pipeline_json = read_bounded_utf8(input_path, max_bytes, "--input pipeline file")?;
             let env = run_pipeline_str(&pipeline_json)?;
+            let rendered = render_envelope(&env, *json)?;
+            Ok((rendered, out.clone()))
+        }
+        Command::Diversity {
+            input_path,
+            json,
+            out,
+        } => {
+            let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+            let diversity_json =
+                read_bounded_utf8(input_path, max_bytes, "--input diversity file")?;
+            let env = run_diversity_str(&diversity_json)?;
             let rendered = render_envelope(&env, *json)?;
             Ok((rendered, out.clone()))
         }
@@ -650,6 +679,39 @@ fn parse_pipeline(tokens: &[OsString]) -> Result<Command, RefAppError> {
     })
 }
 
+fn parse_diversity(tokens: &[OsString]) -> Result<Command, RefAppError> {
+    let mut input_path = None;
+    let mut json = false;
+    let mut out = None;
+    let mut i = 0;
+    while let Some(tok) = tokens.get(i) {
+        match tok.to_string_lossy().as_ref() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--input" => {
+                input_path = Some(PathBuf::from(next_value(tokens, &mut i, "--input")?));
+            }
+            "--json" => json = true,
+            "--out" => out = Some(PathBuf::from(next_value(tokens, &mut i, "--out")?)),
+            other => {
+                return Err(RefAppError::Usage(format!(
+                    "unexpected argument `{other}` for `diversity`"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let Some(input_path) = input_path else {
+        return Err(RefAppError::Usage(
+            "diversity requires --input <diversity.json>".to_owned(),
+        ));
+    };
+    Ok(Command::Diversity {
+        input_path,
+        json,
+        out,
+    })
+}
+
 fn parse_messaging_demo(tokens: &[OsString]) -> Result<Command, RefAppError> {
     let mut record_class = None;
     let mut policy = None;
@@ -909,12 +971,22 @@ mod tests {
             }
         ));
         assert!(matches!(
+            parse_args(["diversity", "--input", "diversity.json", "--json"]).unwrap(),
+            Command::Diversity {
+                json: true,
+                out: None,
+                ..
+            }
+        ));
+        assert!(matches!(
             parse_args(["doctor", "--json"]).unwrap(),
             Command::Doctor {
                 json: true,
                 out: None
             }
         ));
+        assert!(parse_args(["diversity"]).is_err());
+        assert!(parse_args(["diversity", "--unknown"]).is_err());
         assert!(parse_args(["verify-bundle"]).is_err());
         assert!(parse_args(["verify-bundle", "--unknown"]).is_err());
         assert!(parse_args(["doctor", "--unknown"]).is_err());

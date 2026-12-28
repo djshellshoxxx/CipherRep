@@ -10,11 +10,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cipherrep_refapp::{
-    MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockVerifierStatus, SCENARIOS,
-    SDK_CONTRACT_VERSION, render_batch, render_envelope, run_all_scenarios, run_check_str,
-    run_doctor, run_fixture_str, run_messaging_demo, run_onboarding, run_pipeline_str,
-    run_pseudonym_preview, run_scenario, run_verify_bundle_str, verify_mock_bundle_json,
-    verify_output_safety, write_atomic_file,
+    MOCK_BANNER, MOCK_CRYPTO, MOCK_MODE, MOCK_SCHEMA, MockBatchEnvelope, MockEnvelope,
+    MockVerifierStatus, RefAppError, SCENARIOS, SDK_CONTRACT_VERSION, render_batch,
+    render_envelope, run_all_scenarios, run_check_str, run_diversity_str, run_doctor,
+    run_fixture_str, run_messaging_demo, run_onboarding, run_pipeline_str, run_pseudonym_preview,
+    run_scenario, run_verify_bundle_str, verify_mock_bundle_json, verify_output_safety,
+    write_atomic_file,
 };
 use cipherrep_sdk::{ExpiryPolicy, RecordClass, RetentionAction, RetentionInput};
 
@@ -549,4 +550,136 @@ fn roundtrip_bundle_verification_atomic_out_and_doctor_library_api() {
     verify_output_safety(&doc_json, true).unwrap();
 
     let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn diversity_enforces_redaction_closed_keys_and_non_native_eligibility() {
+    let passing = serde_json::json!({
+        "policy": {
+            "min_unique_counterparties": 3,
+            "repeat_k": 2,
+            "min_repeat_counterparties": 2,
+            "per_counterparty_cap": 2,
+            "min_saturated_depth": 5,
+            "min_total_ratings": 6
+        },
+        "contributions": [
+            {"counterparty_id": "canary-cp-alpha-991", "rating": 93, "provenance": "native"},
+            {"counterparty_id": "canary-cp-alpha-991", "rating": 87, "provenance": "native"},
+            {"counterparty_id": "canary-cp-alpha-991", "rating": 79, "provenance": "native"},
+            {"counterparty_id": "canary-cp-beta-882", "rating": 73, "provenance": "native"},
+            {"counterparty_id": "canary-cp-beta-882", "rating": 67, "provenance": "native"},
+            {"counterparty_id": "canary-cp-gamma-773", "rating": 61, "provenance": "native"}
+        ]
+    });
+
+    let env = run_diversity_str(&passing.to_string()).unwrap();
+    assert_eq!(env.operation, "diversity");
+    assert_eq!(env.profile.as_deref(), Some("P11-diversity-confidence"));
+    assert_eq!(env.status, None);
+    assert_eq!(env.diversity_gate.as_deref(), Some("CONTINUE"));
+    assert_eq!(
+        env.blocking_decisions,
+        vec!["D1".to_owned(), "D3".to_owned(), "D4".to_owned()]
+    );
+    assert_eq!(
+        env.gate_pending,
+        vec![
+            "D1-eligible-set-completeness".to_owned(),
+            "D3-cryptographic-verification".to_owned(),
+            "D4-canonical-wire".to_owned(),
+        ]
+    );
+    assert_eq!(env.summary["contribution_count"], 6);
+    assert_eq!(env.summary["unique_counterparties"], 3);
+    assert_eq!(env.summary["repeat_counterparties"], 2);
+    assert_eq!(env.summary["saturated_depth"], 5);
+    assert_eq!(env.summary["total_ratings"], 6);
+
+    let human = render_envelope(&env, false).unwrap();
+    let json_str = render_envelope(&env, true).unwrap();
+    assert_eq!(human.lines().next(), Some(MOCK_BANNER));
+    assert!(human.contains("diversity_gate: CONTINUE"));
+    assert_eq!(verify_mock_bundle_json(&json_str).unwrap().item_count, 1);
+    for output in [&human, &json_str] {
+        for secret in [
+            "canary-cp-alpha-991",
+            "canary-cp-beta-882",
+            "canary-cp-gamma-773",
+            "93",
+            "87",
+            "79",
+            "73",
+            "67",
+            "61",
+        ] {
+            assert!(
+                !output.contains(secret),
+                "secret `{secret}` leaked: {output}"
+            );
+        }
+    }
+
+    // Non-native provenance rejects with INVALID / INVALID_ELIGIBILITY and omits diversity_gate
+    let mut external = passing.clone();
+    external["contributions"][5]["provenance"] = serde_json::json!("external");
+    let fail_env = run_diversity_str(&external.to_string()).unwrap();
+    assert_eq!(fail_env.status, Some(MockVerifierStatus::Invalid));
+    assert_eq!(fail_env.reason.as_deref(), Some("INVALID_ELIGIBILITY"));
+    assert!(fail_env.diversity_gate.is_none());
+    let fail_json = render_envelope(&fail_env, true).unwrap();
+    assert!(!fail_json.contains("canary-cp-gamma-773"));
+    assert!(!fail_json.contains("diversity_gate"));
+    assert_eq!(verify_mock_bundle_json(&fail_json).unwrap().item_count, 1);
+
+    // Unknown nested keys at top-level, policy, or contribution entry fail closed
+    for path in ["", "/policy", "/contributions/0"] {
+        let mut bad = passing.clone();
+        bad.pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".to_owned(), serde_json::json!(1));
+        assert!(
+            matches!(
+                run_diversity_str(&bad.to_string()),
+                Err(RefAppError::InvalidInput(_))
+            ),
+            "expected InvalidInput for unknown key at `{path}`"
+        );
+    }
+
+    // Unknown provenance string fails closed without echoing input
+    let mut unknown_prov = passing.clone();
+    unknown_prov["contributions"][0]["provenance"] = serde_json::json!("bogus-prov-99");
+    let err = run_diversity_str(&unknown_prov.to_string()).unwrap_err();
+    assert!(matches!(err, RefAppError::InvalidInput(_)));
+    assert!(!err.to_string().contains("bogus-prov-99"));
+}
+
+#[test]
+fn render_batch_human_includes_pipeline_gate_and_diversity_gate() {
+    let mut pipe = MockEnvelope::new("pipeline");
+    pipe.scenario_id = Some("P10-001".to_owned());
+    pipe.fixture_id = Some("pipe-all-gates-pass-continue".to_owned());
+    pipe.pipeline_gate = Some("CONTINUE".to_owned());
+    pipe.summary.insert(
+        "scenario_title".to_owned(),
+        serde_json::json!("Full P10 pipeline"),
+    );
+
+    let mut div = MockEnvelope::new("diversity");
+    div.scenario_id = Some("P11-001".to_owned());
+    div.fixture_id = Some("div-exact-boundaries-continue".to_owned());
+    div.diversity_gate = Some("CONTINUE".to_owned());
+    div.summary.insert(
+        "scenario_title".to_owned(),
+        serde_json::json!("P11 diversity"),
+    );
+
+    let batch = MockBatchEnvelope::from_scenarios(vec![pipe, div]);
+    let human = render_batch(&batch, false).unwrap();
+    assert!(human.contains("pipeline_gate=CONTINUE"));
+    assert!(human.contains("diversity_gate=CONTINUE"));
+    assert!(!human.contains("| none |"));
 }

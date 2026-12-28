@@ -7,12 +7,13 @@
 use std::process::ExitCode;
 
 use cipherrep_sdk::{
-    ClientConfig, CredentialInput, ErrorCategory, ExpiryPolicy, FreshnessPresentation,
-    LifecycleEventInput, LifecycleMachine, OpaqueBytes, PipelineInput, PipelineLifecycleTrace,
-    PresentationInput, PresentedBindingInput, RecordClass, ResourceLimits, RetentionAction,
-    RetentionInput, RetentionState, SdkErrorCode, SliceReplayStore, SnapshotRef, VerifierStatus,
-    VersionClaim, check_freshness, check_policy_binding, evaluate_pipeline, evaluate_policy,
-    evaluate_retention, handle_release, init, lifecycle_apply_event, load_policy,
+    ClientConfig, CredentialInput, DiversityContribution, DiversityPolicy, ErrorCategory,
+    ExpiryPolicy, FreshnessPresentation, LifecycleEventInput, LifecycleMachine, OpaqueBytes,
+    PipelineInput, PipelineLifecycleTrace, PresentationInput, PresentedBindingInput, Provenance,
+    RecordClass, ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
+    SliceReplayStore, SnapshotRef, VerifierStatus, VersionClaim, check_freshness,
+    check_policy_binding, evaluate_diversity, evaluate_pipeline, evaluate_policy,
+    evaluate_retention, handle_release, init, lifecycle_apply_event, lifecycle_replay, load_policy,
     negotiate_version, policy_release, validate_credential, verify_presentation,
 };
 
@@ -151,6 +152,37 @@ fn run() -> Result<String, String> {
     let double_blocked = double_err.code() == SdkErrorCode::AuthorizationAlreadyConsumed;
     require(double_blocked, "expected AUTHORIZATION_ALREADY_CONSUMED")?;
 
+    // Lifecycle replay (contribution valid path + authorization double-consume rejection)
+    let replay_ok = lifecycle_replay(
+        &handle,
+        LifecycleMachine::Contribution,
+        &["validated", "included", "revoked"],
+    )
+    .map_err(|e| format!("lifecycle_replay contribution failed: {e}"))?;
+    require(
+        replay_ok.status == VerifierStatus::Continue
+            && replay_ok.reason.is_none()
+            && replay_ok.final_state.as_deref() == Some("revoked"),
+        "lifecycle_replay contribution trace did not reach 'revoked'",
+    )?;
+    let replay_final_state = replay_ok
+        .final_state
+        .as_deref()
+        .ok_or_else(|| "missing lifecycle_replay final_state".to_owned())?;
+
+    let replay_dup = lifecycle_replay(
+        &handle,
+        LifecycleMachine::Authorization,
+        &["issued", "consumed", "consumed"],
+    )
+    .map_err(|e| format!("lifecycle_replay double-consume failed: {e}"))?;
+    require(
+        replay_dup.status == VerifierStatus::Invalid
+            && replay_dup.reason == Some(SdkErrorCode::DuplicateAuthorization)
+            && replay_dup.final_state.is_none(),
+        "lifecycle_replay double-consume was not rejected with DUPLICATE_AUTHORIZATION",
+    )?;
+
     // Noncryptographic P10 pipeline (must emit CONTINUE, never VALID)
     let pipeline_in = PipelineInput {
         version: VersionClaim {
@@ -174,6 +206,77 @@ fn run() -> Result<String, String> {
             && pipe_res.mock
             && !pipe_res.authorizes_claim(),
         "evaluate_pipeline must emit CONTINUE with mock=true and authorizes_claim=false",
+    )?;
+
+    // P11 counterparty diversity & native-provenance eligibility (CONTINUE, never VALID)
+    let div_policy = DiversityPolicy {
+        min_unique_counterparties: 3,
+        repeat_k: 2,
+        min_repeat_counterparties: 2,
+        per_counterparty_cap: 2,
+        min_saturated_depth: 5,
+        min_total_ratings: 6,
+    };
+    let div_contributions = vec![
+        DiversityContribution {
+            counterparty_id: "cp-a".to_owned(),
+            rating: 90,
+            provenance: Provenance::Native,
+        },
+        DiversityContribution {
+            counterparty_id: "cp-a".to_owned(),
+            rating: 85,
+            provenance: Provenance::Native,
+        },
+        DiversityContribution {
+            counterparty_id: "cp-a".to_owned(),
+            rating: 80,
+            provenance: Provenance::Native,
+        },
+        DiversityContribution {
+            counterparty_id: "cp-b".to_owned(),
+            rating: 75,
+            provenance: Provenance::Native,
+        },
+        DiversityContribution {
+            counterparty_id: "cp-b".to_owned(),
+            rating: 70,
+            provenance: Provenance::Native,
+        },
+        DiversityContribution {
+            counterparty_id: "cp-c".to_owned(),
+            rating: 65,
+            provenance: Provenance::Native,
+        },
+    ];
+    let div_pass = evaluate_diversity(&handle, &div_contributions, &div_policy)
+        .map_err(|e| format!("evaluate_diversity pass failed: {e}"))?;
+    require(
+        div_pass.status == VerifierStatus::Continue
+            && div_pass.reason.is_none()
+            && div_pass.mock
+            && !div_pass.authorizes_claim()
+            && div_pass.unique_counterparties == 3
+            && div_pass.repeat_counterparties == 2
+            && div_pass.saturated_depth == 5
+            && div_pass.total_ratings == 6,
+        "evaluate_diversity did not return expected CONTINUE metrics",
+    )?;
+
+    let mut div_ext_contribs = div_contributions;
+    div_ext_contribs.push(DiversityContribution {
+        counterparty_id: "cp-ext".to_owned(),
+        rating: 100,
+        provenance: Provenance::External,
+    });
+    let div_ext = evaluate_diversity(&handle, &div_ext_contribs, &div_policy)
+        .map_err(|e| format!("evaluate_diversity external failed: {e}"))?;
+    require(
+        div_ext.status == VerifierStatus::Invalid
+            && div_ext.reason == Some(SdkErrorCode::InvalidEligibility)
+            && div_ext.mock
+            && !div_ext.authorizes_claim(),
+        "evaluate_diversity did not reject external provenance with INVALID_ELIGIBILITY",
     )?;
 
     // CR-COM-001 retention: conversational message expires & purges, ReputationEvidence preserved
@@ -284,7 +387,9 @@ fn run() -> Result<String, String> {
 \"replay_detected\":{},\
 \"lifecycle_next_state\":\"{}\",\
 \"lifecycle_double_consume_blocked\":{},\
+\"lifecycle_replay_final_state\":\"{}\",\
 \"pipeline_status\":\"{}\",\
+\"diversity_gate\":\"{}\",\
 \"conversational_purged\":{},\
 \"evidence_preserved\":{},\
 \"d3_d4_blocked\":true,\
@@ -304,7 +409,9 @@ fn run() -> Result<String, String> {
         replay_detected,
         step2.next_state,
         double_blocked,
+        replay_final_state,
         pipe_res.status.as_str(),
+        div_pass.status.as_str(),
         conversational_purged,
         evidence_preserved,
         vp_err.code().as_str(),

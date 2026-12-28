@@ -6,6 +6,7 @@
 import {
   init,
   lifecycle_apply_event,
+  lifecycleReplay,
   getAllowedLifecycleEvents,
   handle_release,
   pendingGates,
@@ -22,6 +23,12 @@ const LIFECYCLE_UI_CATALOG = Object.freeze({
   snapshot: ["committed", "active", "superseded", "expired"],
   presentation: ["generated", "verified", "rejected", "expired"],
 });
+
+function parseTraceEvents(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  return trimmed.split(",").map((part) => part.trim()).filter(Boolean);
+}
 
 function deterministicMockLabel(seed) {
   // Non-cryptographic visual label (FNV-1a 32-bit hex) strictly for synthetic domain-separation preview.
@@ -43,6 +50,13 @@ export function initLifecyclePanel(container, announce) {
     { id: "lc-machine-select", class: "field-input" },
     Object.keys(LIFECYCLE_UI_CATALOG).map((m) => el("option", { value: m, text: m }))
   );
+  const traceInput = el("input", {
+    id: "lc-trace-input",
+    type: "text",
+    class: "field-input",
+    value: "issued, consumed",
+    placeholder: "e.g. issued, consumed (or issued, consumed, consumed)",
+  });
 
   const stateDisplay = el("div", { class: "card" });
   const outputBox = el("div", { class: "result-panel" });
@@ -87,10 +101,30 @@ export function initLifecyclePanel(container, announce) {
 
   // Sets the state the SDK reports for an empty trace; null when the machine is blocked.
   function resetMachine() {
-    const env = runSdkLifecycle({ machine: selectedMachine, events: [] });
+    const env = withClient((handle) => lifecycleReplay(handle, selectedMachine, []));
     currentState = env.final_state;
     history = [currentState];
     return env;
+  }
+
+  function runCustomTrace() {
+    const events = parseTraceEvents(traceInput.value);
+    resetMachine();
+    const envelope = withClient((handle) => lifecycleReplay(handle, selectedMachine, events));
+    if (envelope.lifecycle_gate === "CONTINUE") {
+      currentState = envelope.final_state;
+      history.push(...events.map((e) => `-> ${e}`));
+      announce(`Lifecycle replay reached ${currentState}`);
+    } else {
+      if (!envelope.blocked) {
+        history.push(...events.map((e) => `step ${e}`), `REJECTED: ${envelope.reason}`);
+      }
+      announce(`Lifecycle replay rejected: ${envelope.reason}`);
+    }
+    renderStateControls();
+    renderEnvelopeResult(outputBox, envelope, {
+      heading: `Custom Trace Replay (${selectedMachine})`,
+    });
   }
 
   function applySingleEvent(ev) {
@@ -115,6 +149,7 @@ export function initLifecyclePanel(container, announce) {
   function runPreset(sc) {
     selectedMachine = sc.input.machine;
     machineSelect.value = selectedMachine;
+    traceInput.value = sc.input.events.join(", ");
     resetMachine();
 
     const envelope = runSdkLifecycle(sc.input, sc.fixture_id);
@@ -259,7 +294,7 @@ export function initLifecyclePanel(container, announce) {
     el("div", { class: "panel-intro" }, [
       el("h2", { text: "3. Pseudonymous Identity & Lifecycle Workbench" }),
       el("p", {
-        text: "Step through the authorization and contribution state machines. Snapshot and presentation are blocked pending owner decision B15. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
+        text: "Step through the authorization and contribution state machines or replay custom event traces via lifecycleReplay. Snapshot and presentation are blocked pending owner decision B15. Lifecycle outcomes print under lifecycle_gate — never under verifier status.",
       }),
     ])
   );
@@ -280,13 +315,26 @@ export function initLifecyclePanel(container, announce) {
 
   container.appendChild(
     el("div", { class: "card" }, [
-      el("h3", { text: "Select Machine or Demo Scenario (DS-015..DS-019)" }),
+      el("h3", { text: "Select Machine, Demo Scenario (DS-015..DS-019), or Custom Trace Replay" }),
       presetBar,
       el("div", { class: "form-grid" }, [
         el("div", { class: "field-group" }, [
           el("label", { for: "lc-machine-select", text: "Lifecycle Machine" }),
           machineSelect,
         ]),
+        el("div", { class: "field-group field-span" }, [
+          el("label", { for: "lc-trace-input", text: "Custom Event Sequence (comma-separated, replayed via lifecycleReplay)" }),
+          traceInput,
+        ]),
+      ]),
+      el("div", { class: "button-row" }, [
+        el("button", {
+          id: "lc-trace-run-btn",
+          type: "button",
+          class: "btn btn-primary",
+          text: "Replay Custom Trace",
+          onClick: runCustomTrace,
+        }),
       ]),
     ])
   );

@@ -39,9 +39,9 @@ pub use crate::format::{render_batch, render_envelope};
 pub use crate::onboarding::{ONBOARDING_STEPS, OnboardingStep, run_onboarding};
 pub use crate::runner::{
     DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_LIST_LENGTH, SDK_CONTRACT_VERSION, default_client_config,
-    find_fixture_by_id, resolve_fixtures_dir, run_check_str, run_doctor, run_fixture_str,
-    run_fixture_target, run_messaging_demo, run_pipeline_str, run_pseudonym_preview,
-    run_verify_bundle_str,
+    find_fixture_by_id, resolve_fixtures_dir, run_check_str, run_diversity_str, run_doctor,
+    run_fixture_str, run_fixture_target, run_messaging_demo, run_pipeline_str,
+    run_pseudonym_preview, run_verify_bundle_str,
 };
 pub use crate::scenarios::{
     SCENARIOS, ScenarioKind, ScenarioSpec, find_scenario, run_all_scenarios, run_scenario,

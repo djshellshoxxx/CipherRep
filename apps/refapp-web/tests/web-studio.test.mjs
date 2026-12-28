@@ -25,6 +25,7 @@ import {
   summarizeRetainedEvidence,
   getAllowedLifecycleEvents,
   lifecycleApplyEvent,
+  lifecycleReplay,
   evaluateDiversity,
   conformanceRun,
 } from "../src/sdk-bridge.mjs";
@@ -199,6 +200,8 @@ test("index.html and styles.css comply with CDL-BRANDING.md, CSP, accessibility,
   assert.equal(sectionMatches.length, 7, "index.html must define 7 panel sections");
   assert.ok(sectionMatches.includes("panel-conformance"), "Panel 7 section missing");
   assert.ok(html.includes("<kbd>Alt</kbd>+<kbd>7</kbd>"), "Alt+7 shortcut legend missing");
+  assert.ok(html.includes("P11 Diversity"), "Tab 2 label must mention P11 Diversity");
+  assert.ok(html.includes("evaluateDiversity"), "Panel 2 fallback must mention evaluateDiversity");
 
   // Accessibility, non-JS fallback, shortcuts, reduced-motion, 3 themes, and persistent MOCK banner
   assert.ok(html.includes('class="skip-link"'), "Skip-to-main link missing");
@@ -413,8 +416,10 @@ test("P10 end-to-end pipeline returns CONTINUE with gate_pending [D3, D4] and ne
       },
       []
     );
+    assert.equal(conflictRes.pipeline_gate, undefined);
     assert.equal(conflictRes.status, "INVALID");
     assert.equal(conflictRes.reason, "DUPLICATE_AUTHORIZATION");
+    assert.equal(validateMockBundle(JSON.stringify(conflictRes)).valid, true);
   } finally {
     handle_release(policyHandle);
     handle_release(handle);
@@ -1049,7 +1054,7 @@ test("Panel 7 distinguishes Studio previews from verify-bundle singles and batch
   const header = { schema: MOCK_SCHEMA, mode: "MOCK", crypto: "none", suite_id: null, banner: MOCK_BANNER };
   const single = { ...header, operation: "check", status: null };
   const batch = { ...header, operation: "run-scenario", scenario_count: 1, scenarios: [single] };
-  const preview = { ...header, fixture_id: "p10", pipeline_gate: "INVALID", status: "INVALID", authorizesClaim: false };
+  const preview = { ...header, fixture_id: "p10", status: "INVALID", reason: "POLICY_MISMATCH", authorizesClaim: false };
   const local = validateMockBundle(JSON.stringify(preview));
   assert.equal(local.valid, true);
   assert.match(local.notices.join(), /verify-bundle rejects this shape/);
@@ -1057,6 +1062,7 @@ test("Panel 7 distinguishes Studio previews from verify-bundle singles and batch
     { ...header, status: null }, { ...header, operation: "check" },
     { ...single, operation: "" }, { ...single, operation: 1 }, { ...single, note: "Studio only" },
     { ...single, pipeline_gate: "INVALID" }, { ...single, diversity_gate: "INVALID" },
+    { ...preview, pipeline_gate: "INVALID" }, { ...preview, diversity_gate: "INVALID" },
     { ...single, summary: { pipeline_gate: "INVALID" } },
     { ...single, summary: { messages: [{ status: "ACTIVE" }] } },
     { ...preview, operation: "check" },
@@ -1371,6 +1377,20 @@ test("WS-05: lifecycle traces are replayed by the SDK from its own initial state
     assert.equal(replay({ machine: "authorization", events: [] }).final_state, "created");
     assert.equal(replay({ machine: "contribution", events: [] }).final_state, "submitted");
     assert.equal(replay({ machine: "authorization", events: ["issued", "consumed"] }).final_state, "consumed");
+    assert.equal(lifecycleReplay(handle, "contribution", ["validated", "included", "revoked"]).final_state, "revoked");
+    const invalidTrans = lifecycleReplay(handle, "authorization", ["consumed"]);
+    assert.equal(invalidTrans.lifecycle_gate, "INVALID");
+    assert.equal(invalidTrans.reason, "INVALID_TRANSITION");
+    assert.equal(invalidTrans.final_state, null);
+    const dupViaExport = lifecycleReplay(handle, "authorization", ["issued", "consumed", "consumed"]);
+    assert.equal(dupViaExport.lifecycle_gate, "INVALID");
+    assert.equal(dupViaExport.reason, "DUPLICATE_AUTHORIZATION");
+    assert.equal(dupViaExport.sdk_error_alias, "AUTHORIZATION_ALREADY_CONSUMED");
+    const blockedViaExport = lifecycleReplay(handle, "snapshot", ["committed"]);
+    assert.equal(blockedViaExport.status, "INDETERMINATE");
+    assert.equal(blockedViaExport.reason, "CAPABILITY_UNAVAILABLE");
+    assert.deepEqual(blockedViaExport.blockedBy, ["B15"]);
+
     const twice = replay({ machine: "authorization", events: ["issued", "consumed", "consumed"] });
     assert.equal(twice.reason, "DUPLICATE_AUTHORIZATION");
     assert.equal(twice.sdk_error_alias, "AUTHORIZATION_ALREADY_CONSUMED");
@@ -1430,26 +1450,48 @@ test("WS-06: P10 stage badges come only from the SDK checksPassed list", () => {
     const halted = runP10Inspection({ ...params, ...change });
     assert.ok(halted.stages.every((s) => s.badgeText === "not reported"), JSON.stringify(change));
     assert.equal(halted.haltSummary, `SDK halted: ${halted.envelope.status} / ${halted.envelope.reason}`);
+    assert.equal(halted.envelope.pipeline_gate, undefined);
   }
 });
 
 test("WS-07: diversity presets match their P11 fixtures and envelopes stay mock-only", async () => {
   const handle = init({ supportedMajor: 1, capabilities: ["mock"], limits: { maxInputBytes: 65536, maxListLength: 1024 } });
   try {
+    assert.ok(
+      DIVERSITY_PRESETS.some((p) => p.fixture_id === "div-provenance-external-rejected"),
+      "DIVERSITY_PRESETS must include the non-native provenance rejection preset"
+    );
     for (const preset of DIVERSITY_PRESETS) {
       const fixture = JSON.parse(await readFile(join(REPO_ROOT, "tests", "fixtures", "diversity", `${preset.fixture_id}.json`), "utf8"));
       const contributions = parseContributions(preset.rows);
       assert.deepEqual(contributions, fixture.input.contributions.map((c) => ({ counterpartyId: c.counterparty_id, rating: c.rating, provenance: c.provenance })));
       const env = evaluateDiversity(handle, { contributions, policy: preset.policy });
-      assert.equal(env.diversity_gate, fixture.expected.status);
+      assert.equal(env.diversity_gate, fixture.expected.status === "CONTINUE" ? "CONTINUE" : undefined);
       assert.equal(env.reason, fixture.expected.reason ?? null);
       assert.equal(env.status, fixture.expected.status === "CONTINUE" ? null : fixture.expected.status);
       assert.equal(env.authorizesClaim, false);
       assert.deepEqual(env.gate_pending, env.diversity_gate === "CONTINUE" ? ["D1", "D3", "D4"] : undefined);
       assert.equal(validateMockBundle(JSON.stringify(env)).valid, true);
     }
+    // CRLF line endings strip \r cleanly, while provenance whitespace is NOT trimmed so Rust judges it.
+    assert.deepEqual(parseContributions("cp-01,90,native\r\ncp-02,85,external\r\n"), [
+      { counterpartyId: "cp-01", rating: 90, provenance: "native" },
+      { counterpartyId: "cp-02", rating: 85, provenance: "external" },
+    ]);
+    assert.deepEqual(parseContributions("cp-01,90,native "), [
+      { counterpartyId: "cp-01", rating: 90, provenance: "native " },
+    ]);
     const [balanced] = DIVERSITY_PRESETS;
+    const untrimmedProv = evaluateDiversity(handle, {
+      contributions: parseContributions("cp-01,90,native "),
+      policy: balanced.policy,
+    });
+    assert.equal(untrimmedProv.diversity_gate, undefined);
+    assert.equal(untrimmedProv.status, "INVALID");
+    assert.equal(untrimmedProv.reason, "INVALID_ENCODING");
+
     const env = evaluateDiversity(handle, { contributions: parseContributions("cp-01,,native"), policy: balanced.policy });
+    assert.equal(env.diversity_gate, undefined);
     assert.equal(env.reason, "INVALID_ENCODING");
     assert.equal(validateMockBundle(env).valid, true);
   } finally {

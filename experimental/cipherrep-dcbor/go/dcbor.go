@@ -281,13 +281,18 @@ func Decode(b []byte, l Limits) (Value, error) {
 }
 
 // DecodeClosedMap decodes a top-level map whose keys must all be in allowed.
-// An element of allowed that is not Uint, Nint or Text is a setup error.
+// An element of allowed that is not Uint, Nint or valid UTF-8 Text is a setup error.
 func DecodeClosedMap(b []byte, l Limits, allowed []Value) (Map, error) {
 	set := make(map[Value]bool, len(allowed))
 	for _, k := range allowed {
-		switch k.(type) {
-		case Uint, Nint, Text:
-			set[k] = true
+		switch x := k.(type) {
+		case Uint, Nint:
+			set[x] = true
+		case Text:
+			if !utf8.ValidString(string(x)) {
+				return nil, errors.New("dcbor: allowed text key is not valid UTF-8")
+			}
+			set[x] = true
 		default:
 			return nil, errors.New("dcbor: allowed keys must be integers or texts")
 		}

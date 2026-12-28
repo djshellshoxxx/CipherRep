@@ -133,7 +133,8 @@ func loadVectors(t *testing.T) []vectorFile {
 	}
 	for _, name := range []string{
 		"negative-dr0006.json", "rfc8949-appendix-a.json", "rfc8949-appendix-f1.json",
-		"rfc8949-section-4.2.json", "synthetic-boundaries.json", "synthetic-small-limits.json",
+		"rfc8949-section-4.2.json", "synthetic-boundaries.json", "synthetic-records.json",
+		"synthetic-small-limits.json",
 	} {
 		if !found[name] {
 			t.Fatalf("vector file %s was not read", name)
@@ -306,6 +307,37 @@ func TestEncodeNativeValues(t *testing.T) {
 		_, err := Encode(c.v, l)
 		if got, _ := code(err); got != c.want {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestClosedMapAllowedKeys(t *testing.T) {
+	l := limits(t, 64, 4, 8, 8)
+	input := mustHex(t, "a10102")
+	if _, err := DecodeClosedMap(input, l, []Value{Uint(1), Uint(math.MaxUint64), Nint(math.MaxUint64), Text("ok")}); err != nil {
+		t.Fatalf("valid allowed keys rejected: %v", err)
+	}
+	for name, bad := range map[string]Value{
+		"nil":            nil,
+		"bool":           Bool(true),
+		"null":           Null{},
+		"bytes":          Bytes{},
+		"array":          Array{},
+		"map":            Map{},
+		"embedded":       outside{},
+		"invalid utf8":   Text("\xff"),
+		"surrogate utf8": Text("\xed\xa0\x80"),
+		"truncated utf8": Text("a\xc3"),
+	} {
+		_, err := DecodeClosedMap(input, l, []Value{bad})
+		if err == nil {
+			t.Errorf("%s: expected setup error, got nil", name)
+			continue
+		}
+		var de *DecodeError
+		var ee *EncodeError
+		if errors.As(err, &de) || errors.As(err, &ee) {
+			t.Errorf("%s: expected setup error, got codec error %v", name, err)
 		}
 	}
 }

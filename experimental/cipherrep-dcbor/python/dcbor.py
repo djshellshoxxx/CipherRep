@@ -93,12 +93,16 @@ def _encode_string(value, limits):
     return _head(major, len(data)) + data
 
 
+def _is_map(value):
+    return type(value) is Map and type(value.entries) in (tuple, list)
+
+
 def _encode_key(key, limits):
     if type(key) is int:
         return _encode_int(key)
     if type(key) is str:
         return _encode_string(key, limits)
-    if key is None or type(key) in (bool, bytes, tuple, list, Map):
+    if key is None or type(key) in (bool, bytes, tuple, list) or _is_map(key):
         raise EncodeError("KEY_TYPE_FORBIDDEN")
     raise EncodeError("UNSUPPORTED_TYPE")
 
@@ -114,16 +118,24 @@ def _encode_item(value, limits, depth):
         return _encode_int(value)
     if kind in (bytes, str):
         return _encode_string(value, limits)
-    if kind not in (tuple, list, Map):
+    if kind in (tuple, list):
+        items = value
+    elif _is_map(value):
+        items = value.entries
+    else:
         raise EncodeError("UNSUPPORTED_TYPE")
-    items = value.entries if kind is Map else value
     if depth + 1 > limits.max_depth:
         raise EncodeError("DEPTH_EXCEEDED")
     if len(items) > limits.max_items:
         raise EncodeError("CONTAINER_TOO_LONG")
     if kind is not Map:
         return _head(4, len(items)) + b"".join([_encode_item(v, limits, depth + 1) for v in items])
-    entries = [(_encode_key(k, limits), _encode_item(v, limits, depth + 1)) for k, v in items]
+    entries = []
+    for entry in items:
+        if type(entry) not in (tuple, list) or len(entry) != 2:
+            raise EncodeError("UNSUPPORTED_TYPE")
+        k, v = entry
+        entries.append((_encode_key(k, limits), _encode_item(v, limits, depth + 1)))
     entries.sort(key=lambda entry: entry[0])
     if any(a[0] == b[0] for a, b in zip(entries, entries[1:])):
         raise EncodeError("DUPLICATE_KEY")

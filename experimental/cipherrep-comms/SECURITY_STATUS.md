@@ -14,10 +14,13 @@
   created vault. A later internal review found this together with seven other defects in this crate,
   and they were fixed with regression tests. None of this is an external assessment.
 - **Protocol formal verification:** NONE.
-- **Side-channel hardware testing:** Static release assembly inspection confirmed zero division
-  instructions (`div`/`idiv`) in `cipherrep_comms::*` functions and preserved `zeroize` calls at
-  `--release`, but hardware timing, cache, power, and microarchitectural side-channel testing have
-  NOT been performed.
+- **Side-channel hardware testing:** Static release assembly and LLVM IR inspection (`rustc 1.100.1`,
+  `x86_64`, `--release --all-features` plus `-C opt-level=s` / `opt-level=3`) confirmed zero
+  division/square-root instructions (`div`/`idiv`/`divss`/`divsd`/`sqrtss`/`sqrtsd`) and zero
+  `memcmp`/`bcmp` calls across all 211 disassembled `cipherrep_comms::*` functions (260 total rlib
+  functions) and preserved volatile zeroization (`3,315` `store volatile` instructions across 69
+  functions covering all `Zeroize`/`Drop` guards) at `--release`, but hardware timing, cache, power,
+  and microarchitectural side-channel testing have NOT been performed.
 
 **Data format:** the current protocol version is `1`. Messages, queue envelopes, and snapshots
 (vault and evidence) of version `0` are rejected with `UnsupportedProtocolVersion`. There is no
@@ -235,11 +238,14 @@ deployment due to the extreme key-distribution and zero-reuse failure modes inhe
 ## 7. Known Gaps & Promotion Criteria
 
 An in-tree deterministic SplitMix64 fuzz/stress qualification suite (`tests/fuzz_comms.rs`,
-22,000+ iterations across snapshot wire parsing/mutations, padding validation, and interleaved
-`FsSession` / `OfflineQueue` / `VaultCompartment` / restart / `EvidenceLedger` invariants across
-both `XChaCha20-Poly1305` and `AES-256-GCM`) and targeted qualification tests
-(`tests/snapshot_queue_tests.rs`) exercise expiry across restart, backup rollback detection,
-offline queues, and clock uncertainty. The crate remains strictly `experimental-unqualified`.
+26,000+ iterations across snapshot wire parsing/mutations, padding validation, adversarial
+`VaultCompartment::restore_evidence_from_snapshot` checks, interleaved `ReadLatches`
+purge/remove/restore invariants, and interleaved `FsSession` / `OfflineQueue` / `VaultCompartment` /
+restart / `EvidenceLedger` invariants across both `XChaCha20-Poly1305` and `AES-256-GCM`) and
+targeted qualification tests (`tests/snapshot_queue_tests.rs`, plus `ReadLatches` compaction and
+capacity-eviction property tests in `src/retention.rs`) exercise expiry across restart, backup
+rollback detection, offline queues, and clock uncertainty. The crate remains strictly
+`experimental-unqualified`.
 
 Before any portion of this experimental crate could be considered for promotion out of
 `experimental/`:

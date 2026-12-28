@@ -388,7 +388,12 @@ impl WasmClient {
     pub fn new(config: &str) -> Result<WasmClient, JsValue> {
         let v = decode(config).map_err(error_value)?;
         let config = (|| {
+            only(
+                &v,
+                &["supportedMajor", "knownCriticalFields", "capabilities", "limits"],
+            )?;
             let limits = field(&v, "limits")?;
+            only(limits, &["maxInputBytes", "maxListLength"])?;
             Ok(ClientConfig {
                 supported_major: number(&v, "supportedMajor")?,
                 known_critical_fields: match v.get("knownCriticalFields") {

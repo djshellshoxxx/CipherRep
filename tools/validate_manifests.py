@@ -229,14 +229,18 @@ def _extract_cargo_deps(cargo_doc, workspace_deps, rel, findings):
             for name, spec in table.items():
                 if isinstance(spec, dict) and spec.get("workspace") is True:
                     spec = workspace_deps.get(name)
+                package = spec.get("package", name) if isinstance(spec, dict) else name
+                if not isinstance(package, str) or not package:
+                    findings.append(f"{rel}: {kind} dependency {name!r} has invalid package name")
+                    continue
                 if isinstance(spec, dict) and "git" in spec:
                     findings.append(f"{rel}: {kind} dependency {name!r} uses an unsupported git source")
                 elif isinstance(spec, dict) and "path" in spec:
-                    ws_deps.add(name)
+                    ws_deps.add(package)
                 elif isinstance(spec, str):
-                    ext_deps.add((name, spec, kind))
+                    ext_deps.add((package, spec, kind))
                 elif isinstance(spec, dict) and isinstance(spec.get("version"), str):
-                    ext_deps.add((name, spec["version"], kind))
+                    ext_deps.add((package, spec["version"], kind))
                 else:
                     findings.append(f"{rel}: {kind} dependency {name!r} has no supported source or version")
     return ws_deps, ext_deps

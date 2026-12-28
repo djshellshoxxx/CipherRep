@@ -41,7 +41,7 @@ Severity scale used here: **high** = could cause a verifier to accept an unsuppo
 
 ## Status after the baseline (2026-12-24)
 
-Checked against commit 4a4942e by reading the linked files. This is an AI-assisted review, not an external audit. RESOLVED means the finding's text problem is no longer present. It accepts no risk and closes no owner decision.
+Checked against commit 4a4942e on 2026-12-24 by reading the linked files; `RF-17` and `RF-18` re-verified on `main` (`c1b86828`) on 2026-12-28. This is an AI-assisted review, not an external audit. RESOLVED means the finding's text problem is no longer present. It accepts no risk and closes no owner decision.
 
 | ID | Status | Evidence |
 |---|---|---|
@@ -61,8 +61,8 @@ Checked against commit 4a4942e by reading the linked files. This is an AI-assist
 | RF-14 | RESOLVED | The [diagram](../docs/diagrams/privacy/relationship-patterns.md) uses a neutral label and shows the collusion caveat as a node. Changed in commit 6f6ba63. |
 | RF-15 | RESOLVED | The [diagram](../docs/diagrams/privacy/disclosure-comparison.md) has an issuer node and a leakage caveat node. Changed in commit 6f6ba63. |
 | RF-16 | OPEN | D2 and D5 still both cover unlinkability in [PLAN](../PLAN.md). |
-| RF-17 | PARTIAL | The [privacy leakage matrix](privacy-leakage-matrix.md) now has a draft per-role matrix. Other planning files still carry the repeated boilerplate ([attack scenarios](attack-scenarios.md), [key management](key-management.md)). |
-| RF-18 | RESOLVED | [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md) is on main. [Trust and compartmentalization](trust-compartmentalization.md) still says it is not. |
+| RF-17 | PARTIAL | The [privacy leakage matrix](privacy-leakage-matrix.md) now has a draft per-role matrix and a verified caller-output matrix covering Rust, C, Python, Go, WASM/TS, CLI, and Web Studio (updated 2026-12-28). Other planning files still carry the repeated boilerplate ([attack scenarios](attack-scenarios.md), [key management](key-management.md)). |
+| RF-18 | RESOLVED (2026-12-28) | [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md) is merged on `main` and linked directly from [Trust and compartmentalization](trust-compartmentalization.md) (closed 2026-12-28). |
 | RF-19 | PARTIAL | T14 is in [defensive requirements](defensive-requirements.md) and AC-075 is in [acceptance cases](acceptance-cases.md). AC-075 is still a gap (D2, D5). No Sybil resistance is claimed. |
 
 ## Items checked and not flagged

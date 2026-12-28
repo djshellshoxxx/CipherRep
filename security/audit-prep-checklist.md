@@ -61,7 +61,7 @@ Baseline commit: `f1ea627a46fb749e7a785bd2bdbdc3b213e56cb3`.
 | `sdk/c/` | C11 header (`cipherrep.h`) and C ABI smoke test | Target binding (v0) | 259 | 250 | 2 |
 | `sdk/python/cipherrep/` | Python `ctypes` binding over `libcipherrep_ffi` | Target binding (v0) | 942 | 196 | 3 |
 | `sdk/go/cipherrep/` | Go `cgo` binding over `libcipherrep_ffi` | Target binding (v0) | 779 | 306 | 2 |
-| `sdk/wasm-ts/` | TypeScript/ESM SDK (currently pure JS; see `AUD-009`) | Target binding (v0) | 1,482 | 410 | 3 |
+| `sdk/wasm-ts/` | TypeScript/ESM SDK (baseline pure JS; now Rust-backed WASM via `crates/cipherrep-wasm/` under [ADR-0011](../docs/adr/0011-rust-wasm-binding.md), `AUD-009` resolved) | Target binding (v0) | 1,482 | 410 | 3 |
 | `experimental/cipherrep-comms/` | Experimental AEAD, double ratchet, encrypted vault, OTP | **Experimental / Non-prod** | 3,218 | 1,562 | 14 |
 | `apps/refapp-web/` | Local-only interactive reference studio & CSP server | Reference UI (non-prod) | 4,387 | 310 | 15 |
 | `tools/` | Governance validators & differential fixture evaluators | CI / Verification | 5,158 | 1,675 | 22 |
@@ -93,7 +93,7 @@ flowchart TD
         PY["sdk/python (ctypes)"]
         GO["sdk/go (cgo)"]
         C_APP["C11 Callers (sdk/c/cipherrep.h)"]
-        WASM["sdk/wasm-ts (JS — see AUD-009)"]
+        WASM["sdk/wasm-ts (Rust/WASM via cipherrep-wasm, ADR-0011)"]
         WEB["apps/refapp-web (Local HTTP + Browser UI)"]
     end
 
@@ -106,7 +106,7 @@ flowchart TD
         VER["crates/cipherrep-verifier (Version -> Policy -> Freshness -> Pipeline)"]
         LIF["crates/cipherrep-lifecycle (Machines + CR-COM-001 Retention)"]
         REP["crates/cipherrep-reputation (Exact i128 R0)"]
-        CONF["crates/cipherrep-conformance (144 Fixtures)"]
+        CONF["crates/cipherrep-conformance (144 Baseline / 177 Current Fixtures)"]
     end
 
     subgraph Experimental["Experimental Comms Boundary (Isolated Crate)"]
@@ -122,6 +122,8 @@ flowchart TD
     GO --> FFI
     C_APP --> FFI
     FFI --> SDK
+    WASM --> SDK
+    WEB --> WASM
     SDK --> VER
     SDK --> LIF
     SDK --> REP
@@ -326,3 +328,11 @@ Not run here: clippy, `go vet`, the browser test, sanitizers and release IR insp
 | MEDIUM and LOW findings (`AUD-011` to `AUD-020`) | DONE. `AUD-020` is documented and not changed in code. |
 | Negative test coverage (`AUD-018`) | DONE for double-free, NUL truncation, deep JSON and combined freshness faults. |
 | Primitives (`D1` to `D5`, `B15`) | Unchanged. Open and out of scope. |
+
+### Refresh on main (2026-12-28)
+
+Checked against `main` (`c1b86828f3f6d2a131566e9733c9f040c62540aa`) and documented in [repo-inventory.json](../docs/engineering/repo-inventory.json) (not an external audit):
+
+- **Expanded scope since baseline (`f1ea627a`):** 9 root Rust crates (adding `crates/cipherrep-refapp` and `crates/cipherrep-wasm` accepted under [ADR-0011](../docs/adr/0011-rust-wasm-binding.md)), `sdk/wasm-ts` backed by Rust/WASM (`AUD-009` resolved), 177 conformance fixtures across 8 profiles with 3-way evaluator parity, 141 shared typed-call SDK parity vectors ([vectors.json](../tests/sdk-parity/vectors.json)) across Rust/Python/Go/WASM-TS, and 2 isolated `experimental-unqualified` workspaces (`experimental/cipherrep-comms` and `experimental/cipherrep-dcbor`, checked in [experimental-ci.yml](../.github/workflows/experimental-ci.yml)).
+- **Security documentation refresh:** [privacy-leakage-matrix.md](privacy-leakage-matrix.md) now covers caller-visible outputs, error detail (`OD-S5`), and local storage/egress boundaries across C, Python, Go, WASM/TS, and Reference Studio; `RF-18` is closed in [trust-compartmentalization.md](trust-compartmentalization.md) and [review-findings.md](review-findings.md).
+- **Still open / required before external release audit:** Owner gates `D1`–`D5`, license selection (`UNLICENSED`), [ADR-0010](../docs/adr/0010-rust-workspace-crate-layout.md) general approval, `B15` (`snapshot`/`presentation` machines), upstream RustCrypto `hkdf`/`hmac`/`sha2` internal zeroization (`AUD-004`), multi-OS/release SBOM qualification ([cr-eng-001-gate-status.md](../docs/engineering/cr-eng-001-gate-status.md)), and independent human cryptographic review.

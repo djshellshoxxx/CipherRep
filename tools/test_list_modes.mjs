@@ -160,3 +160,97 @@ test("--list excludes only the root schema from a relocated fixture tree", () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function withNormalFixtures(files, fn) {
+  const dir = mkdtempSync(join(tmpdir(), "lm-normal-"));
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(dir, name), content);
+    }
+    fn(run(["--fixtures", dir]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const validV02 = (id, overrides = {}) => JSON.stringify({
+  fixture_version: "0.2",
+  spec_ref: "spec/reputation-arithmetic-v0.md:1-5",
+  fixture_id: id,
+  profile: "R0-arithmetic",
+  kind: "arithmetic-mock",
+  input: { ratings: [90, 90], threshold: 90, minimum_count: 2 },
+  expected: { status: "VALID" },
+  ...overrides,
+});
+
+test("normal mode catches non-object JSON root without throwing TypeError", () => {
+  withNormalFixtures({ "root-array.json": "[1, 2, 3]\n" }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /expected object/);
+    assert.equal(r.stderr, "");
+  });
+});
+
+test("normal mode catches missing expected block without throwing TypeError", () => {
+  const doc = JSON.parse(validV02("no-expected"));
+  delete doc.expected;
+  withNormalFixtures({ "no-expected.json": JSON.stringify(doc) }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /missing required expected/);
+    assert.equal(r.stderr, "");
+  });
+});
+
+test("normal mode catches fixture_version 0.2 missing or out-of-range spec_ref", () => {
+  const missingRef = JSON.parse(validV02("missing-ref"));
+  delete missingRef.spec_ref;
+  withNormalFixtures({ "missing-ref.json": JSON.stringify(missingRef) }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /spec_ref/);
+  });
+  withNormalFixtures({ "bad-ref.json": validV02("bad-ref", { spec_ref: "spec/does-not-exist.md:1" }) }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /existing line range/);
+  });
+});
+
+test("normal mode catches fixture_id filename mismatch and duplicate fixtures", () => {
+  withNormalFixtures({ "other-name.json": validV02("different-id") }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /does not match file name/);
+  });
+  withNormalFixtures({ "dup-one.json": validV02("dup-one"), "dup-two.json": validV02("dup-two") }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /duplicates dup-one\.json/);
+  });
+});
+
+test("normal mode catches bad REASON_STATUS coupling and non-R0 VALID", () => {
+  const badCoupling = JSON.stringify({
+    fixture_version: "0.2",
+    spec_ref: "spec/versioning-and-compatibility.md:1-5",
+    fixture_id: "bad-coupling",
+    profile: "P06-version-gate",
+    kind: "version-gate-mock",
+    input: { local: { major: 1, known_critical: [] }, message: { major: 2, minor: 0, critical: [] } },
+    expected: { status: "INVALID", reason: "UNSUPPORTED_VERSION" },
+  });
+  withNormalFixtures({ "bad-coupling.json": badCoupling }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /requires status UNSUPPORTED/);
+  });
+  const badValid = JSON.stringify({
+    fixture_version: "0.2",
+    spec_ref: "spec/versioning-and-compatibility.md:1-5",
+    fixture_id: "bad-valid",
+    profile: "P06-version-gate",
+    kind: "version-gate-mock",
+    input: { local: { major: 1, known_critical: [] }, message: { major: 1, minor: 0, critical: [] } },
+    expected: { status: "VALID" },
+  });
+  withNormalFixtures({ "bad-valid.json": badValid }, (r) => {
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /must never expect VALID/);
+  });
+});

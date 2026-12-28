@@ -217,6 +217,16 @@ class DependencyInventoryTests(unittest.TestCase):
             vm.check_paths_exist(manifest, root, "manifest", findings)
             self.assertEqual(findings, [])
 
+    def test_fixture_path_rejects_regular_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "vectors.json").write_text("{}\n", encoding="utf-8")
+            manifest = {"publicInterfaces": [], "package": {"artifacts": []},
+                        "consumerExample": None, "test": {"fixturesPath": "vectors.json"}}
+            findings = []
+            vm.check_paths_exist(manifest, root, "manifest", findings)
+            self.assertTrue(any("test.fixturesPath" in f and "directory" in f for f in findings), findings)
+
 
 if __name__ == "__main__":
     unittest.main()

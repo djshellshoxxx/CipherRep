@@ -159,16 +159,23 @@ fn malformed_utf8_is_a_finding_and_only_the_root_schema_is_excluded() {
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(dir.join("a.json"), [0xff]).unwrap();
     std::fs::write(schema.join("fixture-v0.1.schema.json"), "ignored").unwrap();
-    let valid = fixtures_root().join("arithmetic/arithmetic-count-equals-min-valid.json");
-    std::fs::copy(&valid, schema.join("real.json")).unwrap();
-    std::fs::copy(&valid, nested.join("fixture-v0.1.schema.json")).unwrap();
+    std::fs::write(
+        schema.join("real.json"),
+        r#"{"fixture_version":"0.1","fixture_id":"real","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[95,95],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("fixture-v0.1.schema.json"),
+        r#"{"fixture_version":"0.1","fixture_id":"fixture-v0.1.schema","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[92,92],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
     let opts = RunOptions {
         profiles: Some(vec!["R0-arithmetic".to_owned()]),
     };
     let report = run(&dir, &opts).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(report.checked(), 3);
-    assert_eq!(report.findings().len(), 1);
+    assert_eq!(report.findings().len(), 1, "{:?}", report.findings());
     assert!(report.findings()[0].contains("a.json: strict parse failed: invalid UTF-8"));
     assert!(report.results()[0].verdict.is_none());
     assert!(report.results()[1..].iter().all(|r| r.verdict.is_some()));
@@ -216,7 +223,7 @@ fn lifecycle_profile_is_skipped_under_filter_and_evaluated_when_selected() {
     let dir = scratch_dir("life");
     std::fs::write(
         dir.join("lifecycle.json"),
-        r#"{"fixture_id":"LIFE-X","profile":"P05-lifecycle","kind":"lifecycle-mock",
+        r#"{"fixture_version":"0.1","fixture_id":"lifecycle","profile":"P05-lifecycle","kind":"lifecycle-mock",
             "input":{"machine":"authorization","events":["issued","consumed"]},
             "expected":{"status":"CONTINUE","final_state":"consumed"}}"#,
     )
@@ -426,5 +433,194 @@ fn duplicate_key_file_is_a_file_level_finding_provisional() {
             .any(|f| f.starts_with("dup.json: strict parse failed")),
         "{:?}",
         report.findings()
+    );
+}
+
+#[test]
+fn metadata_parity_rejects_fixture_id_stem_mismatch_and_duplicate_id() {
+    let dir = scratch_dir("meta-id");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(
+        dir.join("a/same-id.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"same-id","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b/same-id.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"same-id","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[95,95],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("wrong-name.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"other-id","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[96,96],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("b/same-id.json") && f.contains("duplicate fixture_id")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("wrong-name.json") && f.contains("does not match file name")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn metadata_parity_rejects_v02_missing_malformed_and_oob_spec_ref() {
+    let dir = scratch_dir("meta-specref");
+    std::fs::write(
+        dir.join("missing-ref.json"),
+        r#"{"fixture_version":"0.2","fixture_id":"missing-ref","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("malformed-ref.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"bad/path.md:1","fixture_id":"malformed-ref","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[91,91],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("oob-ref.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-999999","fixture_id":"oob-ref","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[92,92],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("missing-file-ref.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/nonexistent-spec.md:1","fixture_id":"missing-file-ref","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[93,93],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("missing-ref.json") && f.contains("requires spec_ref")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("malformed-ref.json") && f.contains("malformed spec_ref")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("oob-ref.json") && f.contains("existing line range")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("missing-file-ref.json") && f.contains("existing line range")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn metadata_parity_rejects_reason_status_coupling_and_non_r0_valid() {
+    let dir = scratch_dir("meta-coupling");
+    std::fs::write(
+        dir.join("bad-coupling.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/versioning-and-compatibility.md:1-5","fixture_id":"bad-coupling","profile":"P06-version-gate","kind":"version-gate-mock","input":{"local":{"major":1,"known_critical":[]},"message":{"major":2,"minor":0,"critical":[]}},"expected":{"status":"INVALID","reason":"UNSUPPORTED_VERSION"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("valid-with-reason.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"valid-with-reason","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID","reason":"POLICY_MISMATCH"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("gate-valid.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/versioning-and-compatibility.md:1-5","fixture_id":"gate-valid","profile":"P06-version-gate","kind":"version-gate-mock","input":{"local":{"major":1,"known_critical":[]},"message":{"major":1,"minor":0,"critical":[]}},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("r0-continue.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"r0-continue","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[95,95],"threshold":90,"minimum_count":2},"expected":{"status":"CONTINUE"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("bad-coupling.json") && f.contains("requires status UNSUPPORTED")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("valid-with-reason.json") && f.contains("must not carry a reason")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("gate-valid.json") && f.contains("must never expect VALID")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("r0-continue.json") && f.contains("CONTINUE only allowed")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn metadata_parity_rejects_duplicate_fixture_even_with_reordered_keys() {
+    let dir = scratch_dir("meta-dedupe");
+    std::fs::write(
+        dir.join("first.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"first","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("second.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"second","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"minimum_count":2,"threshold":90,"ratings":[90,90]},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].contains("second.json") && findings[0].contains("duplicates first.json"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn metadata_parity_rejects_kind_mismatch_and_inverted_spec_ref() {
+    let dir = scratch_dir("meta-kind");
+    std::fs::write(
+        dir.join("bad-kind.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:10-5","fixture_id":"bad-kind","profile":"R0-arithmetic","kind":"version-gate-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("bad-kind.json") && f.contains("does not match profile")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("bad-kind.json") && f.contains("existing line range")),
+        "{findings:?}"
     );
 }

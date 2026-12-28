@@ -66,10 +66,41 @@ fn ident_list(j: Option<&Json>, absent_is_empty: bool) -> Option<Vec<Identifier<
     }
 }
 
-/// R0 arithmetic: `{ratings, threshold, minimum_count}` through the reputation domain.
-#[must_use]
-pub fn r0_arithmetic(input: Option<&Json>) -> Option<Outcome> {
-    let input = input?;
+struct DecodedVersion<'a> {
+    local_major: u64,
+    known: Vec<Identifier<'a>>,
+    msg_major: u64,
+    msg_minor: u64,
+    critical: Vec<Identifier<'a>>,
+}
+
+struct DecodedPolicy<'a> {
+    suites: Vec<Identifier<'a>>,
+    policy_id: Identifier<'a>,
+    domain_id: Identifier<'a>,
+    audience_id: Identifier<'a>,
+    presented: PresentedBinding<'a>,
+}
+
+impl<'a> DecodedPolicy<'a> {
+    fn verifier_policy(&self) -> VerifierPolicy<'_> {
+        VerifierPolicy::new(
+            self.policy_id,
+            self.domain_id,
+            self.audience_id,
+            &self.suites,
+        )
+    }
+}
+
+struct DecodedFreshness<'a> {
+    now: Instant,
+    max_snapshot_age: u64,
+    seen: Vec<Identifier<'a>>,
+    presentation: Presentation<'a>,
+}
+
+fn decode_r0_arithmetic(input: &Json) -> Option<(Vec<i64>, i64, i64)> {
     if !only_keys(input, &["ratings", "threshold", "minimum_count"]) {
         return None;
     }
@@ -89,13 +120,10 @@ pub fn r0_arithmetic(input: Option<&Json>) -> Option<Outcome> {
         };
         ratings.push(*r);
     }
-    Some(evaluate(&ratings, *threshold, *minimum_count))
+    Some((ratings, *threshold, *minimum_count))
 }
 
-/// P06 version gate: `{local: {major, known_critical}, message: {major, minor, critical}}`.
-#[must_use]
-pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
-    let input = input?;
+fn decode_version_gate(input: &Json) -> Option<DecodedVersion<'_>> {
     if !only_keys(input, &["local", "message"]) {
         return None;
     }
@@ -106,20 +134,16 @@ pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
     {
         return None;
     }
-    let local_major = uint(local.get("major"))?;
-    let known = ident_list(local.get("known_critical"), true)?;
-    let msg_major = uint(message.get("major"))?;
-    let msg_minor = uint(message.get("minor"))?;
-    let critical = ident_list(message.get("critical"), false)?;
-    let local = LocalVersion::new(local_major, &known);
-    let message = MessageVersion::new(msg_major, msg_minor, &critical);
-    Some(check_version_gate(&local, &message))
+    Some(DecodedVersion {
+        local_major: uint(local.get("major"))?,
+        known: ident_list(local.get("known_critical"), true)?,
+        msg_major: uint(message.get("major"))?,
+        msg_minor: uint(message.get("minor"))?,
+        critical: ident_list(message.get("critical"), false)?,
+    })
 }
 
-/// P02 policy binding: `{verifier: {...}, presentation: {...}}`.
-#[must_use]
-pub fn p02_policy_binding(input: Option<&Json>) -> Option<Outcome> {
-    let input = input?;
+fn decode_policy_binding(input: &Json) -> Option<DecodedPolicy<'_>> {
     if !only_keys(input, &["verifier", "presentation"]) {
         return None;
     }
@@ -132,35 +156,21 @@ pub fn p02_policy_binding(input: Option<&Json>) -> Option<Outcome> {
     {
         return None;
     }
-    let suites = ident_list(v.get("allowed_suites"), false)?;
-    let verifier = VerifierPolicy::new(
-        ident(v.get("policy_id"))?,
-        ident(v.get("domain_id"))?,
-        ident(v.get("audience_id"))?,
-        &suites,
-    );
-    let presented = PresentedBinding::new(
-        ident(p.get("policy_id"))?,
-        ident(p.get("domain_id"))?,
-        ident(p.get("suite_id"))?,
-        ident(p.get("audience_id"))?,
-    );
-    Some(check_policy_binding(&verifier, &presented))
+    Some(DecodedPolicy {
+        suites: ident_list(v.get("allowed_suites"), false)?,
+        policy_id: ident(v.get("policy_id"))?,
+        domain_id: ident(v.get("domain_id"))?,
+        audience_id: ident(v.get("audience_id"))?,
+        presented: PresentedBinding::new(
+            ident(p.get("policy_id"))?,
+            ident(p.get("domain_id"))?,
+            ident(p.get("suite_id"))?,
+            ident(p.get("audience_id"))?,
+        ),
+    })
 }
 
-/// Read-only challenge store backed by the fixture's `seen_challenges` list.
-struct SeenChallenges<'a>(&'a [Identifier<'a>]);
-
-impl ChallengeStore for SeenChallenges<'_> {
-    fn has_seen(&self, challenge: Identifier<'_>) -> bool {
-        self.0.iter().any(|s| s.as_str() == challenge.as_str())
-    }
-}
-
-/// P02 freshness: `{now, verifier: {max_snapshot_age, seen_challenges}, presentation: {...}}`.
-#[must_use]
-pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
-    let input = input?;
+fn decode_freshness(input: &Json) -> Option<DecodedFreshness<'_>> {
     if !only_keys(input, &["now", "verifier", "presentation"]) {
         return None;
     }
@@ -175,19 +185,60 @@ pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
     {
         return None;
     }
-    let max_age = uint(v.get("max_snapshot_age"))?;
-    let seen = ident_list(v.get("seen_challenges"), false)?;
-    let presentation = Presentation::new(
-        instant(p.get("issued_at"))?,
-        instant(p.get("expires_at"))?,
-        instant(p.get("snapshot_time"))?,
-        ident(p.get("challenge_id"))?,
-    )?;
-    Some(check_freshness(
+    Some(DecodedFreshness {
         now,
-        &presentation,
-        max_age,
-        &SeenChallenges(&seen),
+        max_snapshot_age: uint(v.get("max_snapshot_age"))?,
+        seen: ident_list(v.get("seen_challenges"), false)?,
+        presentation: Presentation::new(
+            instant(p.get("issued_at"))?,
+            instant(p.get("expires_at"))?,
+            instant(p.get("snapshot_time"))?,
+            ident(p.get("challenge_id"))?,
+        )?,
+    })
+}
+
+/// R0 arithmetic: `{ratings, threshold, minimum_count}` through the reputation domain.
+#[must_use]
+pub fn r0_arithmetic(input: Option<&Json>) -> Option<Outcome> {
+    let (ratings, threshold, minimum_count) = decode_r0_arithmetic(input?)?;
+    Some(evaluate(&ratings, threshold, minimum_count))
+}
+
+/// P06 version gate: `{local: {major, known_critical}, message: {major, minor, critical}}`.
+#[must_use]
+pub fn p06_version_gate(input: Option<&Json>) -> Option<Outcome> {
+    let v = decode_version_gate(input?)?;
+    let local = LocalVersion::new(v.local_major, &v.known);
+    let message = MessageVersion::new(v.msg_major, v.msg_minor, &v.critical);
+    Some(check_version_gate(&local, &message))
+}
+
+/// P02 policy binding: `{verifier: {...}, presentation: {...}}`.
+#[must_use]
+pub fn p02_policy_binding(input: Option<&Json>) -> Option<Outcome> {
+    let p = decode_policy_binding(input?)?;
+    Some(check_policy_binding(&p.verifier_policy(), &p.presented))
+}
+
+/// Read-only challenge store backed by the fixture's `seen_challenges` list.
+struct SeenChallenges<'a>(&'a [Identifier<'a>]);
+
+impl ChallengeStore for SeenChallenges<'_> {
+    fn has_seen(&self, challenge: Identifier<'_>) -> bool {
+        self.0.iter().any(|s| s.as_str() == challenge.as_str())
+    }
+}
+
+/// P02 freshness: `{now, verifier: {max_snapshot_age, seen_challenges}, presentation: {...}}`.
+#[must_use]
+pub fn p02_freshness(input: Option<&Json>) -> Option<Outcome> {
+    let f = decode_freshness(input?)?;
+    Some(check_freshness(
+        f.now,
+        &f.presentation,
+        f.max_snapshot_age,
+        &SeenChallenges(&f.seen),
     ))
 }
 
@@ -251,80 +302,10 @@ pub fn p10_pipeline(input: Option<&Json>) -> Option<Outcome> {
         return None;
     }
 
-    // 1. Decode version (P06)
-    let version = input.get("version")?;
-    if !only_keys(version, &["local", "message"]) {
-        return None;
-    }
-    let local = version.get("local")?;
-    if !only_keys(local, &["major", "known_critical"]) {
-        return None;
-    }
-    let message = version.get("message")?;
-    if !only_keys(message, &["major", "minor", "critical"]) {
-        return None;
-    }
-    let local_major = uint(local.get("major"))?;
-    let known = ident_list(local.get("known_critical"), true)?;
-    let msg_major = uint(message.get("major"))?;
-    let msg_minor = uint(message.get("minor"))?;
-    let critical = ident_list(message.get("critical"), false)?;
-
-    // 2. Decode policy binding (P02)
-    let policy = input.get("policy")?;
-    if !only_keys(policy, &["verifier", "presentation"]) {
-        return None;
-    }
-    let pv = policy.get("verifier")?;
-    if !only_keys(
-        pv,
-        &["policy_id", "domain_id", "allowed_suites", "audience_id"],
-    ) {
-        return None;
-    }
-    let pp = policy.get("presentation")?;
-    if !only_keys(pp, &["policy_id", "domain_id", "suite_id", "audience_id"]) {
-        return None;
-    }
-    let suites = ident_list(pv.get("allowed_suites"), false)?;
-    let verifier_policy = VerifierPolicy::new(
-        ident(pv.get("policy_id"))?,
-        ident(pv.get("domain_id"))?,
-        ident(pv.get("audience_id"))?,
-        &suites,
-    );
-    let presented_binding = PresentedBinding::new(
-        ident(pp.get("policy_id"))?,
-        ident(pp.get("domain_id"))?,
-        ident(pp.get("suite_id"))?,
-        ident(pp.get("audience_id"))?,
-    );
-
-    // 3. Decode freshness (P02)
-    let freshness = input.get("freshness")?;
-    if !only_keys(freshness, &["now", "verifier", "presentation"]) {
-        return None;
-    }
-    let now = instant(freshness.get("now"))?;
-    let fv = freshness.get("verifier")?;
-    if !only_keys(fv, &["max_snapshot_age", "seen_challenges"]) {
-        return None;
-    }
-    let fp = freshness.get("presentation")?;
-    if !only_keys(
-        fp,
-        &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
-    ) {
-        return None;
-    }
-    let max_snapshot_age = uint(fv.get("max_snapshot_age"))?;
-    let seen = ident_list(fv.get("seen_challenges"), false)?;
-    let presentation = Presentation::new(
-        instant(fp.get("issued_at"))?,
-        instant(fp.get("expires_at"))?,
-        instant(fp.get("snapshot_time"))?,
-        ident(fp.get("challenge_id"))?,
-    )?;
+    // 1–3. Decode version (P06), policy binding (P02), and freshness (P02)
+    let version = decode_version_gate(input.get("version")?)?;
+    let policy = decode_policy_binding(input.get("policy")?)?;
+    let freshness = decode_freshness(input.get("freshness")?)?;
 
     // 4. Decode optional lifecycle preconditions (P05) — all machine/event labels validated now
     let mut lifecycle_outcomes = Vec::new();
@@ -333,61 +314,42 @@ pub fn p10_pipeline(input: Option<&Json>) -> Option<Outcome> {
             return None;
         };
         for entry in entries {
-            if !only_keys(entry, &["machine", "events"]) {
-                return None;
-            }
             let (outcome, _) = p05_lifecycle(Some(entry))?;
             lifecycle_outcomes.push(outcome);
         }
     }
 
     // 5. Decode arithmetic (R0) including encoding bounds before running gates
-    let arith = input.get("arithmetic")?;
-    if !only_keys(arith, &["ratings", "threshold", "minimum_count"]) {
+    let (ratings, threshold, minimum_count) = decode_r0_arithmetic(input.get("arithmetic")?)?;
+    if !(SCALE_MIN..=SCALE_MAX).contains(&threshold)
+        || minimum_count < 1
+        || u64::try_from(ratings.len())
+            .ok()
+            .is_none_or(|n| n > MOCK_MAX_N)
+        || !ratings.iter().all(|r| (SCALE_MIN..=SCALE_MAX).contains(r))
+    {
         return None;
-    }
-    let Json::Array(items) = arith.get("ratings")? else {
-        return None;
-    };
-    let Json::Int(threshold) = arith.get("threshold")? else {
-        return None;
-    };
-    let Json::Int(minimum_count) = arith.get("minimum_count")? else {
-        return None;
-    };
-    if !(SCALE_MIN..=SCALE_MAX).contains(threshold) || *minimum_count < 1 {
-        return None;
-    }
-    let n = u64::try_from(items.len()).ok()?;
-    if n > MOCK_MAX_N {
-        return None;
-    }
-    let mut ratings = Vec::with_capacity(items.len());
-    for item in items {
-        let Json::Int(r) = item else {
-            return None;
-        };
-        if !(SCALE_MIN..=SCALE_MAX).contains(r) {
-            return None;
-        }
-        ratings.push(*r);
     }
 
     let verifier_input = VerifierGateInput {
-        local_version: LocalVersion::new(local_major, &known),
-        message_version: MessageVersion::new(msg_major, msg_minor, &critical),
-        verifier_policy,
-        presented_binding,
-        now,
-        presentation,
-        max_snapshot_age,
+        local_version: LocalVersion::new(version.local_major, &version.known),
+        message_version: MessageVersion::new(
+            version.msg_major,
+            version.msg_minor,
+            &version.critical,
+        ),
+        verifier_policy: policy.verifier_policy(),
+        presented_binding: policy.presented,
+        now: freshness.now,
+        presentation: freshness.presentation,
+        max_snapshot_age: freshness.max_snapshot_age,
     };
 
     Some(check_noncrypto_pipeline(
         &verifier_input,
-        &SeenChallenges(&seen),
+        &SeenChallenges(&freshness.seen),
         lifecycle_outcomes,
-        || evaluate(&ratings, *threshold, *minimum_count),
+        || evaluate(&ratings, threshold, minimum_count),
     ))
 }
 

@@ -58,6 +58,7 @@ func loadVectors(t *testing.T) []vectorFile {
 		t.Fatal(err)
 	}
 	var files []vectorFile
+	seenIDs := map[string]bool{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -93,6 +94,10 @@ func loadVectors(t *testing.T) []vectorFile {
 		for _, raw := range cases {
 			var c vectorCase
 			unmarshal(t, raw["id"], &c.ID)
+			if seenIDs[c.ID] {
+				t.Fatalf("%s: duplicate case id %q", path, c.ID)
+			}
+			seenIDs[c.ID] = true
 			unmarshal(t, raw["op"], &c.Op)
 			required := []string{"id", "source", "op"}
 			optional := []string{"diag"}
@@ -124,6 +129,9 @@ func loadVectors(t *testing.T) []vectorFile {
 			}
 			_, c.hasError = raw["error"]
 			f.cases = append(f.cases, c)
+		}
+		if len(f.cases) == 0 {
+			t.Fatalf("%s: vector file has no cases", path)
 		}
 		files = append(files, f)
 	}

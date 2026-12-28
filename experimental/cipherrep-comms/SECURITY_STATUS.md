@@ -14,13 +14,19 @@
   created vault. A later internal review found this together with seven other defects in this crate,
   and they were fixed with regression tests. None of this is an external assessment.
 - **Protocol formal verification:** NONE.
-- **Side-channel hardware testing:** Static release assembly and LLVM IR inspection (`rustc 1.100.1`,
-  `x86_64`, `--release --all-features` plus `-C opt-level=s` / `opt-level=3`) confirmed zero
-  division/square-root instructions (`div`/`idiv`/`divss`/`divsd`/`sqrtss`/`sqrtsd`) and zero
-  `memcmp`/`bcmp` calls across all 211 disassembled `cipherrep_comms::*` functions (260 total rlib
-  functions) and preserved volatile zeroization (`3,315` `store volatile` instructions across 69
-  functions covering all `Zeroize`/`Drop` guards) at `--release`, but hardware timing, cache, power,
-  and microarchitectural side-channel testing have NOT been performed.
+- **Side-channel hardware testing:** Static release assembly (`objdump -dr -C target/release/libcipherrep_comms.rlib`,
+  `rustc 1.100.1`, `x86_64`, `--release --all-features`, plus `-C opt-level=s` / `opt-level=3`) and
+  LLVM IR inspection confirmed zero division/square-root instructions
+  (`div`/`idiv`/`divss`/`divsd`/`sqrtss`/`sqrtsd`) across all 413 `cipherrep_comms::*` functions
+  (the 10 `div` instructions among 591 total rlib functions are restricted to generic
+  `core::slice::iter` and `cipher::stream::SeekNum` public length-to-block helpers), zero
+  `memcmp`/`bcmp` calls on secret-key, MAC-tag, or padding verification paths (which use
+  `subtle::ConstantTimeEq` / `ConstantTimeLess`; all 25 `memcmp`/`bcmp` relocations in `objdump -dr`
+  are restricted to public suite/domain labels, wire header metadata, public
+  `ReputationEvidenceRecord` comparisons, and `BTreeMap`/`BTreeSet` lookups on public DH keys and
+  `session_salt`), and preserved volatile zeroization (`3,315` `store volatile` instructions across
+  69 IR functions covering all `Zeroize`/`Drop` guards) at `--release`. Hardware timing, cache,
+  power, and microarchitectural side-channel testing have NOT been performed.
 
 **Data format:** the current protocol version is `1`. Messages, queue envelopes, and snapshots
 (vault and evidence) of version `0` are rejected with `UnsupportedProtocolVersion`. There is no

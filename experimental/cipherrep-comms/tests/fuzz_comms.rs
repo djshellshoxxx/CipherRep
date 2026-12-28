@@ -1112,9 +1112,15 @@ fn fuzz_restore_evidence_from_snapshot_adversarial_2000_iters() -> Result<(), Co
     let mut rejected_parse = 0usize;
     let mut rejected_restore = 0usize;
     let mut accepted_monotonic = 0usize;
+    let mut tamper_recorded_at = 0usize;
+    let mut tamper_domain_id = 0usize;
+    let mut tamper_digest = 0usize;
+    let mut tamper_payload = 0usize;
+    let mut xchacha_arm6_hits = 0usize;
+    let mut aes_arm6_hits = 0usize;
 
     for iter in 0..ITERATIONS {
-        let suite = if iter & 1 == 0 {
+        let suite = if (iter / 10) & 1 == 0 {
             CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
         } else {
             CommSuite::Aes256GcmX25519HkdfSha256V0Exp
@@ -1236,14 +1242,31 @@ fn fuzz_restore_evidence_from_snapshot_adversarial_2000_iters() -> Result<(), Co
                 for (idx, rec) in oracle_evidence.values().enumerate() {
                     let mut entry = rec.clone();
                     if idx == victim_idx {
-                        match iter % 4 {
-                            0 => entry.recorded_at = entry.recorded_at.wrapping_add(1),
-                            1 => entry.domain_id.push_str(".tampered"),
-                            2 => entry.payload_digest[0] ^= 0x01,
-                            _ => entry.opaque_payload.push(0xAA),
+                        match (iter / 10) % 4 {
+                            0 => {
+                                entry.recorded_at = entry.recorded_at.wrapping_add(1);
+                                tamper_recorded_at += 1;
+                            }
+                            1 => {
+                                entry.domain_id.push_str(".tampered");
+                                tamper_domain_id += 1;
+                            }
+                            2 => {
+                                entry.payload_digest[0] ^= 0x01;
+                                tamper_digest += 1;
+                            }
+                            _ => {
+                                entry.opaque_payload.push(0xAA);
+                                tamper_payload += 1;
+                            }
                         }
                     }
                     forked.append(entry)?;
+                }
+                if suite == CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp {
+                    xchacha_arm6_hits += 1;
+                } else {
+                    aes_arm6_hits += 1;
                 }
                 let tampered_snap =
                     forked.export_snapshot(&backup_key, current_gen + 1, suite, &mut rng)?;
@@ -1400,6 +1423,12 @@ fn fuzz_restore_evidence_from_snapshot_adversarial_2000_iters() -> Result<(), Co
     assert!(rejected_parse > 0);
     assert!(rejected_restore > 0);
     assert!(accepted_monotonic > 0);
+    assert_eq!(tamper_recorded_at, 50);
+    assert_eq!(tamper_domain_id, 50);
+    assert_eq!(tamper_digest, 50);
+    assert_eq!(tamper_payload, 50);
+    assert_eq!(xchacha_arm6_hits, 100);
+    assert_eq!(aes_arm6_hits, 100);
     Ok(())
 }
 

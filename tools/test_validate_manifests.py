@@ -181,6 +181,20 @@ class DependencyInventoryTests(unittest.TestCase):
         self.assertEqual(workspace, {"helper"})
         self.assertEqual(external, {("base", "2", "runtime"), ("target-only", "1.2", "build")})
 
+    def test_renamed_dependencies_use_package_identity(self):
+        cargo = {"dependencies": {"alias": {"package": "actual", "version": "1"},
+                                  "local-alias": {"package": "local-crate", "path": "../local"},
+                                  "inherited": {"workspace": True}},
+                 "target": {"cfg(windows)": {"build-dependencies": {
+                     "tool-alias": {"package": "build-tool", "version": "2"}}}}}
+        findings = []
+        workspace, external = vm._extract_cargo_deps(
+            cargo, {"inherited": {"package": "shared", "version": "3"}}, "Cargo.toml", findings)
+        self.assertEqual(findings, [])
+        self.assertEqual(workspace, {"local-crate"})
+        self.assertEqual(external, {("actual", "1", "runtime"), ("shared", "3", "runtime"),
+                                    ("build-tool", "2", "build")})
+
     def test_unrepresentable_sources_reported(self):
         findings = []
         _, external = vm._extract_cargo_deps(

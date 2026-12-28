@@ -76,11 +76,20 @@ FORBIDDEN_SUBSTRINGS = (
     "crates/cipherrep-ffi",
 )
 
-# Recognize literal side-effect, compact named, dynamic imports and re-exports.
+# Recognize literal side-effect, named, dynamic imports and re-exports in the
+# maintained consumer examples. This is a static source check, not a JS sandbox.
+_JS_GAP = r"(?:\s|/\*.*?\*/|//[^\r\n]*(?:\r?\n|$))*"
+_JS_BINDINGS = r"(?:\{[^}]*\}|[^{};\"'\x60])*?"
 JS_IMPORT_RE = re.compile(
-    r"""(?:\bimport\s*(?:\(\s*|[^;"']*?\bfrom\b\s*)?|\bexport\s*(?:\*[^;"']*?|\{[^}]*\})\s*from\b\s*)["']([^"']+)["']""",
+    rf"""(?:\bimport{_JS_GAP}(?:\({_JS_GAP}|{_JS_BINDINGS}\bfrom\b{_JS_GAP})?|\bexport{_JS_GAP}(?:\*[^;"']*?|\{{[^}}]*\}}){_JS_GAP}from\b{_JS_GAP})(?P<quote>["'\x60])(?P<specifier>[^"'\x60]+)(?P=quote)""",
     re.DOTALL,
 )
+
+
+def _js_import_specifiers(text: str) -> list[str]:
+    return [match.group("specifier") for match in JS_IMPORT_RE.finditer(text)]
+
+
 JS_SDK_IMPORT = "../../sdk/wasm-ts/src/index.mjs"
 WASM_RUNTIME_FILES = (
     "package.json",
@@ -238,7 +247,15 @@ def check_python_static(example_dir: Path) -> None:
         raise ConsumerFailure(f"python-consumer syntax error: {exc}") from exc
 
     allowed_stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    sdk_aliases = {
+        alias.asname or alias.name
+        for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == "cipherrep"
+    }
     for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in sdk_aliases and node.attr.startswith("_")):
+            raise ConsumerFailure(f"python-consumer forbidden private member: {node.attr}")
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "cipherrep":
@@ -298,7 +315,7 @@ def check_js_static(example_dir: Path) -> None:
     text = consumer_mjs.read_text(encoding="utf-8")
     _scan_forbidden_substrings(consumer_mjs, text)
 
-    imports = JS_IMPORT_RE.findall(text)
+    imports = _js_import_specifiers(text)
     for spec in imports:
         if spec not in (JS_SDK_IMPORT, "node:fs/promises"):
             raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
@@ -310,7 +327,7 @@ def check_js_static(example_dir: Path) -> None:
         raise ConsumerFailure(f"js-consumer missing {JS_INSTALLED_SCRIPT} in {example_dir}")
     installed_text = installed_mjs.read_text(encoding="utf-8")
     _scan_forbidden_substrings(installed_mjs, installed_text)
-    for spec in JS_IMPORT_RE.findall(installed_text):
+    for spec in _js_import_specifiers(installed_text):
         if spec not in (JS_PACKAGE_NAME, "node:fs/promises", "node:module"):
             raise ConsumerFailure(f"js-consumer forbidden import specifier: {spec!r}")
 

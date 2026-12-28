@@ -1,14 +1,11 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/cipherrep",
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "scanned": {
-    "main": "83445ceb534c2f0def02f108e6aafbe95b61b9a6",
-    "prs": {
-      "32": "ab28f04d956351d1a7fe0b898be9491d03f1b33c",
-      "33": "7405ebf4c66e91ff6a844af4140fd4940a76dd05"
-    },
-    "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms (aead, ratchet, queue, suite, otp, and since 2026-12-27 error.rs and the snapshot and retention restore paths), dcbor codecs in Rust, Go, JS and Python, dcbor harness (compare_dcbor, fuzz_dcbor) and ciborium oracle, nearly all tools (since 2026-12-27 also validate_manifests, validate_sdk_contracts, check_external_consumers, check_isolated_modules, check_experimental, check_abi_symbols, check_ffi_header), CI workflows, Rust, Go and JS examples and most of the Python one, references to missing files. Circuits and adapters hold only a planned README. Not covered or only skimmed: sdk/c/test_c_abi.c after about line 380; the integration tests of comms and dcbor and the tools' own test files; dcbor vector generators (vectors/gen_vectors.py, synthetic/); the first part of the Python example; docs prose. Owner-decision gates (D1-D5, B15, OD-*, license) left out on purpose."
+    "main": "1c503da56063e43eb1c82da590c671b4fa0fcffe",
+    "prs": {},
+    "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms (aead, ratchet, queue, suite, otp, error, snapshot, retention), dcbor codecs in Rust, Go, JS and Python, dcbor harness and ciborium oracle, nearly all tools, CI workflows, Rust, Go, JS and Python examples, references to missing files. 2026-12-28: full non-test diff 83445ce..1c503da (PRs #32-#42: verifier lookup errors, pipeline input checks, Studio bundle validator against envelope.rs, read latches, evidence restore, evaluators, manifest and consumer checks), sdk/c/test_c_abi.c lines 375-900, most of vectors/gen_vectors.py, new vectors (case count and SHA-256 recomputed), links in the new SDK map. Circuits and adapters hold only a planned README. Not covered or only skimmed: sdk/c/test_c_abi.c after line 900; gen_vectors.py lines 330-515; integration tests of comms and dcbor; the tools' own test files; docs prose and the December inventory JSON. Owner-decision gates (D1-D5, B15, OD-*, license) left out on purpose."
   },
   "issues": [
     {
@@ -231,6 +228,32 @@
       "title": "Paths listed in experimental module manifests are never checked",
       "description": "_check_manifest runs the schema check and check_manifest_semantics, which only test that a path is well formed. The existence check, check_paths_exist in tools/validate_manifests.py, is called only for crates/ and sdk/. A manifest under experimental/ can therefore list a publicInterfaces, artifacts or consumerExample file that was renamed or deleted, and both tools pass. test.fixturesPath is not checked for existence by any tool; experimental/cipherrep-dcbor uses it ('vectors'). All paths exist today, so this is a gap in the gate, not a broken manifest.",
       "suggested_fix": "Call vm.check_paths_exist(doc, mdir, mrel, findings) from _check_manifest after the schema passes, and extend check_paths_exist to require that test.fixturesPath is an existing directory when it is set. Add cases to tools/test_check_experimental.py for a missing interface file and a missing fixtures directory."
+    },
+    {
+      "id": "duet-510ce82061",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "tools/check_external_consumers.py",
+      "line": 253,
+      "title": "External consumer check still misses private access through the module name and some JavaScript import forms",
+      "description": "PR #37 made check_python_static reject `from cipherrep import _name`, but the function only looks at import statements. The consumer example uses `import cipherrep as cr`, and the package loads its `_ffi` submodule in __init__.py, so `cr._ffi` still gives a consumer the private ctypes layer and the check passes. In JavaScript, JS_IMPORT_RE matches only literal quoted specifiers that follow directly: a template literal, a comment before the specifier (`import/**/\"x\"`) and a string export name (`import {\"a-b\" as c} from \"x\"`) return no match, so their targets are never compared with the allowed list. The module docstring says deep imports such as `cipherrep._ffi` are rejected.",
+      "suggested_fix": "Collect the names bound to the cipherrep module (including `as` aliases) and reject ast.Attribute access to underscore names on them. For JavaScript, reject any `import(` whose argument is not a plain quoted string, and strip comments before matching. Add one negative test per form in tools/test_check_external_consumers.py."
+    },
+    {
+      "id": "duet-3d06dc3cf1",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "tools/validate_manifests.py",
+      "line": 229,
+      "title": "Manifest validator records a renamed Cargo dependency under its alias, not its real package",
+      "description": "PR #38 made _extract_cargo_deps cover target tables and workspace inheritance, but it still ignores the `package` key and stores the table key as the dependency name. For `foo = { package = \"serde\", version = \"1\" }` the validator requires cipherrep.module.json to list `foo` and reports a mismatch if it lists the real crate `serde`; a renamed path dependency is handled the same way. The module inventory would then name a crate that is not the one being used. tools/check_isolated_modules.py:126 already resolves this with spec.get(\"package\", dep_name). No Cargo.toml in the repository renames a dependency today, so this is a gap in the gate and not a wrong manifest.",
+      "suggested_fix": "After resolving `workspace = true`, use spec.get(\"package\", name) as the recorded name for both path and external dependencies. Add a case to tools/test_validate_manifests.py for a renamed direct dependency and a renamed inherited one."
     }
   ]
 }

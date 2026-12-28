@@ -439,8 +439,8 @@
   },
   "branch_hygiene": {
     "safe_to_prune": {
-      "count": 32,
-      "criterion": "zero commits ahead of main (merged ancestors)",
+      "count": 33,
+      "criterion": "zero commits ahead of main (merged ancestors, including dot/duetscan-tooling-identity-imports-20261228 merged in PR #44 at c1b86828)",
       "note": "Summary only; remote branch deletion requires owner authorization."
     },
     "retained": [
@@ -466,8 +466,8 @@
       {
         "ref": "dot/duetscan-wasm-init-config-20261228",
         "pr": 43,
-        "status": "HOLD",
-        "note": "Retained on hold pending review and reconciliation."
+        "status": "CLOSED (HOLD, unmerged)",
+        "note": "PR #43 is CLOSED (HOLD, unmerged); branch retained on hold pending review and reconciliation."
       }
     ]
   },

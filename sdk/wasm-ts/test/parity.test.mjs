@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 import {
   CipherRepError,
@@ -41,12 +41,6 @@ function client(config) {
   return init({ supportedMajor, knownCriticalFields, capabilities, limits: { maxInputBytes, maxListLength } });
 }
 
-// Loaded with a generous client, so that case limits apply only to the operation.
-function policy(testCase) {
-  const loader = init({ supportedMajor: 1, capabilities: [], limits: { maxInputBytes: 65536, maxListLength: 256 } });
-  return loadPolicy(loader, JSON.stringify(testCase.policy));
-}
-
 function verdict(result) {
   assert.equal(result.mock, true);
   assert.equal(result.authorizesClaim, false);
@@ -61,18 +55,22 @@ const OPS = {
   },
   load_policy(handle, input) {
     const loaded = loadPolicy(handle, members(input, ["document"]).document);
-    const { policyId, domainId, audienceId, allowedSuites, threshold, minimumCount, maxSnapshotAge } = loaded;
-    return { policyId, domainId, audienceId, allowedSuites: [...allowedSuites], threshold, minimumCount, maxSnapshotAge };
+    try {
+      const { policyId, domainId, audienceId, allowedSuites, threshold, minimumCount, maxSnapshotAge } = loaded;
+      return { policyId, domainId, audienceId, allowedSuites: [...allowedSuites], threshold, minimumCount, maxSnapshotAge };
+    } finally {
+      loaded.free();
+    }
   },
-  evaluate_policy(handle, input, testCase) {
-    return verdict(evaluatePolicy(handle, policy(testCase), members(input, ["ratings"]).ratings));
+  evaluate_policy(handle, input, casePolicy) {
+    return verdict(evaluatePolicy(handle, casePolicy, members(input, ["ratings"]).ratings));
   },
-  check_policy_binding(handle, input, testCase) {
-    return verdict(checkPolicyBinding(handle, policy(testCase), input));
+  check_policy_binding(handle, input, casePolicy) {
+    return verdict(checkPolicyBinding(handle, casePolicy, input));
   },
-  check_freshness(handle, input, testCase) {
+  check_freshness(handle, input, casePolicy) {
     const v = members(input, ["presentation", "now", "seenChallenges"]);
-    return verdict(checkFreshness(handle, policy(testCase), v.presentation, v.now, v.seenChallenges));
+    return verdict(checkFreshness(handle, casePolicy, v.presentation, v.now, v.seenChallenges));
   },
   lifecycle_apply_event(handle, input) {
     const { nextState, idempotentReplay } = lifecycleApplyEvent(handle, input);
@@ -83,9 +81,9 @@ const OPS = {
     const { status, reason, finalState } = lifecycleReplay(handle, v.machine, v.events);
     return { status, reason, finalState };
   },
-  evaluate_pipeline(handle, input, testCase) {
+  evaluate_pipeline(handle, input, casePolicy) {
     const v = members(input, ["input", "seenChallenges"]);
-    return verdict(evaluatePipeline(handle, policy(testCase), v.input, v.seenChallenges));
+    return verdict(evaluatePipeline(handle, casePolicy, v.input, v.seenChallenges));
   },
   evaluate_retention(handle, input) {
     const { status, reason, state, mock } = evaluateRetention(handle, input);
@@ -97,9 +95,9 @@ const OPS = {
     assert.equal(mock, true);
     return result;
   },
-  verify_presentation(handle, input, testCase) {
+  verify_presentation(handle, input, casePolicy) {
     members(input, []);
-    return verdict(verifyPresentation(handle, policy(testCase), {
+    return verdict(verifyPresentation(handle, casePolicy, {
       presentation: new Uint8Array(1), challenge: new Uint8Array(1), audience: "a",
       snapshot: { snapshotId: "s", epoch: 0, policyVersion: "v" }, nowUnixSeconds: 0,
     }));
@@ -125,28 +123,42 @@ describe("shared parity vectors", () => {
   it("match the WASM binding", () => {
     members(FILE, ["format", "status", "caseCount", "cases"]);
     assert.equal(FILE.format, "cipherrep.sdk-parity.v0");
+    // Loaded with a generous client, so that case limits apply only to the operation.
+    const loader = init({ supportedMajor: 1, capabilities: [], limits: { maxInputBytes: 65536, maxListLength: 256 } });
     let executed = 0;
     let skipped = 0;
     const failures = [];
-    for (const testCase of FILE.cases) {
-      members(testCase, ["id", "op", "client", "policy", "input", "expect", "notExpressible"]);
-      if (testCase.notExpressible) {
-        members(testCase.notExpressible, ["rust", "python", "go", "wasm"]);
-        if ("wasm" in testCase.notExpressible) {
-          skipped += 1;
-          continue;
+    try {
+      for (const testCase of FILE.cases) {
+        members(testCase, ["id", "op", "client", "policy", "input", "expect", "notExpressible"]);
+        if (testCase.notExpressible) {
+          members(testCase.notExpressible, ["rust", "python", "go", "wasm"]);
+          if ("wasm" in testCase.notExpressible) {
+            skipped += 1;
+            continue;
+          }
+        }
+        assert.ok(Object.hasOwn(OPS, testCase.op), `unknown op ${testCase.op}`);
+        const handle = client(testCase.client);
+        let casePolicy = null;
+        try {
+          if (testCase.policy !== undefined) {
+            casePolicy = loadPolicy(loader, JSON.stringify(testCase.policy));
+          }
+          const actual = outcome(() => OPS[testCase.op](handle, testCase.input, casePolicy));
+          executed += 1;
+          try {
+            assert.deepEqual(actual, testCase.expect);
+          } catch {
+            failures.push(`${testCase.id}: got ${JSON.stringify(actual)}`);
+          }
+        } finally {
+          if (casePolicy !== null) casePolicy.free();
+          handle.free();
         }
       }
-      assert.ok(Object.hasOwn(OPS, testCase.op), `unknown op ${testCase.op}`);
-      const handle = client(testCase.client);
-      const actual = outcome(() => OPS[testCase.op](handle, testCase.input, testCase));
-      executed += 1;
-      try {
-        assert.deepEqual(actual, testCase.expect);
-      } catch {
-        failures.push(`${testCase.id}: got ${JSON.stringify(actual)}`);
-      }
-      handle.free();
+    } finally {
+      loader.free();
     }
     assert.deepEqual(failures, []);
     assert.equal(executed + skipped, FILE.caseCount);
@@ -178,6 +190,11 @@ const diversity = {
 const extra = (object) => ({ ...object, extra: 1 });
 
 describe("untyped JavaScript inputs", () => {
+  after(() => {
+    loaded.free();
+    handle.free();
+  });
+
   it("treats an unknown member as malformed wherever the operation takes an object", () => {
     const verdicts = {
       binding: () => checkPolicyBinding(handle, loaded, extra(binding)),

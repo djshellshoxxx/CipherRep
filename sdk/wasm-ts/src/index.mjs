@@ -182,7 +182,9 @@ export function negotiateVersion(handle, major, minor, criticalFields = []) {
 const CLAIM_MEMBERS = Object.freeze(['major', 'minor', 'criticalFields']);
 
 export function negotiateVersionClaim(handle, claim) {
-  if (!claim || typeof claim !== 'object') throw sdkError('INVALID_INPUT', 'claim must be an object');
+  if (!claim || typeof claim !== 'object' || Array.isArray(claim)) {
+    throw sdkError('INVALID_INPUT', 'claim must be an object');
+  }
   // Rust never sees the claim object, so a misspelled member is rejected here.
   // A member set to undefined is absent, as in the JSON transport of other inputs.
   if (Object.keys(claim).some((key) => !CLAIM_MEMBERS.includes(key) && claim[key] !== undefined)) {
@@ -242,6 +244,6 @@ export function validateCredential(handle, _input) {
 export function conformanceRun(handle, profile, fixtureJson) {
   const client = handleState(CLIENTS, handle);
   if (typeof profile !== 'string') throw sdkError('INVALID_INPUT', 'profile must be a string');
-  decodeUtf8Strict(profile);
+  decodeUtf8Strict(profile, handle.limits.maxInputBytes, { allowBom: true });
   return result(() => client.conformance_run(profile, bytes(fixtureJson, handle.limits.maxInputBytes)));
 }

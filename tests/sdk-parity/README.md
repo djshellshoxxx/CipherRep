@@ -5,9 +5,12 @@ Provisional and noncryptographic. `vectors.json` holds one typed call per case a
 | Target | Runner |
 |---|---|
 | Rust facade | `crates/cipherrep-sdk/tests/shared_parity.rs` |
+| C ABI directly (C11) | `sdk/c/test_c_parity.c` |
 | C ABI through Python | `sdk/python/cipherrep/test_parity.py` |
 | C ABI through Go | `sdk/go/cipherrep/shared_parity_test.go` |
 | WASM/TypeScript | `sdk/wasm-ts/test/parity.test.mjs` |
+
+The C11 runner parses `vectors.json` directly with no external dependencies, runs every vector against `libcipherrep_ffi`, and cross-checks all five legacy non-`_ex` functions (`cr_negotiate_version`, `cr_evaluate_policy`, `cr_check_policy_binding`, `cr_check_freshness`, `cr_evaluate_pipeline`) against their `*_ex` counterparts on every compatible case.
 
 ## Format
 
@@ -17,7 +20,7 @@ Provisional and noncryptographic. `vectors.json` holds one typed call per case a
 - `policy` is loaded by a separate client with generous limits, so the case limits apply only to the operation.
 - `input` uses the WASM/TypeScript member names. `load_policy` takes `{document}`, the raw text.
 - `expect` is the whole result without `mock` (the runners check that it is set), or `{error, blockedBy?}`.
-- `notExpressible` maps a target (`rust`, `python`, `go`, `wasm`) to the reason it cannot express the case. No case needs it now.
+- `notExpressible` maps a target (`rust`, `c`, `python`, `go`, `wasm`) to the reason it cannot express the case. No case needs it now.
 
 A runner fails on an unknown op or member, and unless the cases it ran plus those it skipped equal `caseCount`.
 

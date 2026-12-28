@@ -835,6 +835,46 @@ class PythonSdkTests(unittest.TestCase):
             with self.assertRaises(cr.InvalidInputError):
                 cr.evaluate_diversity(handle, rows, policy)
 
+    def test_evaluate_diversity_rejects_iterators_and_bare_strings(self) -> None:
+        native = cr.Provenance.NATIVE
+        rows = (
+            cr.DiversityContribution("cp-a", 90, native),
+            cr.DiversityContribution("cp-a", 85, native),
+            cr.DiversityContribution("cp-b", 80, native),
+        )
+        policy = cr.DiversityPolicy(2, 2, 1, 2, 3, 3)
+        with cr.init(default_config()) as handle:
+            # Valid tuple sequence succeeds with exact metrics.
+            res = cr.evaluate_diversity(handle, rows, policy)
+            self.assertEqual(res.status, cr.VerifierStatus.CONTINUE)
+            self.assertIsNone(res.reason)
+            self.assertTrue(res.mock)
+            self.assertFalse(res.authorizes_claim)
+            self.assertEqual(
+                (res.unique_counterparties, res.repeat_counterparties, res.saturated_depth, res.total_ratings),
+                (2, 1, 3, 3),
+            )
+
+            # Generators, iterators, bare strings/bytes, and non-sequences fail closed with INVALID_ENCODING.
+            bad_inputs: tuple[object, ...] = (
+                iter(rows),
+                (r for r in rows),
+                "",
+                "cp-a",
+                b"",
+                b"cp-a",
+                bytearray(b"cp-a"),
+                memoryview(b"cp-a"),
+                None,
+                42,
+                set(rows),
+                {},
+            )
+            for bad in bad_inputs:
+                with self.subTest(bad=type(bad).__name__), self.assertRaises(cr.InvalidInputError) as ctx:
+                    cr.evaluate_diversity(handle, bad, policy)  # type: ignore[arg-type]
+                self.assertEqual(ctx.exception.code, cr.ErrorCode.INVALID_ENCODING)
+
 
 class ReadmePolicyTests(unittest.TestCase):
     def test_first_program_policy_loads(self) -> None:

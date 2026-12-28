@@ -74,6 +74,39 @@ class StaticAndArtifactTests(unittest.TestCase):
                     cec.check_js_static(example)
 
 
+    def test_python_module_alias_private_member_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            example = Path(tmp)
+            path = example / "consumer.py"
+            path.write_text("import cipherrep as cr\ncr.init\n", encoding="utf-8")
+            cec.check_python_static(example)
+            for code in ("import cipherrep as cr\ncr._ffi\n", "import cipherrep\ncipherrep._ffi\n"):
+                path.write_text(code, encoding="utf-8")
+                with self.assertRaises(cec.ConsumerFailure):
+                    cec.check_python_static(example)
+
+    def test_js_literal_import_forms_are_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            example = Path(tmp)
+            path = example / "consumer.mjs"
+            (example / cec.JS_INSTALLED_SCRIPT).write_text('import "@cipherrep/sdk-v0";', encoding="utf-8")
+            good = 'import "' + cec.JS_SDK_IMPORT + '";'
+            path.write_text(good, encoding="utf-8")
+            cec.check_js_static(example)
+            forbidden = "../../sdk/wasm-ts/src/transport.mjs"
+            for statement in (
+                'import(`' + forbidden + '`);',
+                'import/**/"' + forbidden + '";',
+                'import {"a-b" as c} from "' + forbidden + '";',
+            ):
+                with self.subTest(statement=statement):
+                    path.write_text(good + "\n" + statement, encoding="utf-8")
+                    with self.assertRaises(cec.ConsumerFailure):
+                        cec.check_js_static(example)
+            path.write_text('import/**/"' + cec.JS_SDK_IMPORT + '";', encoding="utf-8")
+            cec.check_js_static(example)
+
+
 class CheckExternalConsumersTests(unittest.TestCase):
     ffi_lib: Path
 

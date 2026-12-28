@@ -178,6 +178,17 @@ const diversity = {
 const extra = (object) => ({ ...object, extra: 1 });
 
 describe("untyped JavaScript inputs", () => {
+  it("rejects unknown initialization fields without dropping valid configuration", () => {
+    const config = { supportedMajor: 1, capabilities: [], limits: { maxInputBytes: 65536, maxListLength: 256 } };
+    const valid = init(config);
+    valid.free();
+    const explicit = init({ ...config, knownCriticalFields: [] });
+    explicit.free();
+    const invalidInput = (e) => e.code === "INVALID_INPUT";
+    assert.throws(() => init({ ...config, knownCriticalField: [] }), invalidInput);
+    assert.throws(() => init({ ...config, limits: { ...config.limits, maxListLenght: 1 } }), invalidInput);
+  });
+
   it("treats an unknown member as malformed wherever the operation takes an object", () => {
     const verdicts = {
       binding: () => checkPolicyBinding(handle, loaded, extra(binding)),

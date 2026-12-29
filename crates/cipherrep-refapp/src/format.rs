@@ -176,6 +176,8 @@ fn format_human_batch(batch: &MockBatchEnvelope) -> String {
                 (_, Some(r)) => format!("lifecycle_gate={gate} reason={r}"),
                 _ => format!("lifecycle_gate={gate}"),
             }
+        } else if let Some(ref gate) = item.pipeline_gate {
+            format!("pipeline_gate={gate}")
         } else if let Some(ref gate) = item.diversity_gate {
             format!("diversity_gate={gate}")
         } else if let Some(st) = item.status {
@@ -257,5 +259,42 @@ mod tests {
         assert!(val["suite_id"].is_null());
         assert_eq!(val["banner"], MOCK_BANNER);
         assert_eq!(val["scenario_count"], 2);
+    }
+
+    #[test]
+    fn batch_human_render_displays_pipeline_and_diversity_gates() {
+        let mut pipe = MockEnvelope::new("pipeline");
+        pipe.scenario_id = Some("PIPE-1".to_owned());
+        pipe.fixture_id = Some("pipe-all-gates-pass-continue".to_owned());
+        pipe.pipeline_gate = Some("CONTINUE".to_owned());
+        pipe.summary.insert(
+            "scenario_title".to_owned(),
+            serde_json::json!("Pipeline continue"),
+        );
+
+        let mut div = MockEnvelope::new("diversity");
+        div.scenario_id = Some("DIV-1".to_owned());
+        div.fixture_id = Some("div-exact-boundaries-continue".to_owned());
+        div.diversity_gate = Some("CONTINUE".to_owned());
+        div.summary.insert(
+            "scenario_title".to_owned(),
+            serde_json::json!("Diversity continue"),
+        );
+
+        let batch = MockBatchEnvelope::from_scenarios(vec![pipe, div]);
+        let human = render_batch(&batch, false).unwrap();
+        assert_eq!(human.lines().next(), Some(MOCK_BANNER));
+        assert!(
+            human.contains("pipeline_gate=CONTINUE"),
+            "missing pipeline_gate in human batch output:\n{human}"
+        );
+        assert!(
+            human.contains("diversity_gate=CONTINUE"),
+            "missing diversity_gate in human batch output:\n{human}"
+        );
+        assert!(
+            !human.contains("| none |"),
+            "batch human render must not drop pipeline_gate to none:\n{human}"
+        );
     }
 }

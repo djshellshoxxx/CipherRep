@@ -169,6 +169,27 @@ function replayLifecycle(handle, { machine, events, currentState }, fixture_id) 
   }
 }
 
+export function lifecycle_replay(handle, machineOrInput, eventsOrOpts, opts = {}) {
+  let machine;
+  let events;
+  let currentState;
+  let fixture_id = null;
+  if (typeof machineOrInput === "string") {
+    machine = machineOrInput;
+    events = eventsOrOpts;
+    fixture_id = opts?.fixture_id ?? null;
+  } else if (isObj(machineOrInput) && typeof machineOrInput.machine === "string") {
+    machine = machineOrInput.machine;
+    events = machineOrInput.events;
+    currentState = machineOrInput.currentState;
+    fixture_id = eventsOrOpts?.fixture_id ?? null;
+  } else {
+    return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: "INVALID_ENCODING" });
+  }
+  return replayLifecycle(handle, { machine, events, currentState }, fixture_id);
+}
+export const lifecycleReplay = lifecycle_replay;
+
 export function lifecycle_apply_event(handle, input, { fixture_id = null } = {}) {
   if (!isObj(input) || typeof input.machine !== "string") return buildMockEnvelope({ fixture_id, lifecycle_gate: "INVALID", final_state: null, reason: "INVALID_ENCODING" });
   if (Array.isArray(input.events)) return replayLifecycle(handle, input, fixture_id);
@@ -233,7 +254,7 @@ export function evaluatePipeline(handle, policyHandle, input, seenChallenges = [
   return buildMockEnvelope({
     fixture_id,
     policyId: res.policyId,
-    pipeline_gate: cont ? "CONTINUE" : "INVALID",
+    ...(cont ? { pipeline_gate: "CONTINUE" } : {}),
     status: cont ? null : res.status,
     reason: res.reason,
     checksPassed: res.checksPassed,
@@ -251,7 +272,7 @@ export function evaluateDiversity(handle, input, { fixture_id = null } = {}) {
   return buildMockEnvelope({
     fixture_id,
     contract: "P11-diversity-confidence",
-    diversity_gate: cont ? "CONTINUE" : "INVALID",
+    ...(cont ? { diversity_gate: "CONTINUE" } : {}),
     status: cont ? null : res.status,
     reason: res.reason,
     uniqueCounterparties: res.uniqueCounterparties,
@@ -371,7 +392,6 @@ function mapConformanceEnvelope(profile, raw) {
     return buildMockEnvelope({
       fixture_id: fixtureId,
       profile,
-      pipeline_gate: "INVALID",
       status: raw.status,
       reason,
       authorizesClaim: false,
@@ -395,7 +415,6 @@ function mapConformanceEnvelope(profile, raw) {
     return buildMockEnvelope({
       fixture_id: fixtureId,
       profile,
-      diversity_gate: "INVALID",
       status: raw.status,
       reason,
       authorizesClaim: false,

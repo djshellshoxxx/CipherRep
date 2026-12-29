@@ -92,7 +92,7 @@
       </li>
       <li>
         <a class="nav-tab" href="#panel-reputation" data-panel-target="panel-reputation">
-          2. R0 Threshold &amp; Disclosure
+          2. R0 Threshold, P11 Diversity &amp; Disclosure
         </a>
       </li>
       <li>
@@ -165,10 +165,12 @@
     <section id="panel-reputation" class="panel-section" aria-labelledby="heading-reputation">
       <div id="panel-reputation-body">
         <div class="panel-intro">
-          <h2 id="heading-reputation">2. Reputation Threshold &amp; Selective Disclosure Explorer</h2>
+          <h2 id="heading-reputation">2. Reputation Threshold, P11 Counterparty Diversity &amp; Selective Disclosure Explorer</h2>
           <p>
             Profile R0 evaluates integer ratings in [0, 100] via <code>N &gt;= M</code>, <code>N &gt; 0</code>, and <code>S &gt;= T * N</code>.
             Passing R0 outputs <code>arithmetic_gate: PASS</code> and never <code>status: VALID</code>.
+            Profile P11 Counterparty Diversity (<code>evaluateDiversity</code>) evaluates candidate counterparty-diversity counts and native-provenance eligibility:
+            passing P11 outputs <code>diversity_gate: CONTINUE</code> with D1, D3, and D4 open, while non-native provenance fails closed with <code>INVALID_ELIGIBILITY</code>.
           </p>
         </div>
       </div>

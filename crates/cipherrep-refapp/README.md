@@ -11,7 +11,7 @@ Part of the Circuit Drift Labs CipherRep workspace ([CDL-BRANDING.md](../../CDL-
 - **Workspace dependency:** depends **only** on `cipherrep-sdk` (`adapter` layer). It has zero direct dependencies on `cipherrep-types`, `cipherrep-reputation`, `cipherrep-verifier`, `cipherrep-lifecycle`, or `cipherrep-conformance`.
 - **External dependencies:** reuses only the already-locked `serde` and `serde_json` runtime crates with zero new external dependencies. CLI argument parsing uses the Rust standard library only.
 - **No network, no telemetry, no default persistence:** files are written only when an explicit `--out <FILE>` flag is passed. Explicit `--out` writes are crash-safe and atomic: `cipherrep-refapp` validates that the parent directory exists and that the target, if it exists, is a regular file (directories, symlinks such as `/dev/stdout`, FIFOs and device nodes are refused), creates a unique sibling temporary file via `create_new(true)`, flushes data with `sync_all()`, closes the handle, and atomically renames into place—removing any temporary sibling file and leaving pre-existing targets intact on error. On Unix a replaced file keeps its read, write and execute permission bits; ownership is not carried over. Input files must also be regular files, checked before they are opened.
-- **Privacy redaction:** raw `ratings` arrays, `challenge_id` values, and `seen_challenges` lists are never logged or emitted in outputs; summaries report counts and thresholds only.
+- **Privacy redaction:** raw `ratings` arrays, `counterparty_id` values, `challenge_id` values, and `seen_challenges` lists are never logged or emitted in outputs; summaries report counts and thresholds only.
 
 ## Mandatory Stage R-B Output Rules
 
@@ -35,6 +35,7 @@ cipherrep-refapp run-scenario <DS-001..DS-025 | --all> [--fixtures-dir DIR] [--j
 cipherrep-refapp run-fixture <fixture-id-or-path> [--fixtures-dir DIR] [--json] [--out FILE]
 cipherrep-refapp check --policy <policy.json> --input <input.json> [--major N] [--json] [--out FILE]
 cipherrep-refapp pipeline --input <pipeline.json> [--json] [--out FILE]
+cipherrep-refapp diversity --input <diversity.json> [--json] [--out FILE]
 cipherrep-refapp messaging-demo --class <conversational|evidence> --policy <no-expiry|after-send:N|after-read:N> --sent-at N [--read-at N] --now N --action <inspect|expire|purge> [--json] [--out FILE]
 cipherrep-refapp pseudonym-preview --domain <domain_id> --audience <audience_id> [--json] [--out FILE]
 cipherrep-refapp verify-bundle --input <bundle.json> [--json] [--out FILE]
@@ -65,20 +66,22 @@ reports retained reputation evidence or refuses an evidence purge with
 `POLICY_MISMATCH`. A false value means this invocation did not confirm preservation.
 Conversational messages always report false because they do not evaluate evidence.
 
-### Try your own policy and ratings (`check`, `pipeline`)
+### Try your own policy, ratings, and diversity (`check`, `pipeline`, `diversity`)
 
 Run these from the repository root. The data is synthetic.
 
 ```text
 cargo run -q -p cipherrep-refapp -- check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json
 cargo run -q -p cipherrep-refapp -- pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json
+cargo run -q -p cipherrep-refapp -- diversity --input crates/cipherrep-refapp/examples-data/diversity.json
 ```
 
 - `--policy`: see [policy.json](examples-data/policy.json). The members are described under "First program" in the [SDK README](../../sdk/README.md).
 - `check --input`: a JSON object with `ratings`, an array of integers, and an optional `label`. See [ratings.json](examples-data/ratings.json).
 - `pipeline --input`: the shape is in the PROVISIONAL [pipeline input schema](../../spec/schemas/profiles/P10-pipeline.input.schema.json). The command also accepts a `P10-pipeline` fixture, which holds that object under `input`.
+- `diversity --input`: the shape is in the PROVISIONAL [diversity input schema](../../spec/schemas/profiles/P11-diversity-confidence.input.schema.json). See [diversity.json](examples-data/diversity.json). The command also accepts a `P11-diversity-confidence` fixture, which holds that object under `input`. Raw `counterparty_id` values and individual ratings are never emitted in outputs.
 
-A passing result is `arithmetic_gate: PASS` or `pipeline_gate: CONTINUE`. Neither verifies anything cryptographically.
+A passing result is `arithmetic_gate: PASS`, `pipeline_gate: CONTINUE`, or `diversity_gate: CONTINUE`. None verifies anything cryptographically.
 
 ## Open Owner Decisions & Non-Goals
 

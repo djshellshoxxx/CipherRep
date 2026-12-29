@@ -1,18 +1,20 @@
 //! Noncryptographic reference application operations executed strictly through `cipherrep-sdk`.
 //!
 //! Zero network access, zero telemetry, zero ambient clock reads, and privacy-redacted summaries
-//! (never logs raw `ratings` arrays, `challenge_id` values, or `seen_challenges` lists).
+//! (never logs raw `ratings` arrays, `counterparty_id` values, `challenge_id` values, or
+//! `seen_challenges` lists).
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cipherrep_sdk::{
-    ClientConfig, ExpiryPolicy, FreshnessPresentation, LifecycleMachine, PipelineInput,
-    PipelineLifecycleTrace, PresentedBindingInput, RecordClass, ResourceLimits, RetentionAction,
-    RetentionInput, RetentionState, SdkErrorCode, VecReplayStore, VerifierStatus, VersionClaim,
-    check_policy_binding, conformance_run, evaluate_pipeline, evaluate_policy, evaluate_retention,
-    handle_release, init, load_policy, policy_release,
+    ClientConfig, DiversityContribution, DiversityPolicy, ExpiryPolicy, FreshnessPresentation,
+    LifecycleMachine, PipelineInput, PipelineLifecycleTrace, PresentedBindingInput, Provenance,
+    RecordClass, ResourceLimits, RetentionAction, RetentionInput, RetentionState, SdkErrorCode,
+    VecReplayStore, VerifierStatus, VersionClaim, check_policy_binding, conformance_run,
+    evaluate_diversity, evaluate_pipeline, evaluate_policy, evaluate_retention, handle_release,
+    init, load_policy, policy_release,
 };
 
 use crate::envelope::{
@@ -808,6 +810,185 @@ pub fn run_pipeline_str(pipeline_json: &str) -> Result<MockEnvelope, RefAppError
     env.summary.insert(
         "lifecycle_trace_count".to_owned(),
         serde_json::json!(lifecycle_trace_count),
+    );
+
+    Ok(env)
+}
+
+/// Evaluate a P11 relationship-diversity and native-issuance JSON document strictly through
+/// `cipherrep-sdk::evaluate_diversity`.
+///
+/// Accepts either a standalone `P11-diversity-confidence` input object (`policy`, `contributions`)
+/// or a `P11-diversity-confidence` fixture document wrapping `input`.
+/// Privacy rule: never logs raw `counterparty_id` values or individual ratings; emits only
+/// candidate aggregate counts (`unique_counterparties`, `repeat_counterparties`,
+/// `saturated_depth`, `total_ratings`), `contribution_count`, and policy thresholds.
+///
+/// # Errors
+/// Returns [`RefAppError`] on oversized input, malformed I-JSON, unknown/missing fields, unknown
+/// provenance label, or SDK error.
+pub fn run_diversity_str(diversity_json: &str) -> Result<MockEnvelope, RefAppError> {
+    let max_bytes = usize::try_from(DEFAULT_MAX_INPUT_BYTES).unwrap_or(1024 * 1024);
+    if diversity_json.len() > max_bytes {
+        return Err(RefAppError::InvalidInput(format!(
+            "diversity input exceeds maximum allowed input size ({max_bytes} bytes)"
+        )));
+    }
+    let root = parse_strict_json(diversity_json)
+        .map_err(|msg| RefAppError::InvalidInput(msg.to_owned()))?;
+
+    let (fixture_id, input_obj) = match root.get("input") {
+        Some(inner) => {
+            if let Some(prof) = root.get("profile").and_then(StrictJson::as_str)
+                && prof != "P11-diversity-confidence"
+            {
+                return Err(RefAppError::InvalidInput(format!(
+                    "diversity input fixture has profile `{prof}`, expected `P11-diversity-confidence`"
+                )));
+            }
+            let fid = root
+                .get("fixture_id")
+                .and_then(StrictJson::as_str)
+                .map(str::to_owned);
+            (fid, inner)
+        }
+        None => (None, &root),
+    };
+
+    if !input_obj.has_only_keys(&["policy", "contributions"]) {
+        return Err(RefAppError::InvalidInput(
+            "diversity input object contains unexpected keys or is not an object".to_owned(),
+        ));
+    }
+
+    let pol = require_closed_obj(
+        input_obj,
+        "policy",
+        &[
+            "min_unique_counterparties",
+            "repeat_k",
+            "min_repeat_counterparties",
+            "per_counterparty_cap",
+            "min_saturated_depth",
+            "min_total_ratings",
+        ],
+    )?;
+    let policy = DiversityPolicy {
+        min_unique_counterparties: require_int(pol, "min_unique_counterparties")?,
+        repeat_k: require_int(pol, "repeat_k")?,
+        min_repeat_counterparties: require_int(pol, "min_repeat_counterparties")?,
+        per_counterparty_cap: require_int(pol, "per_counterparty_cap")?,
+        min_saturated_depth: require_int(pol, "min_saturated_depth")?,
+        min_total_ratings: require_int(pol, "min_total_ratings")?,
+    };
+
+    let Some(items) = input_obj
+        .get("contributions")
+        .and_then(StrictJson::as_array)
+    else {
+        return Err(RefAppError::InvalidInput(
+            "diversity `contributions` field must be an array".to_owned(),
+        ));
+    };
+    let mut contributions = Vec::with_capacity(items.len());
+    for item in items {
+        if !item.has_only_keys(&["counterparty_id", "rating", "provenance"]) {
+            return Err(RefAppError::InvalidInput(
+                "diversity contribution entry contains unexpected keys or is not an object"
+                    .to_owned(),
+            ));
+        }
+        let counterparty_id = require_str(item, "counterparty_id")?.to_owned();
+        let rating = require_int(item, "rating")?;
+        let prov_str = require_str(item, "provenance")?;
+        let Some(provenance) = Provenance::from_label(prov_str) else {
+            return Err(RefAppError::InvalidInput(
+                "contribution `provenance` must be one of `native`, `imported`, `legacy`, `external`, or `wrapped`"
+                    .to_owned(),
+            ));
+        };
+        contributions.push(DiversityContribution {
+            counterparty_id,
+            rating,
+            provenance,
+        });
+    }
+
+    let contribution_count = contributions.len();
+    let handle = init(default_client_config(1, Vec::new()))?;
+    let eval_res = evaluate_diversity(&handle, &contributions, &policy);
+    handle_release(handle);
+    let outcome = eval_res?;
+
+    let mut env = MockEnvelope::new("diversity");
+    env.fixture_id = fixture_id;
+    env.profile = Some("P11-diversity-confidence".to_owned());
+    env.provisional_notice =
+        provisional_notice_for(outcome.reason, Some("P11-diversity-confidence"));
+
+    if outcome.status == VerifierStatus::Continue {
+        // Rule 7: CONTINUE never appears in `status`, NEVER `status: VALID`.
+        env.status = None;
+        env.diversity_gate = Some("CONTINUE".to_owned());
+        env.checks_passed
+            .push("mock_p11_diversity_confidence".to_owned());
+        env.blocking_decisions = vec!["D1".to_owned(), "D3".to_owned(), "D4".to_owned()];
+        env.gate_pending = vec![
+            "D1-eligible-set-completeness".to_owned(),
+            "D3-cryptographic-verification".to_owned(),
+            "D4-canonical-wire".to_owned(),
+        ];
+        env.disclosures.push(
+            "PROVISIONAL P11 diversity gate CONTINUE only (never VALID); candidate metrics are not calibrated fraud probabilities and do not prove non-collusion."
+                .to_owned(),
+        );
+    } else {
+        env.status = MockVerifierStatus::from_sdk_non_passing(outcome.status);
+        env.reason = outcome.reason.map(|r| r.as_str().to_owned());
+    }
+
+    // Privacy rule: emit aggregate counts and thresholds only; NEVER raw counterparty_id or ratings.
+    env.summary.insert(
+        "contribution_count".to_owned(),
+        serde_json::json!(contribution_count),
+    );
+    env.summary.insert(
+        "min_unique_counterparties".to_owned(),
+        serde_json::json!(policy.min_unique_counterparties),
+    );
+    env.summary
+        .insert("repeat_k".to_owned(), serde_json::json!(policy.repeat_k));
+    env.summary.insert(
+        "min_repeat_counterparties".to_owned(),
+        serde_json::json!(policy.min_repeat_counterparties),
+    );
+    env.summary.insert(
+        "per_counterparty_cap".to_owned(),
+        serde_json::json!(policy.per_counterparty_cap),
+    );
+    env.summary.insert(
+        "min_saturated_depth".to_owned(),
+        serde_json::json!(policy.min_saturated_depth),
+    );
+    env.summary.insert(
+        "min_total_ratings".to_owned(),
+        serde_json::json!(policy.min_total_ratings),
+    );
+    env.summary.insert(
+        "unique_counterparties".to_owned(),
+        serde_json::json!(outcome.unique_counterparties),
+    );
+    env.summary.insert(
+        "repeat_counterparties".to_owned(),
+        serde_json::json!(outcome.repeat_counterparties),
+    );
+    env.summary.insert(
+        "saturated_depth".to_owned(),
+        serde_json::json!(outcome.saturated_depth),
+    );
+    env.summary.insert(
+        "total_ratings".to_owned(),
+        serde_json::json!(outcome.total_ratings),
     );
 
     Ok(env)

@@ -126,94 +126,148 @@ def run() -> dict[str, object]:
                 double_blocked = exc.code is cr.ErrorCode.AUTHORIZATION_ALREADY_CONSUMED
             _require(double_blocked, "double consume was not blocked")
 
-            # Noncryptographic P10-pipeline conformance check (CONTINUE, never VALID)
-            pipe_fixture = json.dumps(
-                {
-                    "fixture_version": "0.2",
-                    "fixture_id": "ext-py-pipeline",
-                    "profile": "P10-pipeline",
-                    "input": {
-                        "version": {"local": {"major": 1, "known_critical": ["policy-id"]}, "message": {"major": 1, "minor": 0, "critical": ["policy-id"]}},
-                        "policy": {
-                            "verifier": {"policy_id": "market-trade-v1", "domain_id": "marketplace.trade", "allowed_suites": ["suite-a"], "audience_id": "verifier-1"},
-                            "presentation": {"policy_id": "market-trade-v1", "domain_id": "marketplace.trade", "suite_id": "suite-a", "audience_id": "verifier-1"},
-                        },
-                        "freshness": {
-                            "now": 1500,
-                            "verifier": {"max_snapshot_age": 100, "seen_challenges": ["c-old"]},
-                            "presentation": {"issued_at": 1000, "expires_at": 2000, "snapshot_time": 1450, "challenge_id": "c-new"},
-                        },
-                        "lifecycle": [{"machine": "authorization", "events": ["issued", "consumed"]}],
-                        "arithmetic": {"ratings": [95, 90, 85], "threshold": 90, "minimum_count": 3},
-                    },
-                }
+            # Lifecycle replay (contribution valid path + authorization double-consume rejection)
+            replay_ok = cr.lifecycle_replay(
+                handle,
+                cr.LifecycleMachine.CONTRIBUTION,
+                ["validated", "included", "revoked"],
             )
-            pipe_res = cr.conformance_run(handle, "P10-pipeline", pipe_fixture)
             _require(
-                pipe_res.status is cr.VerifierStatus.CONTINUE and pipe_res.reason is None,
-                "pipeline must return CONTINUE, never VALID",
+                replay_ok.status is cr.VerifierStatus.CONTINUE
+                and replay_ok.reason is None
+                and replay_ok.final_state == "revoked",
+                "lifecycle_replay contribution trace did not reach 'revoked'",
+            )
+            replay_dup = cr.lifecycle_replay(
+                handle,
+                cr.LifecycleMachine.AUTHORIZATION,
+                ["issued", "consumed", "consumed"],
+            )
+            _require(
+                replay_dup.status is cr.VerifierStatus.INVALID
+                and replay_dup.reason is cr.ErrorCode.DUPLICATE_AUTHORIZATION
+                and replay_dup.final_state is None,
+                "lifecycle_replay double-consume was not rejected with DUPLICATE_AUTHORIZATION",
             )
 
-            # CR-COM-retention conformance checks: conversational purge vs ReputationEvidence preservation
-            conv_purge_fixture = json.dumps(
-                {
-                    "fixture_version": "0.2",
-                    "fixture_id": "ext-py-conv-purge",
-                    "profile": "CR-COM-retention",
-                    "input": {
-                        "record_class": "conversational_message",
-                        "policy": {"mode": "after_send", "ttl": 60},
-                        "sent_at": 1000,
-                        "read_at": 1020,
-                        "now": 1061,
-                        "requested_action": "purge",
-                    },
-                }
+            # Noncryptographic P10 pipeline via typed API (must emit CONTINUE, never VALID)
+            pipe_res = cr.evaluate_pipeline(
+                handle,
+                policy,
+                cr.PipelineInput(
+                    version=cr.VersionClaim(major=1, minor=0, critical_fields=["policy-id"]),
+                    presented_binding=cr.PresentedBinding(
+                        "market-trade-v1", "marketplace.trade", "suite-a", "verifier-1"
+                    ),
+                    presentation=pres,
+                    now=1500,
+                    lifecycle_traces=[
+                        cr.PipelineLifecycleTrace(
+                            cr.LifecycleMachine.AUTHORIZATION, ["issued", "consumed"]
+                        )
+                    ],
+                    ratings=[90] * 20,
+                ),
+                ["c-old"],
             )
-            conv_res = cr.conformance_run(handle, "CR-COM-retention", conv_purge_fixture)
+            _require(
+                pipe_res.status is cr.VerifierStatus.CONTINUE
+                and pipe_res.reason is None
+                and pipe_res.mock
+                and not pipe_res.authorizes_claim,
+                "evaluate_pipeline must emit CONTINUE with mock=True and authorizes_claim=False",
+            )
+
+            # P11 counterparty diversity & native-provenance eligibility (CONTINUE, never VALID)
+            div_policy = cr.DiversityPolicy(
+                min_unique_counterparties=3,
+                repeat_k=2,
+                min_repeat_counterparties=2,
+                per_counterparty_cap=2,
+                min_saturated_depth=5,
+                min_total_ratings=6,
+            )
+            div_contributions = [
+                cr.DiversityContribution("cp-a", 90, cr.Provenance.NATIVE),
+                cr.DiversityContribution("cp-a", 85, cr.Provenance.NATIVE),
+                cr.DiversityContribution("cp-a", 80, cr.Provenance.NATIVE),
+                cr.DiversityContribution("cp-b", 75, cr.Provenance.NATIVE),
+                cr.DiversityContribution("cp-b", 70, cr.Provenance.NATIVE),
+                cr.DiversityContribution("cp-c", 65, cr.Provenance.NATIVE),
+            ]
+            div_pass = cr.evaluate_diversity(handle, div_contributions, div_policy)
+            _require(
+                div_pass.status is cr.VerifierStatus.CONTINUE
+                and div_pass.reason is None
+                and div_pass.mock
+                and not div_pass.authorizes_claim
+                and div_pass.unique_counterparties == 3
+                and div_pass.repeat_counterparties == 2
+                and div_pass.saturated_depth == 5
+                and div_pass.total_ratings == 6,
+                "evaluate_diversity did not return expected CONTINUE metrics",
+            )
+            div_ext = cr.evaluate_diversity(
+                handle,
+                [*div_contributions, cr.DiversityContribution("cp-ext", 100, cr.Provenance.EXTERNAL)],
+                div_policy,
+            )
+            _require(
+                div_ext.status is cr.VerifierStatus.INVALID
+                and div_ext.reason is cr.ErrorCode.INVALID_ELIGIBILITY
+                and div_ext.mock
+                and not div_ext.authorizes_claim,
+                "evaluate_diversity did not reject external provenance with INVALID_ELIGIBILITY",
+            )
+
+            # CR-COM-001 retention via typed API: conversational purge vs ReputationEvidence preservation
+            conv_res = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.CONVERSATIONAL_MESSAGE,
+                    policy=cr.ExpiryPolicy.after_send(60),
+                    sent_at=1000,
+                    read_at=1020,
+                    now=1061,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
+            )
             conversational_purged = (
-                conv_res.status is cr.VerifierStatus.CONTINUE and conv_res.final_state == "purged"
+                conv_res.status is cr.VerifierStatus.CONTINUE
+                and conv_res.state is cr.RetentionState.PURGED
+                and conv_res.mock
+                and not conv_res.authorizes_claim
             )
             _require(conversational_purged, "expected conversational message purge")
 
-            ev_eval_fixture = json.dumps(
-                {
-                    "fixture_version": "0.2",
-                    "fixture_id": "ext-py-ev-eval",
-                    "profile": "CR-COM-retention",
-                    "input": {
-                        "record_class": "reputation_evidence",
-                        "policy": {"mode": "no_expiry"},
-                        "sent_at": 1000,
-                        "read_at": None,
-                        "now": 5000,
-                        "requested_action": "evaluate",
-                    },
-                }
+            ev_eval = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.REPUTATION_EVIDENCE,
+                    policy=cr.ExpiryPolicy.no_expiry(),
+                    sent_at=1000,
+                    read_at=None,
+                    now=5000,
+                    requested_action=cr.RetentionAction.EVALUATE,
+                ),
             )
-            ev_purge_fixture = json.dumps(
-                {
-                    "fixture_version": "0.2",
-                    "fixture_id": "ext-py-ev-purge",
-                    "profile": "CR-COM-retention",
-                    "input": {
-                        "record_class": "reputation_evidence",
-                        "policy": {"mode": "no_expiry"},
-                        "sent_at": 1000,
-                        "read_at": None,
-                        "now": 5000,
-                        "requested_action": "purge",
-                    },
-                }
+            ev_purge = cr.evaluate_retention(
+                handle,
+                cr.RetentionInput(
+                    record_class=cr.RecordClass.REPUTATION_EVIDENCE,
+                    policy=cr.ExpiryPolicy.no_expiry(),
+                    sent_at=1000,
+                    read_at=None,
+                    now=5000,
+                    requested_action=cr.RetentionAction.PURGE,
+                ),
             )
-            ev_eval = cr.conformance_run(handle, "CR-COM-retention", ev_eval_fixture)
-            ev_purge = cr.conformance_run(handle, "CR-COM-retention", ev_purge_fixture)
             evidence_preserved = (
                 ev_eval.status is cr.VerifierStatus.CONTINUE
-                and ev_eval.final_state == "retained"
+                and ev_eval.state is cr.RetentionState.RETAINED
                 and ev_purge.status is cr.VerifierStatus.INVALID
                 and ev_purge.reason is cr.ErrorCode.POLICY_MISMATCH
-                and ev_purge.final_state is None
+                and ev_purge.state is None
             )
             _require(evidence_preserved, "ReputationEvidence was not preserved")
 
@@ -269,7 +323,9 @@ def run() -> dict[str, object]:
                 "replay_detected": replay_detected,
                 "lifecycle_next_state": step2.next_state,
                 "lifecycle_double_consume_blocked": double_blocked,
+                "lifecycle_replay_final_state": replay_ok.final_state,
                 "pipeline_status": pipe_res.status.value,
+                "diversity_gate": div_pass.status.value,
                 "conversational_purged": conversational_purged,
                 "evidence_preserved": evidence_preserved,
                 "d3_d4_blocked": True,

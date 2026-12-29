@@ -691,9 +691,155 @@ fn cli_rejects_oversized_input_files_fail_closed_w4_aud_013() {
         chk_stderr.contains("exceeds maximum allowed input size"),
         "expected bounded-read size error for check, got: {chk_stderr}"
     );
+
+    let div_out = run_cli(&["diversity", "--input", big_bundle.path().to_str().unwrap()]);
+    assert!(!div_out.status.success());
+    let div_stderr = String::from_utf8_lossy(&div_out.stderr);
+    assert!(
+        div_stderr.contains("exceeds maximum allowed input size"),
+        "expected bounded-read size error for diversity, got: {div_stderr}"
+    );
 }
 
-// Runs the README's `check` and `pipeline` examples as written, from the repository root.
+#[test]
+fn cli_diversity_passing_non_native_rejection_closed_keys_and_bundle_roundtrip() {
+    let example_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples-data/diversity.json");
+    let out_file = TempFileGuard::new("diversity-out.json");
+
+    // 1. Passing diversity run (--json --out) with redaction & verify-bundle round-trip
+    let pass_out = run_cli(&[
+        "diversity",
+        "--input",
+        example_path.to_str().unwrap(),
+        "--json",
+        "--out",
+        out_file.path().to_str().unwrap(),
+    ]);
+    assert!(
+        pass_out.status.success(),
+        "diversity pass failed: {}",
+        String::from_utf8_lossy(&pass_out.stderr)
+    );
+    let pass_str = String::from_utf8(pass_out.stdout).unwrap();
+    assert_eq!(pass_str, fs::read_to_string(out_file.path()).unwrap());
+    for secret in [
+        "example-cp-a",
+        "example-cp-b",
+        "example-cp-c",
+        "90",
+        "85",
+        "80",
+        "75",
+        "70",
+        "65",
+    ] {
+        assert!(
+            !pass_str.contains(secret),
+            "raw counterparty_id or rating `{secret}` leaked"
+        );
+    }
+    let pv: serde_json::Value = serde_json::from_str(&pass_str).unwrap();
+    assert_eq!(pv["schema"], MOCK_SCHEMA);
+    assert_eq!(pv["mode"], MOCK_MODE);
+    assert_eq!(pv["crypto"], MOCK_CRYPTO);
+    assert!(pv["suite_id"].is_null());
+    assert_eq!(pv["banner"], MOCK_BANNER);
+    assert_eq!(pv["operation"], "diversity");
+    assert_eq!(pv["profile"], "P11-diversity-confidence");
+    assert!(pv["status"].is_null());
+    assert_eq!(pv["diversity_gate"], "CONTINUE");
+    assert_eq!(
+        pv["blocking_decisions"],
+        serde_json::json!(["D1", "D3", "D4"])
+    );
+    assert_eq!(
+        pv["gate_pending"],
+        serde_json::json!([
+            "D1-eligible-set-completeness",
+            "D3-cryptographic-verification",
+            "D4-canonical-wire"
+        ])
+    );
+    assert_eq!(pv["summary"]["contribution_count"], 6);
+    assert_eq!(pv["summary"]["unique_counterparties"], 3);
+    assert_eq!(pv["summary"]["repeat_counterparties"], 2);
+    assert_eq!(pv["summary"]["saturated_depth"], 5);
+    assert_eq!(pv["summary"]["total_ratings"], 6);
+
+    // Round-trip through verify-bundle
+    let vb = run_cli(&[
+        "verify-bundle",
+        "--input",
+        out_file.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        vb.status.success(),
+        "verify-bundle rejected diversity --out: {}",
+        String::from_utf8_lossy(&vb.stderr)
+    );
+    let vbv: serde_json::Value = serde_json::from_slice(&vb.stdout).unwrap();
+    assert_eq!(vbv["summary"]["valid_bundle"], true);
+    assert_eq!(vbv["summary"]["bundle_kind"], "single");
+    assert_eq!(vbv["summary"]["item_count"], 1);
+
+    // 2. Non-native provenance fails closed with INVALID / INVALID_ELIGIBILITY and omits diversity_gate
+    let ext_fixture = fixtures_dir().join("diversity/div-provenance-external-rejected.json");
+    let ext_out = run_cli(&[
+        "diversity",
+        "--input",
+        ext_fixture.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        ext_out.status.success(),
+        "diversity external fixture failed: {}",
+        String::from_utf8_lossy(&ext_out.stderr)
+    );
+    let ext_str = String::from_utf8(ext_out.stdout).unwrap();
+    for secret in ["cp-1", "cp-2", "cp-3"] {
+        assert!(
+            !ext_str.contains(secret),
+            "counterparty_id `{secret}` leaked on failure"
+        );
+    }
+    let ev: serde_json::Value = serde_json::from_str(&ext_str).unwrap();
+    assert_eq!(ev["status"], "INVALID");
+    assert_eq!(ev["reason"], "INVALID_ELIGIBILITY");
+    assert!(
+        ev.get("diversity_gate").is_none(),
+        "failing diversity output must omit diversity_gate"
+    );
+
+    // 3. Unknown nested key fails closed with nonzero exit
+    let bad_nested = TempFileGuard::new("diversity-bad-nested.json");
+    fs::write(
+        bad_nested.path(),
+        r#"{
+            "policy": {
+                "min_unique_counterparties": 1,
+                "repeat_k": 2,
+                "min_repeat_counterparties": 0,
+                "per_counterparty_cap": 2,
+                "min_saturated_depth": 1,
+                "min_total_ratings": 1,
+                "extra_policy_key": 99
+            },
+            "contributions": [
+                {"counterparty_id": "cp-x", "rating": 90, "provenance": "native"}
+            ]
+        }"#,
+    )
+    .unwrap();
+    let bad_out = run_cli(&["diversity", "--input", bad_nested.path().to_str().unwrap()]);
+    assert!(!bad_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&bad_out.stderr).lines().next(),
+        Some(MOCK_BANNER)
+    );
+}
+
+// Runs the README's `check`, `pipeline`, and `diversity` examples as written, from the repository root.
 #[test]
 fn documented_check_and_pipeline_commands_run_as_written() {
     const PREFIX: &str = "cargo run -q -p cipherrep-refapp -- ";
@@ -703,19 +849,23 @@ fn documented_check_and_pipeline_commands_run_as_written() {
     let documented: Vec<&str> = readme
         .lines()
         .filter_map(|l| l.strip_prefix(PREFIX))
-        .filter(|l| l.starts_with("check ") || l.starts_with("pipeline "))
+        .filter(|l| {
+            l.starts_with("check ") || l.starts_with("pipeline ") || l.starts_with("diversity ")
+        })
         .collect();
     assert_eq!(
         documented,
         [
             "check --policy crates/cipherrep-refapp/examples-data/policy.json --input crates/cipherrep-refapp/examples-data/ratings.json",
             "pipeline --input tests/fixtures/pipeline/pipe-all-gates-pass-continue.json",
+            "diversity --input crates/cipherrep-refapp/examples-data/diversity.json",
         ]
     );
-    for (command, gate) in documented
-        .iter()
-        .zip(["arithmetic_gate: PASS", "pipeline_gate: CONTINUE"])
-    {
+    for (command, gate) in documented.iter().zip([
+        "arithmetic_gate: PASS",
+        "pipeline_gate: CONTINUE",
+        "diversity_gate: CONTINUE",
+    ]) {
         assert!(
             help.contains(&format!("cipherrep-refapp {command}\n")),
             "--help does not show `{command}`"

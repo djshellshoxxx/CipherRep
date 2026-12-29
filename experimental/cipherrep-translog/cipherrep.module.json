@@ -1,0 +1,77 @@
+{
+  "manifestVersion": 1,
+  "id": "cipherrep-translog",
+  "version": "0.1.0",
+  "layer": "adapter",
+  "publicInterfaces": [
+    "src/lib.rs",
+    "src/merkle.rs",
+    "src/log.rs"
+  ],
+  "dependencies": {
+    "workspace": [],
+    "external": [
+      {
+        "name": "ed25519-dalek",
+        "version": "2.2.0",
+        "kind": "runtime"
+      },
+      {
+        "name": "rand_core",
+        "version": "0.6.4",
+        "kind": "runtime"
+      },
+      {
+        "name": "sha2",
+        "version": "0.10.9",
+        "kind": "runtime"
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1",
+        "kind": "runtime"
+      },
+      {
+        "name": "zeroize",
+        "version": "1.9.2",
+        "kind": "runtime"
+      }
+    ]
+  },
+  "capabilities": [
+    "crypto",
+    "entropy"
+  ],
+  "targets": [
+    "rust"
+  ],
+  "build": {
+    "command": "cargo build --manifest-path experimental/cipherrep-translog/Cargo.toml --locked",
+    "deterministic": false
+  },
+  "test": {
+    "command": "cargo test --manifest-path experimental/cipherrep-translog/Cargo.toml --locked"
+  },
+  "package": {
+    "publish": false,
+    "artifacts": [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/merkle.rs",
+      "src/log.rs",
+      "src/bin/bench_translog.rs"
+    ]
+  },
+  "consumerExample": null,
+  "license": "UNLICENSED",
+  "protocolCompatibility": {
+    "protocolMajor": 0,
+    "profiles": [],
+    "status": "PROVISIONAL"
+  },
+  "dataClasses": [
+    "synthetic-fixture",
+    "key-material"
+  ],
+  "qualification": "experimental-unqualified"
+}

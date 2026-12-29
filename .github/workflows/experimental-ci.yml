@@ -124,3 +124,28 @@ jobs:
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/oracle-metadata.json"
           python3 -I ../../../tools/check_licenses.py --metadata-json "$RUNNER_TEMP/oracle-metadata.json" --lock Cargo.lock --notices THIRD-PARTY-NOTICES.md
           python3 -I compare_oracle.py --oracle-bin target/release/cipherrep-dcbor-oracle --rust-bin ../target/release/dcbor_tool
+
+  experimental-translog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Restore cargo registry and git cache (never target/)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: "cargo-translog-${{ runner.os }}-${{ hashFiles('experimental/cipherrep-translog/Cargo.lock') }}"
+          restore-keys: "cargo-translog-${{ runner.os }}-"
+      - name: Format, clippy, docs, tests and synthetic benchmark (experimental/cipherrep-translog)
+        working-directory: experimental/cipherrep-translog
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked --jobs 2 -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --jobs 2
+          cargo test --locked --jobs 2
+          cargo run --release --locked --jobs 2 --bin bench_translog
+

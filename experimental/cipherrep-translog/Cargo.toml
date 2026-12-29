@@ -1,0 +1,36 @@
+# Isolated experimental append-only transparency log prototype (DR-0002, owner gate D1).
+# Standalone `[workspace]` prevents inclusion in the root noncryptographic Cargo workspace (E1).
+# Qualification status: experimental-unqualified (NOT for production use).
+
+[workspace]
+
+[package]
+name = "cipherrep-translog"
+description = "Isolated experimental RFC 6962-style Merkle transparency log, signed tree heads, and omission/split-view detection prototype (DR-0002, experimental-unqualified)."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+# owner has not selected a license
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["fast", "zeroize"] }
+rand_core = { version = "0.6.4", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

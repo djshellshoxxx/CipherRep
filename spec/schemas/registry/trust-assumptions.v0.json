@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/trust-assumptions.v0.json",
+  "registry_id": "trust-assumptions",
+  "registry_version": "0",
+  "stability": "provisional",
+  "source": [
+    "spec/threat-model.md",
+    "spec/protocol.md",
+    "spec/identifiers-and-policy.md",
+    "docs/adr/0008-product-policy-defaults.md",
+    "docs/adr/0009-relationship-diversity-weighting.md"
+  ],
+  "assumptions": [
+    {
+      "id": "TA-01",
+      "stability": "provisional",
+      "role": "issuer",
+      "source": "spec/threat-model.md:34",
+      "statement": "Eligibility issuers and marketplaces enforce truthful transaction-completion and native-issuance admission rules before issuing one-use authorizations.",
+      "failure_impact": "A compromised or dishonest issuer can fabricate eligible ratings or wrap legacy external scores as native credentials.",
+      "mitigation_status": "policy_only",
+      "blocking_decisions": ["D2"],
+      "notes": "Cryptographic proofs do not verify off-protocol transaction truthfulness (spec/protocol.md:9)."
+    },
+    {
+      "id": "TA-02",
+      "stability": "provisional",
+      "role": "aggregator",
+      "source": "spec/threat-model.md:34",
+      "statement": "The canonical eligible-set operator or completeness mechanism prevents holders and aggregators from omitting unfavorable eligible ratings.",
+      "failure_impact": "Selective omission of low ratings inflates aggregate reputation claims without failing arithmetic checks.",
+      "mitigation_status": "blocked",
+      "blocking_decisions": ["D1", "OD-C9"],
+      "notes": "Until D1 selects a verifiable completeness mechanism, claims MUST NOT be described as complete reputation."
+    },
+    {
+      "id": "TA-03",
+      "stability": "provisional",
+      "role": "custodian",
+      "source": "spec/threat-model.md:34",
+      "statement": "If threshold encryption is deployed, fewer than the decryption threshold of key custodians collude to decrypt individual ratings or hidden aggregates.",
+      "failure_impact": "Colluding custodians break rating confidentiality and can learn exact scores or link contributions.",
+      "mitigation_status": "blocked",
+      "blocking_decisions": ["D2", "D3", "OD-C10"],
+      "notes": "Custodian deployment model and disclosure table remain open under D2, D5, and OD-C10."
+    },
+    {
+      "id": "TA-04",
+      "stability": "provisional",
+      "role": "system",
+      "source": "spec/threat-model.md:34",
+      "statement": "Future cryptographic primitives, signature schemes, commitment schemes, and ZK proof circuits are sound, audited, and free of setup compromise.",
+      "failure_impact": "Unsound circuits or broken cryptography allow forged threshold proofs, out-of-range ratings, or counterfeit credentials.",
+      "mitigation_status": "blocked",
+      "blocking_decisions": ["D3", "D4"],
+      "notes": "Runtime v0 code is noncryptographic MOCK only; verify_presentation and validate_credential fail closed."
+    },
+    {
+      "id": "TA-05",
+      "stability": "provisional",
+      "role": "verifier",
+      "source": "spec/identifiers-and-policy.md:5",
+      "statement": "Verifiers pin their own accepted issuer trust roots, suite allow-list, domain, policy ID, audience, and thresholds rather than trusting user-supplied policy identifiers.",
+      "failure_impact": "Accepting attacker-selected policy or issuer roots permits trivial threshold and domain bypass.",
+      "mitigation_status": "mock_only",
+      "blocking_decisions": ["D2", "D4"],
+      "notes": "Noncryptographic opaque binding checks are exercised in P02-policy-binding; cryptographic trust-root verification awaits D2/D3."
+    },
+    {
+      "id": "TA-06",
+      "stability": "provisional",
+      "role": "verifier",
+      "source": "spec/identifiers-and-policy.md:13",
+      "statement": "Verifiers maintain accurate time bounds and durable replay-challenge state across the configured validity window.",
+      "failure_impact": "Evicted challenge records or skewed clocks allow replayed or stale presentations to be accepted.",
+      "mitigation_status": "mock_only",
+      "blocking_decisions": ["D5", "OD-C4", "OD-C5", "OD-T1"],
+      "notes": "Noncryptographic freshness and read-only replay store checks are exercised in P02-freshness; challenge lifetime and clock skew remain open."
+    },
+    {
+      "id": "TA-07",
+      "stability": "provisional",
+      "role": "network",
+      "source": "spec/threat-model.md:34",
+      "statement": "Deployment transport and timing channels outside the protocol proof can leak IP addresses, presentation timing, status lookups, and cross-verifier correlation.",
+      "failure_impact": "A network observer or colluding verifiers can link presentations despite cryptographic unlinkability.",
+      "mitigation_status": "residual_risk",
+      "blocking_decisions": ["D5"],
+      "notes": "Anonymity against global traffic analysis is an explicit non-goal (spec/protocol.md:9)."
+    },
+    {
+      "id": "TA-08",
+      "stability": "provisional",
+      "role": "issuer",
+      "source": "docs/adr/0009-relationship-diversity-weighting.md:9",
+      "statement": "Unique-counterparty identity and anti-Sybil/wash-trading defenses are enforced by issuer admission and economic controls rather than diversity arithmetic alone.",
+      "failure_impact": "A colluding Sybil ring can fabricate many distinct counterparties with repeated trades that satisfy diversity thresholds.",
+      "mitigation_status": "residual_risk",
+      "blocking_decisions": ["D2", "D5"],
+      "notes": "Diversity arithmetic MUST NOT claim non-collusion (spec/relationship-diversity-confidence.md:30)."
+    },
+    {
+      "id": "TA-09",
+      "stability": "provisional",
+      "role": "holder",
+      "source": "docs/adr/0008-product-policy-defaults.md:17",
+      "statement": "Holders protect presentation keys locally, and any optional recovery or dispute workflow avoids mandatory universal central custody.",
+      "failure_impact": "Key loss strands reputation or central custody reintroduces a single point of compromise.",
+      "mitigation_status": "blocked",
+      "blocking_decisions": ["D2", "OD-M2"],
+      "notes": "Recovery and dispute mechanics remain proposed under candidate gate D6 (OD-M2)."
+    },
+    {
+      "id": "TA-10",
+      "stability": "provisional",
+      "role": "system",
+      "source": "spec/protocol.md:21",
+      "statement": "When a single operator combines multiple protocol roles (e.g., issuer + aggregator), the combined actor learns the union of role disclosures and deployments document the trust change.",
+      "failure_impact": "Undocumented role consolidation silently expands privacy leakage and collusion surfaces.",
+      "mitigation_status": "policy_only",
+      "blocking_decisions": ["D2", "D5"],
+      "notes": "Role disclosure boundaries are tracked in security/privacy-leakage-matrix.md."
+    }
+  ]
+}

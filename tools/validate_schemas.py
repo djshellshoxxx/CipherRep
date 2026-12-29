@@ -493,6 +493,18 @@ def main(argv=None):
     meta_before = len(rep.findings)
     pairs = [(outcomes_doc, meta_dir / "registry-outcomes.schema.json", "outcomes.v0.json"),
              (sm_doc, meta_dir / "state-machine.schema.json", "state-machines.v0.json")]
+    for reg_name, meta_name in (
+        ("requirements.v0.json", "requirements.schema.json"),
+        ("trust-assumptions.v0.json", "trust-assumptions.schema.json"),
+        ("traceability.v0.json", "traceability.schema.json"),
+    ):
+        reg_path = sdir / "registry" / reg_name
+        if not reg_path.exists():
+            rep.add("registry", f"spec/schemas/registry/{reg_name}", "missing registry file")
+            continue
+        reg_doc = load_json(reg_path, rep)
+        if reg_doc is not None:
+            pairs.append((reg_doc, meta_dir / meta_name, reg_name))
     for doc, meta_path, name in pairs:
         meta = load_json(meta_path, rep)
         if meta is None:
@@ -909,6 +921,10 @@ SELFTEST_CASES = [
     # regression (P11-diversity-confidence): schema bounds guard repeat_k >= 2 and zero/unfavorable rating eligibility
     ("diversity-repeat-k-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_loosen_repeat_k), True),
     ("diversity-zero-rating-tightened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_tighten_rating_min), True),
+    # regression (traceability registries): normative stability rejected; blocked entries require blocking_decisions
+    ("trace-stability-normative", lambda b: _mutate_json(b, "spec/schemas/registry/traceability.v0.json", _mut_top_stability("normative")), True),
+    ("req-blocked-missing-decision", lambda b: _mutate_json(b, "spec/schemas/registry/requirements.v0.json", lambda d: next(r for r in d["requirements"] if r["enforcement_status"] == "blocked").__setitem__("blocking_decisions", [])), True),
+    ("ta-blocked-missing-decision", lambda b: _mutate_json(b, "spec/schemas/registry/trust-assumptions.v0.json", lambda d: next(a for a in d["assumptions"] if a["mitigation_status"] == "blocked").__setitem__("blocking_decisions", [])), True),
 ]
 
 

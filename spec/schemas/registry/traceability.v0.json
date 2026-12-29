@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/traceability.v0.json",
+  "registry_id": "traceability",
+  "registry_version": "0",
+  "stability": "provisional",
+  "source": [
+    "spec/schemas/registry/requirements.v0.json",
+    "spec/schemas/registry/trust-assumptions.v0.json",
+    "tests/fixtures/schema/fixture-v0.1.schema.json",
+    "crates/layers.json"
+  ],
+  "links": [
+    {
+      "requirement_id": "REQ-PROT-01",
+      "stability": "proposed",
+      "profiles": ["R0-arithmetic", "P10-pipeline"],
+      "fixtures": ["arithmetic-spec-pass-1800-of-20", "pipe-all-gates-pass-continue"],
+      "rust_modules": ["crates/cipherrep-types/src/lib.rs", "crates/cipherrep-sdk/src/lib.rs"],
+      "blocking_decisions": ["D4", "OD-C3"],
+      "notes": "Cross-language agreement verified across independent Python, Node.js, and Rust evaluators; binary wire format awaits D4."
+    },
+    {
+      "requirement_id": "REQ-PROT-02",
+      "stability": "proposed",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": [],
+      "blocking_decisions": ["D2", "D5", "OD-C3"],
+      "notes": "Deployment/trust-model obligation; documented in security/privacy-leakage-matrix.md."
+    },
+    {
+      "requirement_id": "REQ-PROT-03",
+      "stability": "proposed",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": ["crates/cipherrep-sdk/src/lib.rs"],
+      "blocking_decisions": ["D1", "D3", "OD-C3"],
+      "notes": "verify_presentation and validate_credential fail closed with CAPABILITY_UNAVAILABLE until D1/D3 resolve."
+    },
+    {
+      "requirement_id": "REQ-PROT-04",
+      "stability": "provisional",
+      "profiles": ["P10-pipeline", "P11-diversity-confidence"],
+      "fixtures": ["pipe-all-gates-pass-continue", "div-balanced-20x5-continue"],
+      "rust_modules": ["crates/cipherrep-verifier/src/pipeline.rs", "crates/cipherrep-reputation/src/diversity.rs"],
+      "blocking_decisions": ["D1", "OD-C9"],
+      "notes": "Non-R0 gates emit CONTINUE (never VALID) and never claim complete-set verification."
+    },
+    {
+      "requirement_id": "REQ-PROT-05",
+      "stability": "proposed",
+      "profiles": ["P10-pipeline", "P06-version-gate", "P02-policy-binding", "P02-freshness"],
+      "fixtures": [
+        "pipe-version-major-before-policy",
+        "pipe-version-critical-before-policy",
+        "pipe-policy-suite-before-freshness",
+        "pipe-freshness-expired-before-lifecycle"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/pipeline.rs", "crates/cipherrep-sdk/src/json.rs"],
+      "blocking_decisions": ["D3", "D4", "D5", "OD-C1", "OD-M1"],
+      "notes": "Noncryptographic fail-closed gate order verified; cryptographic transcripts and revocation lists await D3/D4/D5."
+    },
+    {
+      "requirement_id": "REQ-PROT-06",
+      "stability": "proposed",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": [],
+      "blocking_decisions": ["D3"],
+      "notes": "Suite labeling guard enforced during D3 selection (DR-0001)."
+    },
+    {
+      "requirement_id": "REQ-ARITH-01",
+      "stability": "provisional",
+      "profiles": ["R0-arithmetic"],
+      "fixtures": [
+        "arithmetic-spec-pass-1800-of-20",
+        "arithmetic-spec-fail-1799-of-20",
+        "arithmetic-count-equals-min-valid",
+        "arithmetic-min-count-not-met",
+        "arithmetic-threshold-equality",
+        "arithmetic-minimum-count-zero"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/lib.rs"],
+      "blocking_decisions": [],
+      "notes": "Fully exercised across all 22 R0-arithmetic fixtures and 3 evaluators."
+    },
+    {
+      "requirement_id": "REQ-ARITH-02",
+      "stability": "provisional",
+      "profiles": ["R0-arithmetic"],
+      "fixtures": [
+        "arithmetic-empty-set-fails",
+        "arithmetic-threshold-100-all-100",
+        "arithmetic-threshold-100-one-short",
+        "arithmetic-threshold-zero-all-zero",
+        "arithmetic-large-n-all-100",
+        "arithmetic-rating-not-integer"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/lib.rs"],
+      "blocking_decisions": ["D3", "OD-M4", "B6", "B26"],
+      "notes": "Checked integer multiplication implemented; final MAX_N and suite bit width await D3/OD-M4."
+    },
+    {
+      "requirement_id": "REQ-ARITH-03",
+      "stability": "provisional",
+      "profiles": ["R0-arithmetic"],
+      "fixtures": ["arithmetic-spec-pass-1800-of-20"],
+      "rust_modules": ["crates/cipherrep-reputation/src/lib.rs", "crates/cipherrep-sdk/src/gates.rs"],
+      "blocking_decisions": ["D1", "D3", "OD-S4"],
+      "notes": "SDK reports mock=true and authorizes_claim=false on R0 passes; OD-S4 tracks contract shape alignment."
+    },
+    {
+      "requirement_id": "REQ-IDENT-01",
+      "stability": "provisional",
+      "profiles": ["P02-policy-binding"],
+      "fixtures": [
+        "policy-id-case-differs",
+        "policy-id-trailing-space",
+        "policy-id-unicode-nfd-vs-nfc",
+        "policy-domain-case-differs",
+        "policy-domain-leading-space",
+        "policy-nfc-equal"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/ident.rs", "crates/cipherrep-verifier/src/policy.rs"],
+      "blocking_decisions": ["D4", "B4", "OD-S2"],
+      "notes": "Verbatim byte comparison enforced; binary identifier format and U+0000 rule await D4/OD-S2."
+    },
+    {
+      "requirement_id": "REQ-IDENT-02",
+      "stability": "provisional",
+      "profiles": ["P02-policy-binding"],
+      "fixtures": [
+        "policy-exact-match",
+        "policy-suite-not-allowed",
+        "policy-verifier-empty-allowlist",
+        "policy-id-mismatch",
+        "policy-unknown-user-supplied-id",
+        "policy-audience-mismatch"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/policy.rs"],
+      "blocking_decisions": [],
+      "notes": "Authoritative verifier policy comparison verified across all 25 P02-policy-binding fixtures."
+    },
+    {
+      "requirement_id": "REQ-IDENT-03",
+      "stability": "provisional",
+      "profiles": ["P02-policy-binding"],
+      "fixtures": ["policy-domain-mismatch", "policy-domain-checked-before-audience"],
+      "rust_modules": ["crates/cipherrep-verifier/src/policy.rs"],
+      "blocking_decisions": [],
+      "notes": "Exact domain separation enforced before policy and audience binding checks."
+    },
+    {
+      "requirement_id": "REQ-IDENT-04",
+      "stability": "provisional",
+      "profiles": ["P02-freshness"],
+      "fixtures": [
+        "fresh-within-bounds",
+        "fresh-issued-boundary-valid",
+        "fresh-last-valid-instant",
+        "fresh-expiry-boundary-expired",
+        "fresh-not-yet-valid",
+        "fresh-snapshot-age-boundary-ok",
+        "fresh-snapshot-too-old",
+        "fresh-replayed-challenge"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/freshness.rs"],
+      "blocking_decisions": ["D4", "D5", "B5", "B20", "OD-C4", "OD-C5", "OD-T1"],
+      "notes": "Half-open validity, inclusive snapshot age, and replay check implemented over mock integer timestamps."
+    },
+    {
+      "requirement_id": "REQ-OUT-01",
+      "stability": "provisional",
+      "profiles": ["R0-arithmetic", "P06-version-gate", "P02-policy-binding", "P02-freshness"],
+      "fixtures": [
+        "arithmetic-spec-pass-1800-of-20",
+        "gate-unknown-major-higher",
+        "policy-audience-mismatch",
+        "fresh-expiry-boundary-expired"
+      ],
+      "rust_modules": ["crates/cipherrep-types/src/lib.rs"],
+      "blocking_decisions": [],
+      "notes": "Status enum verified against spec/schemas/registry/outcomes.v0.json in registry_parity.rs."
+    },
+    {
+      "requirement_id": "REQ-OUT-02",
+      "stability": "provisional",
+      "profiles": ["P06-version-gate", "P02-freshness", "P10-pipeline"],
+      "fixtures": [
+        "gate-unknown-critical-field",
+        "fresh-snapshot-too-old",
+        "pipe-all-gates-pass-continue"
+      ],
+      "rust_modules": ["crates/cipherrep-types/src/lib.rs", "crates/cipherrep-sdk/src/error.rs"],
+      "blocking_decisions": ["D5", "OD-C2", "OD-S5"],
+      "notes": "Fail-closed status discrimination implemented; final public error-detail policy awaits D5/OD-S5."
+    },
+    {
+      "requirement_id": "REQ-OUT-03",
+      "stability": "provisional",
+      "profiles": ["P10-pipeline", "P02-policy-binding", "P02-freshness"],
+      "fixtures": [
+        "policy-suite-checked-before-domain",
+        "policy-domain-checked-before-audience",
+        "fresh-snapshot-future-precedes-expiry",
+        "fresh-expired-checked-before-stale",
+        "fresh-stale-checked-before-replay",
+        "pipe-version-major-before-policy",
+        "pipe-policy-domain-before-freshness",
+        "pipe-freshness-replay-before-lifecycle",
+        "pipe-lifecycle-duplicate-auth-before-arithmetic"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/pipeline.rs"],
+      "blocking_decisions": [],
+      "notes": "Full noncryptographic precedence chain verified across P02/P10 fixtures and differential fuzzing."
+    },
+    {
+      "requirement_id": "REQ-VER-01",
+      "stability": "provisional",
+      "profiles": ["P06-version-gate"],
+      "fixtures": [
+        "gate-supported-major-no-critical",
+        "gate-newer-minor-known-critical",
+        "gate-unknown-major-higher",
+        "gate-unknown-major-lower-no-downgrade",
+        "gate-unknown-critical-field",
+        "gate-unknown-major-and-critical",
+        "gate-negative-minor"
+      ],
+      "rust_modules": ["crates/cipherrep-verifier/src/version.rs"],
+      "blocking_decisions": ["B1", "B2"],
+      "notes": "Exact major match and critical-field rejection verified across all 24 P06-version-gate fixtures."
+    },
+    {
+      "requirement_id": "REQ-LIFE-01",
+      "stability": "provisional",
+      "profiles": ["P05-lifecycle"],
+      "fixtures": [
+        "life-auth-issue-consume",
+        "life-auth-issue-expire",
+        "life-auth-issue-revoke",
+        "life-auth-double-consume",
+        "life-auth-consume-after-expiry",
+        "life-auth-consume-after-revoke"
+      ],
+      "rust_modules": ["crates/cipherrep-lifecycle/src/lib.rs"],
+      "blocking_decisions": ["B13", "OD-F11", "OD-S1"],
+      "notes": "Authorization transition table verified against state-machines.v0.json and P05-lifecycle."
+    },
+    {
+      "requirement_id": "REQ-LIFE-02",
+      "stability": "provisional",
+      "profiles": ["P05-lifecycle", "CR-COM-retention"],
+      "fixtures": [
+        "life-contrib-included",
+        "life-contrib-rejected",
+        "life-contrib-included-superseded",
+        "life-contrib-included-revoked",
+        "life-contrib-revive-rejected",
+        "ret-evidence-no-expiry-purge-rejected"
+      ],
+      "rust_modules": ["crates/cipherrep-lifecycle/src/lib.rs", "crates/cipherrep-lifecycle/src/retention.rs"],
+      "blocking_decisions": ["D1", "B14", "OD-F12", "OD-S1"],
+      "notes": "Contribution transitions and durable ReputationEvidence retention verified in P05 and CR-COM-retention."
+    },
+    {
+      "requirement_id": "REQ-LIFE-03",
+      "stability": "proposed",
+      "profiles": ["P05-lifecycle"],
+      "fixtures": ["life-unknown-machine"],
+      "rust_modules": ["crates/cipherrep-sdk/src/lifecycle.rs"],
+      "blocking_decisions": ["D1", "B15"],
+      "notes": "Undecided snapshot and presentation machines remain skeletons and fail closed with CAPABILITY_UNAVAILABLE."
+    },
+    {
+      "requirement_id": "REQ-NAT-01",
+      "stability": "provisional",
+      "profiles": ["P11-diversity-confidence"],
+      "fixtures": [
+        "div-provenance-imported-rejected",
+        "div-provenance-legacy-rejected",
+        "div-provenance-external-rejected",
+        "div-provenance-wrapped-rejected",
+        "div-encoding-unknown-provenance"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/diversity.rs", "crates/cipherrep-sdk/src/gates.rs"],
+      "blocking_decisions": ["D3", "B9b"],
+      "notes": "Synthetic provenance gating enforced; cryptographic native-issuance attestation awaits D3."
+    },
+    {
+      "requirement_id": "REQ-NAT-02",
+      "stability": "provisional",
+      "profiles": ["P05-lifecycle"],
+      "fixtures": ["life-auth-issue-consume", "life-auth-double-consume"],
+      "rust_modules": ["crates/cipherrep-lifecycle/src/lib.rs"],
+      "blocking_decisions": ["OD-F11", "OD-M1", "D5"],
+      "notes": "One-use consumption verified per authorization instance; directional cardinality reconciliation in OD-F11."
+    },
+    {
+      "requirement_id": "REQ-DIV-01",
+      "stability": "provisional",
+      "profiles": ["P11-diversity-confidence"],
+      "fixtures": [
+        "div-balanced-20x5-continue",
+        "div-concentrated-1x100-policy-mismatch",
+        "div-broad-shallow-100x1-fails-r2",
+        "div-exact-boundaries-continue",
+        "div-boundary-repeat-one-short",
+        "div-boundary-total-one-short"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/diversity.rs"],
+      "blocking_decisions": ["D2", "D3", "D5"],
+      "notes": "Candidate integer metrics U, R_k, D, T verified across all 22 P11-diversity-confidence fixtures."
+    },
+    {
+      "requirement_id": "REQ-DIV-02",
+      "stability": "provisional",
+      "profiles": ["P11-diversity-confidence"],
+      "fixtures": [
+        "div-zero-ratings-counted-continue",
+        "div-cap-saturation-blocks-depth",
+        "div-opaque-counterparty-case-distinct",
+        "div-provenance-external-rejected"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/diversity.rs"],
+      "blocking_decisions": ["D1", "D2", "D5"],
+      "notes": "Zero-rating retention, per-counterparty cap saturation, and CONTINUE-only output enforced."
+    },
+    {
+      "requirement_id": "REQ-ADR07-01",
+      "stability": "provisional",
+      "profiles": ["P11-diversity-confidence"],
+      "fixtures": [
+        "div-balanced-20x5-continue",
+        "div-provenance-imported-rejected",
+        "div-provenance-legacy-rejected",
+        "div-provenance-external-rejected",
+        "div-provenance-wrapped-rejected"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/diversity.rs"],
+      "blocking_decisions": ["D2", "D3"],
+      "notes": "Native-only provenance gate rejects imported/legacy/external/wrapped fixtures with INVALID_ELIGIBILITY."
+    },
+    {
+      "requirement_id": "REQ-ADR08-01",
+      "stability": "provisional",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": [],
+      "blocking_decisions": ["D1", "OD-C9", "OD-M6"],
+      "notes": "Complete-set cryptographic enforcement blocked on D1; deterministic noncryptographic scope checks planned in P13-claim-scope."
+    },
+    {
+      "requirement_id": "REQ-ADR08-02",
+      "stability": "proposed",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": [],
+      "blocking_decisions": ["D2", "D3", "D5"],
+      "notes": "Private count/issuer proofs and presentation unlinkability await D2/D3/D5."
+    },
+    {
+      "requirement_id": "REQ-ADR08-03",
+      "stability": "proposed",
+      "profiles": [],
+      "fixtures": [],
+      "rust_modules": [],
+      "blocking_decisions": ["D2", "D5", "OD-M1", "OD-M2", "OD-M3"],
+      "notes": "Tiers, offline revocation lists, and non-central recovery remain open owner decisions."
+    },
+    {
+      "requirement_id": "REQ-ADR09-01",
+      "stability": "provisional",
+      "profiles": ["P11-diversity-confidence"],
+      "fixtures": [
+        "div-balanced-20x5-continue",
+        "div-concentrated-1x100-policy-mismatch",
+        "div-broad-shallow-100x1-fails-r2",
+        "div-cap-saturation-blocks-depth",
+        "div-zero-ratings-counted-continue"
+      ],
+      "rust_modules": ["crates/cipherrep-reputation/src/diversity.rs"],
+      "blocking_decisions": ["D2", "D3", "OD-F14"],
+      "notes": "Candidate integer breadth/repeat/depth metrics verified in P11-diversity-confidence."
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/meta/requirements.schema.json",
+  "title": "Meta-schema: specification requirements registry v0 (PROVISIONAL)",
+  "description": "PROVISIONAL. Validates spec/schemas/registry/requirements.v0.json. Nothing in this registry is normative until an accepted ADR changes this meta-schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "$id",
+    "registry_id",
+    "registry_version",
+    "stability",
+    "source",
+    "requirements"
+  ],
+  "properties": {
+    "$schema": { "const": "https://json-schema.org/draft/2020-12/schema" },
+    "$id": { "const": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/requirements.v0.json" },
+    "registry_id": { "const": "requirements" },
+    "registry_version": { "const": "0" },
+    "stability": { "$ref": "#/$defs/stability" },
+    "source": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/requirement" }
+    }
+  },
+  "$defs": {
+    "stability": {
+      "enum": ["provisional", "proposed"],
+      "description": "normative is rejected until an accepted ADR changes this meta-schema."
+    },
+    "decision_id": {
+      "type": "string",
+      "pattern": "^(D[1-5]|OD-[A-Z]+[0-9]+|B[0-9]+[a-z]?)$"
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source",
+        "modality",
+        "stability",
+        "summary",
+        "enforcement_status",
+        "blocking_decisions",
+        "trust_assumptions",
+        "notes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^REQ-[A-Z0-9]+-[0-9]{2}$"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(spec/[a-z0-9-]+\\.md|docs/adr/[0-9]{4}-[a-z0-9-]+\\.md):[0-9]+(-[0-9]+)?$",
+          "description": "Existing spec or ADR file and 1-based inclusive line range."
+        },
+        "modality": {
+          "enum": ["MUST", "MUST_NOT", "SHOULD", "MAY", "POLICY_RULE"]
+        },
+        "stability": { "$ref": "#/$defs/stability" },
+        "summary": { "type": "string", "minLength": 1 },
+        "enforcement_status": {
+          "enum": [
+            "implemented_mock",
+            "partially_implemented_mock",
+            "blocked",
+            "out_of_scope_crypto"
+          ]
+        },
+        "blocking_decisions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/decision_id" }
+        },
+        "trust_assumptions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^TA-[0-9]{2}$" }
+        },
+        "notes": { "type": "string" }
+      },
+      "if": {
+        "properties": {
+          "enforcement_status": {
+            "enum": ["partially_implemented_mock", "blocked", "out_of_scope_crypto"]
+          }
+        },
+        "required": ["enforcement_status"]
+      },
+      "then": {
+        "properties": {
+          "blocking_decisions": { "minItems": 1 }
+        }
+      }
+    }
+  }
+}

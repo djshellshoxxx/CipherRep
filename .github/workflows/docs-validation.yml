@@ -74,6 +74,10 @@ jobs:
         run: python3 -I tools/check_refapp_scenarios.py
       - name: Reference-app scenario drift mutation tests
         run: python3 -I tools/test_check_refapp_scenarios.py
+      - name: Specification traceability registry check (PROVISIONAL)
+        run: python3 -I tools/check_traceability.py
+      - name: Specification traceability mutation tests
+        run: python3 -I tools/test_check_traceability.py
       - name: Workflow lint (first-party actions, permissions, needs, path filters)
         run: python3 tools/check_workflows.py
       - name: Workflow lint self-test (planted violations must fail)

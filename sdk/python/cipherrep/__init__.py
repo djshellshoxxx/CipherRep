@@ -1242,9 +1242,16 @@ def evaluate_diversity(
     """Evaluate P11 candidate diversity metrics (passing is CONTINUE, never VALID)."""
     _require_open(handle, ClientHandle, "handle")
     lib = handle._lib
+    _refuse_iterator(contributions, "contributions")
+    if isinstance(contributions, (str, bytes, bytearray, memoryview)) or not isinstance(contributions, Sequence):
+        raise InvalidInputError(
+            ErrorCode.INVALID_ENCODING,
+            ErrorCategory.INVALID_INPUT,
+            "contributions must be a sequence of DiversityContribution",
+        )
 
     rows = (CrDiversityContribution * len(contributions))()
-    buffers = []
+    buffers: list[object] = []
     for row, item in zip(rows, contributions):
         label = item.provenance.value if isinstance(item.provenance, Provenance) else item.provenance
         id_view, id_buf = make_cr_str(_encode_c_str(item.counterparty_id, "counterparty_id"))
@@ -1267,6 +1274,7 @@ def evaluate_diversity(
     out = CrDiversityResult(struct_size=ctypes.sizeof(CrDiversityResult))
     with handle._borrow() as c_ptr:
         rc = lib.cr_evaluate_diversity(c_ptr, ctypes.byref(c_in), ctypes.byref(out))
+    _ = (rows, buffers)
     _raise_for_rc(lib, rc)
     return DiversityResult(
         status=_decode_status(out.status),

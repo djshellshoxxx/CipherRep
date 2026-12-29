@@ -25,13 +25,32 @@ static void test_version_and_tables(void) {
     assert(strcmp(cr_status_str(999), "UNKNOWN") == 0);
 }
 
+static cr_diversity_result_t poisoned_diversity_result(void) {
+    cr_diversity_result_t res;
+    memset(&res, 0xAA, sizeof(res));
+    res.struct_size = sizeof(res);
+    return res;
+}
+
+static void assert_diversity_zeroed(const cr_diversity_result_t *res) {
+    assert(res->status == 0 && res->reason == 0 && !res->mock);
+    assert(res->unique_counterparties == 0 && res->repeat_counterparties == 0);
+    assert(res->saturated_depth == 0 && res->total_ratings == 0);
+}
+
+static void assert_diversity_metrics_zero(const cr_diversity_result_t *res) {
+    assert(res->unique_counterparties == 0 && res->repeat_counterparties == 0);
+    assert(res->saturated_depth == 0 && res->total_ratings == 0);
+}
+
 static void test_evaluate_diversity(const cr_client_t *client) {
     const cr_str_t native = {(const uint8_t *)"native", 6};
+    const cr_str_t imported = {(const uint8_t *)"imported", 8};
     const cr_str_t id = {(const uint8_t *)"cp-a", 4};
     const cr_diversity_contribution_t rows[] = {
         {sizeof(cr_diversity_contribution_t), id, 90, native},
     };
-    const cr_diversity_input_t input = {
+    const cr_diversity_input_t base = {
         .struct_size = sizeof(cr_diversity_input_t),
         .contributions = rows,
         .contributions_count = 1,
@@ -42,10 +61,197 @@ static void test_evaluate_diversity(const cr_client_t *client) {
         .min_saturated_depth = 1,
         .min_total_ratings = 1,
     };
-    cr_diversity_result_t res = {.struct_size = sizeof(cr_diversity_result_t)};
-    assert(cr_evaluate_diversity(client, &input, &res) == CR_OK);
-    assert(res.status == CR_STATUS_CONTINUE && res.reason == 0 && res.mock);
-    assert(res.unique_counterparties == 1 && res.total_ratings == 1);
+    cr_diversity_result_t res = poisoned_diversity_result();
+    assert(cr_evaluate_diversity(client, &base, &res) == CR_OK);
+    assert(res.status == CR_STATUS_CONTINUE && res.status != CR_STATUS_VALID && res.reason == 0 && res.mock);
+    assert(res.unique_counterparties == 1 && res.repeat_counterparties == 0);
+    assert(res.saturated_depth == 1 && res.total_ratings == 1);
+
+    /* Non-native provenance fails closed with INVALID / INVALID_ELIGIBILITY and zeroed metrics */
+    const char *non_native[] = {"imported", "legacy", "external", "wrapped"};
+    for (size_t i = 0; i < sizeof(non_native) / sizeof(non_native[0]); i++) {
+        const cr_str_t prov = {(const uint8_t *)non_native[i], strlen(non_native[i])};
+        const cr_diversity_contribution_t bad_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, 90, prov},
+        };
+        cr_diversity_input_t in = base;
+        in.contributions = bad_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ELIGIBILITY && res.mock);
+        assert_diversity_metrics_zero(&res);
+    }
+
+    /* Encoding errors precede non-native eligibility errors */
+    {
+        const cr_str_t bogus = {(const uint8_t *)"bogus", 5};
+        const cr_str_t empty_id = {(const uint8_t *)"", 0};
+        const cr_diversity_contribution_t unknown_prov_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, 90, imported},
+            {sizeof(cr_diversity_contribution_t), id, 90, bogus},
+        };
+        cr_diversity_input_t in = base;
+        in.contributions = unknown_prov_rows;
+        in.contributions_count = 2;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING && res.mock);
+        assert_diversity_metrics_zero(&res);
+
+        const cr_diversity_contribution_t bad_rating_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, 90, imported},
+            {sizeof(cr_diversity_contribution_t), id, 101, native},
+        };
+        in.contributions = bad_rating_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING && res.mock);
+        assert_diversity_metrics_zero(&res);
+
+        const cr_diversity_contribution_t empty_id_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, 90, imported},
+            {sizeof(cr_diversity_contribution_t), empty_id, 90, native},
+        };
+        in.contributions = empty_id_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING && res.mock);
+        assert_diversity_metrics_zero(&res);
+    }
+
+    /* Overflow / range boundaries on ratings and policy thresholds */
+    const int64_t bad_ratings[] = {-1, 101, ((int64_t)1 << 53), INT64_MAX, INT64_MIN};
+    for (size_t i = 0; i < sizeof(bad_ratings) / sizeof(bad_ratings[0]); i++) {
+        const cr_diversity_contribution_t range_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, bad_ratings[i], native},
+        };
+        cr_diversity_input_t in = base;
+        in.contributions = range_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING && res.mock);
+        assert_diversity_metrics_zero(&res);
+    }
+    {
+        cr_diversity_input_t bad_pols[7];
+        for (size_t i = 0; i < 7; i++) {
+            bad_pols[i] = base;
+        }
+        bad_pols[0].min_unique_counterparties = 0;
+        bad_pols[1].repeat_k = 1;
+        bad_pols[2].min_repeat_counterparties = -1;
+        bad_pols[3].per_counterparty_cap = 0;
+        bad_pols[4].min_saturated_depth = 0;
+        bad_pols[5].min_total_ratings = 0;
+        bad_pols[6].min_total_ratings = ((int64_t)1 << 53);
+        for (size_t i = 0; i < 7; i++) {
+            res = poisoned_diversity_result();
+            assert(cr_evaluate_diversity(client, &bad_pols[i], &res) == CR_OK);
+            assert(res.status == CR_STATUS_INVALID && res.reason == CR_ERR_INVALID_ENCODING && res.mock);
+            assert_diversity_metrics_zero(&res);
+        }
+    }
+
+    /* Embedded NUL and invalid UTF-8 fail closed at the C ABI boundary */
+    {
+        static const uint8_t nul_id_bytes[] = "cp\0a";
+        static const uint8_t bad_utf8_bytes[] = {0xff, 0xfe};
+        const cr_diversity_contribution_t nul_rows[] = {
+            {sizeof(cr_diversity_contribution_t), {nul_id_bytes, 4}, 90, native},
+        };
+        const cr_diversity_contribution_t utf8_rows[] = {
+            {sizeof(cr_diversity_contribution_t), id, 90, {bad_utf8_bytes, 2}},
+        };
+        cr_diversity_input_t in = base;
+        in.contributions = nul_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_ERR_INVALID_ENCODING);
+        assert_diversity_zeroed(&res);
+
+        in.contributions = utf8_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &in, &res) == CR_ERR_INVALID_ENCODING);
+        assert_diversity_zeroed(&res);
+    }
+
+    /* max_list_length and max_input_bytes enforcement */
+    {
+        const cr_init_config_t tight_cfg = {
+            .struct_size = sizeof(cr_init_config_t),
+            .supported_major = 1,
+            .max_input_bytes = 12,
+            .max_list_length = 1,
+        };
+        cr_client_t *tight = NULL;
+        assert(cr_init(&tight_cfg, &tight) == CR_OK);
+
+        const cr_diversity_contribution_t two_rows[] = {
+            {sizeof(cr_diversity_contribution_t), {(const uint8_t *)"a", 1}, 90, native},
+            {sizeof(cr_diversity_contribution_t), {(const uint8_t *)"b", 1}, 90, native},
+        };
+        cr_diversity_input_t over_list = base;
+        over_list.contributions = two_rows;
+        over_list.contributions_count = 2;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(tight, &over_list, &res) == CR_ERR_INVALID_INPUT);
+        assert_diversity_zeroed(&res);
+
+        const cr_diversity_contribution_t at_bytes_rows[] = {
+            {sizeof(cr_diversity_contribution_t), {(const uint8_t *)"cp-123", 6}, 90, native},
+        };
+        const cr_diversity_contribution_t over_bytes_rows[] = {
+            {sizeof(cr_diversity_contribution_t), {(const uint8_t *)"cp-1234", 7}, 90, native},
+        };
+        cr_diversity_input_t byte_in = base;
+        byte_in.contributions = at_bytes_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(tight, &byte_in, &res) == CR_OK);
+        assert(res.status == CR_STATUS_CONTINUE);
+
+        byte_in.contributions = over_bytes_rows;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(tight, &byte_in, &res) == CR_ERR_INVALID_INPUT);
+        assert_diversity_zeroed(&res);
+
+        cr_handle_free(tight);
+    }
+
+    /* NULL pointer and invalid struct_size checks */
+    res = poisoned_diversity_result();
+    assert(cr_evaluate_diversity(NULL, &base, &res) == CR_ERR_INVALID_INPUT);
+    assert_diversity_zeroed(&res);
+
+    res = poisoned_diversity_result();
+    assert(cr_evaluate_diversity(client, NULL, &res) == CR_ERR_INVALID_INPUT);
+    assert_diversity_zeroed(&res);
+
+    assert(cr_evaluate_diversity(client, &base, NULL) == CR_ERR_INVALID_INPUT);
+
+    {
+        cr_diversity_input_t null_rows = base;
+        null_rows.contributions = NULL;
+        null_rows.contributions_count = 1;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &null_rows, &res) == CR_ERR_INVALID_INPUT);
+        assert_diversity_zeroed(&res);
+
+        size_t undersized = sizeof(size_t);
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, (const cr_diversity_input_t *)&undersized, &res) == CR_ERR_INVALID_INPUT);
+        assert_diversity_zeroed(&res);
+
+        const cr_diversity_contribution_t bad_row_sz[] = {
+            {1, id, 90, native},
+        };
+        cr_diversity_input_t bad_row_in = base;
+        bad_row_in.contributions = bad_row_sz;
+        res = poisoned_diversity_result();
+        assert(cr_evaluate_diversity(client, &bad_row_in, &res) == CR_ERR_INVALID_INPUT);
+        assert_diversity_zeroed(&res);
+
+        cr_diversity_result_t bad_out = {.struct_size = 1};
+        assert(cr_evaluate_diversity(client, &base, &bad_out) == CR_ERR_INVALID_INPUT);
+    }
 }
 
 static void test_all_operations(void) {

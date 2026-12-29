@@ -225,51 +225,78 @@ fn ident_list(
     }
 }
 
-fn eval_r0(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>, SdkError> {
-    let Some(input) = input else {
+fn checked_obj<'a>(input: Option<&'a JsonValue>, keys: &[&str]) -> Option<&'a JsonValue> {
+    input.filter(|v| v.has_only_keys(keys))
+}
+
+struct DecodedArithmetic {
+    ratings: Vec<i64>,
+    threshold: i64,
+    minimum_count: i64,
+}
+
+fn decode_r0(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<DecodedArithmetic>, SdkError> {
+    let Some(input) = checked_obj(input, &["ratings", "threshold", "minimum_count"]) else {
         return Ok(None);
     };
-    if !input.has_only_keys(&["ratings", "threshold", "minimum_count"]) {
-        return Ok(None);
-    }
-    let Some(JsonValue::Array(items)) = input.get("ratings") else {
+    let Some(items) = input.get("ratings").and_then(JsonValue::as_array) else {
         return Ok(None);
     };
     check_list_len(items.len(), max_list)?;
-    let Some(JsonValue::Int(threshold)) = input.get("threshold") else {
+    let (Some(threshold), Some(minimum_count)) = (
+        input.get("threshold").and_then(JsonValue::as_int),
+        input.get("minimum_count").and_then(JsonValue::as_int),
+    ) else {
         return Ok(None);
     };
-    let Some(JsonValue::Int(minimum_count)) = input.get("minimum_count") else {
-        return Ok(None);
-    };
-    let mut ratings = Vec::with_capacity(items.len());
-    for item in items {
-        let JsonValue::Int(r) = item else {
-            return Ok(None);
-        };
-        ratings.push(*r);
-    }
-    Ok(Some(evaluate(&ratings, *threshold, *minimum_count)))
-}
-
-fn eval_p06(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>, SdkError> {
-    let Some(input) = input else {
-        return Ok(None);
-    };
-    if !input.has_only_keys(&["local", "message"]) {
-        return Ok(None);
-    }
-    let Some(local) = input.get("local") else {
-        return Ok(None);
-    };
-    let Some(message) = input.get("message") else {
-        return Ok(None);
-    };
-    if !(local.has_only_keys(&["major", "known_critical"])
-        && message.has_only_keys(&["major", "minor", "critical"]))
+    if !(SCALE_MIN..=SCALE_MAX).contains(&threshold)
+        || minimum_count < 1
+        || !matches!(u64::try_from(items.len()), Ok(n) if n <= MOCK_MAX_N)
     {
         return Ok(None);
     }
+    let Some(ratings): Option<Vec<i64>> = items
+        .iter()
+        .map(|i| i.as_int().filter(|r| (SCALE_MIN..=SCALE_MAX).contains(r)))
+        .collect()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(DecodedArithmetic {
+        ratings,
+        threshold,
+        minimum_count,
+    }))
+}
+
+fn eval_r0(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>, SdkError> {
+    Ok(decode_r0(input, max_list)?.map(|a| evaluate(&a.ratings, a.threshold, a.minimum_count)))
+}
+
+struct DecodedVersion<'a> {
+    local_major: u64,
+    known: Vec<Identifier<'a>>,
+    msg_major: u64,
+    msg_minor: u64,
+    critical: Vec<Identifier<'a>>,
+}
+
+fn decode_p06(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<DecodedVersion<'_>>, SdkError> {
+    let Some(input) = checked_obj(input, &["local", "message"]) else {
+        return Ok(None);
+    };
+    let (Some(local), Some(message)) = (
+        checked_obj(input.get("local"), &["major", "known_critical"]),
+        checked_obj(input.get("message"), &["major", "minor", "critical"]),
+    ) else {
+        return Ok(None);
+    };
     let Some(known) = ident_list(local.get("known_critical"), true, max_list)? else {
         return Ok(None);
     };
@@ -283,32 +310,51 @@ fn eval_p06(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome
     ) else {
         return Ok(None);
     };
-    let local_v = LocalVersion::new(local_major, &known);
-    let msg_v = MessageVersion::new(msg_major, msg_minor, &critical);
-    Ok(Some(check_version_gate(&local_v, &msg_v)))
+    Ok(Some(DecodedVersion {
+        local_major,
+        known,
+        msg_major,
+        msg_minor,
+        critical,
+    }))
 }
 
-fn eval_p02_policy(
+fn eval_p06(input: Option<&JsonValue>, max_list: usize) -> Result<Option<Outcome>, SdkError> {
+    Ok(decode_p06(input, max_list)?.map(|v| {
+        check_version_gate(
+            &LocalVersion::new(v.local_major, &v.known),
+            &MessageVersion::new(v.msg_major, v.msg_minor, &v.critical),
+        )
+    }))
+}
+
+struct DecodedPolicyBinding<'a> {
+    v_pol: Identifier<'a>,
+    v_dom: Identifier<'a>,
+    v_aud: Identifier<'a>,
+    suites: Vec<Identifier<'a>>,
+    presented: PresentedBinding<'a>,
+}
+
+fn decode_p02_policy(
     input: Option<&JsonValue>,
     max_list: usize,
-) -> Result<Option<Outcome>, SdkError> {
-    let Some(input) = input else {
+) -> Result<Option<DecodedPolicyBinding<'_>>, SdkError> {
+    let Some(input) = checked_obj(input, &["verifier", "presentation"]) else {
         return Ok(None);
     };
-    if !input.has_only_keys(&["verifier", "presentation"]) {
-        return Ok(None);
-    }
-    let Some(v) = input.get("verifier") else {
+    let (Some(v), Some(p)) = (
+        checked_obj(
+            input.get("verifier"),
+            &["policy_id", "domain_id", "allowed_suites", "audience_id"],
+        ),
+        checked_obj(
+            input.get("presentation"),
+            &["policy_id", "domain_id", "suite_id", "audience_id"],
+        ),
+    ) else {
         return Ok(None);
     };
-    let Some(p) = input.get("presentation") else {
-        return Ok(None);
-    };
-    if !(v.has_only_keys(&["policy_id", "domain_id", "allowed_suites", "audience_id"])
-        && p.has_only_keys(&["policy_id", "domain_id", "suite_id", "audience_id"]))
-    {
-        return Ok(None);
-    }
     let Some(suites) = ident_list(v.get("allowed_suites"), false, max_list)? else {
         return Ok(None);
     };
@@ -332,9 +378,25 @@ fn eval_p02_policy(
     else {
         return Ok(None);
     };
-    let verifier = VerifierPolicy::new(v_pol, v_dom, v_aud, &suites);
-    let presented = PresentedBinding::new(p_pol, p_dom, p_suite, p_aud);
-    Ok(Some(check_policy_binding(&verifier, &presented)))
+    Ok(Some(DecodedPolicyBinding {
+        v_pol,
+        v_dom,
+        v_aud,
+        suites,
+        presented: PresentedBinding::new(p_pol, p_dom, p_suite, p_aud),
+    }))
+}
+
+fn eval_p02_policy(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<Outcome>, SdkError> {
+    Ok(decode_p02_policy(input, max_list)?.map(|p| {
+        check_policy_binding(
+            &VerifierPolicy::new(p.v_pol, p.v_dom, p.v_aud, &p.suites),
+            &p.presented,
+        )
+    }))
 }
 
 struct SeenList<'a>(&'a [Identifier<'a>]);
@@ -345,31 +407,36 @@ impl ChallengeStore for SeenList<'_> {
     }
 }
 
-fn eval_p02_freshness(
+struct DecodedFreshness<'a> {
+    now: Instant,
+    max_snapshot_age: u64,
+    presentation: Presentation<'a>,
+    seen: Vec<Identifier<'a>>,
+}
+
+fn decode_p02_freshness(
     input: Option<&JsonValue>,
     max_list: usize,
-) -> Result<Option<Outcome>, SdkError> {
-    let Some(input) = input else {
+) -> Result<Option<DecodedFreshness<'_>>, SdkError> {
+    let Some(input) = checked_obj(input, &["now", "verifier", "presentation"]) else {
         return Ok(None);
     };
-    if !input.has_only_keys(&["now", "verifier", "presentation"]) {
-        return Ok(None);
-    }
-    let Some(v) = input.get("verifier") else {
+    let (Some(v), Some(p)) = (
+        checked_obj(
+            input.get("verifier"),
+            &["max_snapshot_age", "seen_challenges"],
+        ),
+        checked_obj(
+            input.get("presentation"),
+            &["issued_at", "expires_at", "snapshot_time", "challenge_id"],
+        ),
+    ) else {
         return Ok(None);
     };
-    let Some(p) = input.get("presentation") else {
-        return Ok(None);
-    };
-    if !(v.has_only_keys(&["max_snapshot_age", "seen_challenges"])
-        && p.has_only_keys(&["issued_at", "expires_at", "snapshot_time", "challenge_id"]))
-    {
-        return Ok(None);
-    }
     let Some(seen) = ident_list(v.get("seen_challenges"), false, max_list)? else {
         return Ok(None);
     };
-    let (Some(now), Some(max_age), Some(iat), Some(exp), Some(snap), Some(cid)) = (
+    let (Some(now), Some(max_snapshot_age), Some(iat), Some(exp), Some(snap), Some(cid)) = (
         instant(input.get("now")),
         uint(v.get("max_snapshot_age")),
         instant(p.get("issued_at")),
@@ -382,12 +449,46 @@ fn eval_p02_freshness(
     let Some(presentation) = Presentation::new(iat, exp, snap, cid) else {
         return Ok(None);
     };
-    Ok(Some(check_freshness(
+    Ok(Some(DecodedFreshness {
         now,
-        &presentation,
-        max_age,
-        &SeenList(&seen),
-    )))
+        max_snapshot_age,
+        presentation,
+        seen,
+    }))
+}
+
+fn eval_p02_freshness(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<Outcome>, SdkError> {
+    Ok(decode_p02_freshness(input, max_list)?.map(|f| {
+        check_freshness(
+            f.now,
+            &f.presentation,
+            f.max_snapshot_age,
+            &SeenList(&f.seen),
+        )
+    }))
+}
+
+fn decode_p05(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<(&str, Vec<&str>)>, SdkError> {
+    let Some(input) = checked_obj(input, &["machine", "events"]) else {
+        return Ok(None);
+    };
+    let (Some(machine), Some(items)) = (
+        input.get("machine").and_then(JsonValue::as_str),
+        input.get("events").and_then(JsonValue::as_array),
+    ) else {
+        return Ok(None);
+    };
+    check_list_len(items.len(), max_list)?;
+    let Some(tokens): Option<Vec<&str>> = items.iter().map(JsonValue::as_str).collect() else {
+        return Ok(None);
+    };
+    Ok(Some((machine, tokens)))
 }
 
 fn eval_p05(
@@ -399,27 +500,10 @@ fn eval_p05(
         Some(SdkErrorCode::InvalidEncoding),
         None,
     );
-    let Some(input) = input else {
+    let Some((machine, tokens)) = decode_p05(input, max_list)? else {
         return Ok(encoding_err);
     };
-    if !input.has_only_keys(&["machine", "events"]) {
-        return Ok(encoding_err);
-    }
-    let Some(JsonValue::Str(machine)) = input.get("machine") else {
-        return Ok(encoding_err);
-    };
-    let Some(JsonValue::Array(items)) = input.get("events") else {
-        return Ok(encoding_err);
-    };
-    check_list_len(items.len(), max_list)?;
-    let mut tokens = Vec::with_capacity(items.len());
-    for item in items {
-        let JsonValue::Str(s) = item else {
-            return Ok(encoding_err);
-        };
-        tokens.push(s.as_str());
-    }
-    let res = match machine.as_str() {
+    let res = match machine {
         "authorization" => replay_core::<Authorization>(&tokens),
         "contribution" => replay_core::<Contribution>(&tokens),
         _ => return Ok(encoding_err),
@@ -436,21 +520,10 @@ fn lifecycle_outcome_for<M: Machine>(tokens: &[&str]) -> Option<Outcome> {
 }
 
 fn eval_p05_outcome(input: &JsonValue, max_list: usize) -> Result<Option<Outcome>, SdkError> {
-    let Some(JsonValue::Str(machine)) = input.get("machine") else {
+    let Some((machine, tokens)) = decode_p05(Some(input), max_list)? else {
         return Ok(None);
     };
-    let Some(JsonValue::Array(items)) = input.get("events") else {
-        return Ok(None);
-    };
-    check_list_len(items.len(), max_list)?;
-    let mut tokens = Vec::with_capacity(items.len());
-    for item in items {
-        let JsonValue::Str(s) = item else {
-            return Ok(None);
-        };
-        tokens.push(s.as_str());
-    }
-    Ok(match machine.as_str() {
+    Ok(match machine {
         "authorization" => lifecycle_outcome_for::<Authorization>(&tokens),
         "contribution" => lifecycle_outcome_for::<Contribution>(&tokens),
         _ => None,
@@ -461,138 +534,29 @@ fn eval_p10_pipeline(
     input: Option<&JsonValue>,
     max_list: usize,
 ) -> Result<Option<Outcome>, SdkError> {
-    let Some(input) = input else {
-        return Ok(None);
-    };
-    if !input.has_only_keys(&["version", "policy", "freshness", "lifecycle", "arithmetic"]) {
-        return Ok(None);
-    }
-
-    // 1. Decode version (P06)
-    let Some(version) = input.get("version") else {
-        return Ok(None);
-    };
-    if !version.has_only_keys(&["local", "message"]) {
-        return Ok(None);
-    }
-    let Some(local) = version.get("local") else {
-        return Ok(None);
-    };
-    if !local.has_only_keys(&["major", "known_critical"]) {
-        return Ok(None);
-    }
-    let Some(message) = version.get("message") else {
-        return Ok(None);
-    };
-    if !message.has_only_keys(&["major", "minor", "critical"]) {
-        return Ok(None);
-    }
-    let Some(known) = ident_list(local.get("known_critical"), true, max_list)? else {
-        return Ok(None);
-    };
-    let Some(critical) = ident_list(message.get("critical"), false, max_list)? else {
-        return Ok(None);
-    };
-    let (Some(local_major), Some(msg_major), Some(msg_minor)) = (
-        uint(local.get("major")),
-        uint(message.get("major")),
-        uint(message.get("minor")),
+    let Some(input) = checked_obj(
+        input,
+        &["version", "policy", "freshness", "lifecycle", "arithmetic"],
     ) else {
         return Ok(None);
     };
-
-    // 2. Decode policy binding (P02)
-    let Some(policy) = input.get("policy") else {
+    let Some(ver) = decode_p06(input.get("version"), max_list)? else {
         return Ok(None);
     };
-    if !policy.has_only_keys(&["verifier", "presentation"]) {
-        return Ok(None);
-    }
-    let Some(pv) = policy.get("verifier") else {
+    let Some(pol) = decode_p02_policy(input.get("policy"), max_list)? else {
         return Ok(None);
     };
-    if !pv.has_only_keys(&["policy_id", "domain_id", "allowed_suites", "audience_id"]) {
-        return Ok(None);
-    }
-    let Some(pp) = policy.get("presentation") else {
-        return Ok(None);
-    };
-    if !pp.has_only_keys(&["policy_id", "domain_id", "suite_id", "audience_id"]) {
-        return Ok(None);
-    }
-    let Some(suites) = ident_list(pv.get("allowed_suites"), false, max_list)? else {
-        return Ok(None);
-    };
-    let (
-        Some(v_pol),
-        Some(v_dom),
-        Some(v_aud),
-        Some(p_pol),
-        Some(p_dom),
-        Some(p_suite),
-        Some(p_aud),
-    ) = (
-        ident(pv.get("policy_id")),
-        ident(pv.get("domain_id")),
-        ident(pv.get("audience_id")),
-        ident(pp.get("policy_id")),
-        ident(pp.get("domain_id")),
-        ident(pp.get("suite_id")),
-        ident(pp.get("audience_id")),
-    )
-    else {
-        return Ok(None);
-    };
-    let verifier_policy = VerifierPolicy::new(v_pol, v_dom, v_aud, &suites);
-    let presented_binding = PresentedBinding::new(p_pol, p_dom, p_suite, p_aud);
-
-    // 3. Decode freshness (P02)
-    let Some(freshness) = input.get("freshness") else {
-        return Ok(None);
-    };
-    if !freshness.has_only_keys(&["now", "verifier", "presentation"]) {
-        return Ok(None);
-    }
-    let Some(fv) = freshness.get("verifier") else {
-        return Ok(None);
-    };
-    if !fv.has_only_keys(&["max_snapshot_age", "seen_challenges"]) {
-        return Ok(None);
-    }
-    let Some(fp) = freshness.get("presentation") else {
-        return Ok(None);
-    };
-    if !fp.has_only_keys(&["issued_at", "expires_at", "snapshot_time", "challenge_id"]) {
-        return Ok(None);
-    }
-    let Some(seen) = ident_list(fv.get("seen_challenges"), false, max_list)? else {
-        return Ok(None);
-    };
-    let (Some(now), Some(max_snapshot_age), Some(iat), Some(exp), Some(snap), Some(cid)) = (
-        instant(freshness.get("now")),
-        uint(fv.get("max_snapshot_age")),
-        instant(fp.get("issued_at")),
-        instant(fp.get("expires_at")),
-        instant(fp.get("snapshot_time")),
-        ident(fp.get("challenge_id")),
-    ) else {
-        return Ok(None);
-    };
-    let Some(presentation) = Presentation::new(iat, exp, snap, cid) else {
+    let Some(fresh) = decode_p02_freshness(input.get("freshness"), max_list)? else {
         return Ok(None);
     };
 
-    // 4. Decode optional lifecycle preconditions (P05) before executing any gate
     let mut lifecycle_outcomes = Vec::new();
     if let Some(lc_json) = input.get("lifecycle") {
-        let JsonValue::Array(entries) = lc_json else {
+        let Some(entries) = lc_json.as_array() else {
             return Ok(None);
         };
         check_list_len(entries.len(), max_list)?;
         for entry in entries {
-            if !entry.has_only_keys(&["machine", "events"]) {
-                return Ok(None);
-            }
             let Some(outcome) = eval_p05_outcome(entry, max_list)? else {
                 return Ok(None);
             };
@@ -600,58 +564,25 @@ fn eval_p10_pipeline(
         }
     }
 
-    // 5. Decode arithmetic (R0) including encoding bounds before running gates
-    let Some(arith) = input.get("arithmetic") else {
+    let Some(arith) = decode_r0(input.get("arithmetic"), max_list)? else {
         return Ok(None);
     };
-    if !arith.has_only_keys(&["ratings", "threshold", "minimum_count"]) {
-        return Ok(None);
-    }
-    let Some(JsonValue::Array(items)) = arith.get("ratings") else {
-        return Ok(None);
-    };
-    check_list_len(items.len(), max_list)?;
-    let Some(JsonValue::Int(threshold)) = arith.get("threshold") else {
-        return Ok(None);
-    };
-    let Some(JsonValue::Int(minimum_count)) = arith.get("minimum_count") else {
-        return Ok(None);
-    };
-    if !(SCALE_MIN..=SCALE_MAX).contains(threshold) || *minimum_count < 1 {
-        return Ok(None);
-    }
-    let Ok(n) = u64::try_from(items.len()) else {
-        return Ok(None);
-    };
-    if n > MOCK_MAX_N {
-        return Ok(None);
-    }
-    let mut ratings = Vec::with_capacity(items.len());
-    for item in items {
-        let JsonValue::Int(r) = item else {
-            return Ok(None);
-        };
-        if !(SCALE_MIN..=SCALE_MAX).contains(r) {
-            return Ok(None);
-        }
-        ratings.push(*r);
-    }
 
     let verifier_input = VerifierGateInput {
-        local_version: LocalVersion::new(local_major, &known),
-        message_version: MessageVersion::new(msg_major, msg_minor, &critical),
-        verifier_policy,
-        presented_binding,
-        now,
-        presentation,
-        max_snapshot_age,
+        local_version: LocalVersion::new(ver.local_major, &ver.known),
+        message_version: MessageVersion::new(ver.msg_major, ver.msg_minor, &ver.critical),
+        verifier_policy: VerifierPolicy::new(pol.v_pol, pol.v_dom, pol.v_aud, &pol.suites),
+        presented_binding: pol.presented,
+        now: fresh.now,
+        presentation: fresh.presentation,
+        max_snapshot_age: fresh.max_snapshot_age,
     };
 
     Ok(Some(check_noncrypto_pipeline(
         &verifier_input,
-        &SeenList(&seen),
+        &SeenList(&fresh.seen),
         lifecycle_outcomes,
-        || evaluate(&ratings, *threshold, *minimum_count),
+        || evaluate(&arith.ratings, arith.threshold, arith.minimum_count),
     )))
 }
 

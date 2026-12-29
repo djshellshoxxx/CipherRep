@@ -197,6 +197,33 @@ def check_diversity_non_overclaim():
                 fail(f"node P11-diversity-confidence non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
 
 
+def check_claim_scope_non_overclaim():
+    """Verify both Python and Node evaluators reject a P13-claim-scope fixture claiming VALID."""
+    import json
+    src = FIXTURES / "claim-scope" / "scope-single-native-continue.json"
+    if not src.is_file():
+        fail("missing claim-scope control fixture scope-single-native-continue.json")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        doc = json.loads(src.read_text(encoding="utf-8"))
+        doc["expected"] = {"status": "VALID"}
+        p = Path(d) / "scope-overclaim.json"
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        rp = run("python", ["--list", "--fixtures", d])
+        ok_py = rp.returncode == 0 and "\tCONTINUE\t-\t-" in rp.stdout and "fixture expects" in rp.stderr
+        if ok_py:
+            print("PASS: python P13-claim-scope computes CONTINUE and rejects VALID overclaim")
+        else:
+            fail(f"python P13-claim-scope non-overclaim check failed: rc={rp.returncode} out={rp.stdout!r} err={rp.stderr!r}")
+        if NODE is not None:
+            rn = run("node", ["--list", "--fixtures", d])
+            ok_nd = rn.returncode == 1 and "\tERROR\t" in rn.stdout and "CONTINUE" in rn.stdout
+            if ok_nd:
+                print("PASS: node P13-claim-scope rejects VALID overclaim (computed CONTINUE)")
+            else:
+                fail(f"node P13-claim-scope non-overclaim check failed: rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+
+
 def check_cross_evaluator_parity_regressions():
     """Verify Python and Node evaluators agree on AUD-010 and P11 edge cases."""
     import json
@@ -542,6 +569,7 @@ def main():
     check_boundary_accept()
     check_pipeline_non_overclaim()
     check_diversity_non_overclaim()
+    check_claim_scope_non_overclaim()
     check_cross_evaluator_parity_regressions()
     check_metadata_and_crash_safety_parity()
     check_full_run()

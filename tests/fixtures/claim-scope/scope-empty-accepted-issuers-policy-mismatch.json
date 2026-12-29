@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "scope-empty-accepted-issuers-policy-mismatch",
+  "profile": "P13-claim-scope",
+  "kind": "claim-scope-mock",
+  "input": {
+    "declared": {
+      "domain_id": "marketplace.trade",
+      "policy_id": "policy-r0-v0",
+      "epoch_id": "epoch-2026-12",
+      "accepted_issuers": [],
+      "expected_count": 0,
+      "expected_digest": "19d8ec36fd85c561"
+    },
+    "contributions": []
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/claim-scope-integrity.md:55",
+  "notes": "Empty accepted_issuers allow-list fails closed with INVALID/POLICY_MISMATCH even for an empty contribution set. PROVISIONAL noncryptographic claim-scope mock (D1/D3/D4/OD-C9 open); CONTINUE is never VALID."
+}

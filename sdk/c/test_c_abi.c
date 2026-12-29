@@ -500,6 +500,50 @@ static void test_all_operations(void) {
     cr_free_buffer(cres.fixture_id);
     cr_free_buffer(cres.final_state);
 
+    /* Conformance run: P13-claim-scope (all-pass yields CONTINUE, never VALID) */
+    const char *fx_scope_pass =
+        "{\"fixture_id\":\"scope-c-abi-pass\",\"profile\":\"P13-claim-scope\",\"kind\":\"claim-scope-mock\","
+        "\"input\":{\"declared\":{\"domain_id\":\"marketplace.trade\",\"policy_id\":\"policy-r0-v0\","
+        "\"epoch_id\":\"epoch-2026-12\",\"accepted_issuers\":[\"issuer-a\"],"
+        "\"expected_count\":1,\"expected_digest\":\"fda0c15f7497fbd2\"},"
+        "\"contributions\":[{\"domain_id\":\"marketplace.trade\",\"policy_id\":\"policy-r0-v0\","
+        "\"epoch_id\":\"epoch-2026-12\",\"issuer_id\":\"issuer-a\",\"auth_ref\":\"auth-001\","
+        "\"provenance\":\"native\",\"contribution_digest\":\"0123456789abcdef\"}]}}";
+    assert(cr_conformance_run(
+               client,
+               "P13-claim-scope",
+               (const uint8_t *)fx_scope_pass,
+               strlen(fx_scope_pass),
+               &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "scope-c-abi-pass") == 0);
+    assert(cres.status == CR_STATUS_CONTINUE);
+    assert(cres.status != CR_STATUS_VALID);
+    assert(cres.reason == 0);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
+    const char *fx_scope_mismatch =
+        "{\"fixture_id\":\"scope-c-abi-agg\",\"profile\":\"P13-claim-scope\",\"kind\":\"claim-scope-mock\","
+        "\"input\":{\"declared\":{\"domain_id\":\"marketplace.trade\",\"policy_id\":\"policy-r0-v0\","
+        "\"epoch_id\":\"epoch-2026-12\",\"accepted_issuers\":[\"issuer-a\"],"
+        "\"expected_count\":2,\"expected_digest\":\"fda0c15f7497fbd2\"},"
+        "\"contributions\":[{\"domain_id\":\"marketplace.trade\",\"policy_id\":\"policy-r0-v0\","
+        "\"epoch_id\":\"epoch-2026-12\",\"issuer_id\":\"issuer-a\",\"auth_ref\":\"auth-001\","
+        "\"provenance\":\"native\",\"contribution_digest\":\"0123456789abcdef\"}]}}";
+    assert(cr_conformance_run(
+               client,
+               "P13-claim-scope",
+               (const uint8_t *)fx_scope_mismatch,
+               strlen(fx_scope_mismatch),
+               &cres) == CR_OK);
+    assert(strcmp((const char *)cres.fixture_id.data, "scope-c-abi-agg") == 0);
+    assert(cres.status == CR_STATUS_INVALID);
+    assert(cres.reason == CR_ERR_AGGREGATE_MISMATCH);
+    assert(cres.final_state.data == NULL);
+    cr_free_buffer(cres.fixture_id);
+    cr_free_buffer(cres.final_state);
+
     /* Undecided B15 lifecycle machines (snapshot, presentation) fail closed with CAPABILITY_UNAVAILABLE */
     lev.machine = "snapshot";
     lev.current_state = "collecting";

@@ -139,7 +139,14 @@
         "ret-encoding-negative-ttl",
         "ret-encoding-now-before-sent",
         "ret-encoding-read-before-sent",
-        "ret-encoding-read-in-future"
+        "ret-encoding-read-in-future",
+        "scope-encoding-bad-expected-digest",
+        "scope-encoding-contributions-not-list",
+        "scope-encoding-empty-issuer-in-allowlist",
+        "scope-encoding-negative-expected-count",
+        "scope-encoding-unknown-member",
+        "scope-encoding-unknown-provenance",
+        "scope-precedence-encoding-before-provenance"
       ],
       "notes": "PROVISIONAL mapping only. Overloaded: also used by fixtures for unknown lifecycle event token, unknown machine, out-of-domain ratings/thresholds, missing audience, non-integer version, negative time. Sub-codes undecided."
     },
@@ -275,7 +282,13 @@
         "policy-id-unicode-nfd-vs-nfc",
         "policy-unknown-user-supplied-id",
         "ret-evidence-after-send-policy-rejected",
-        "ret-evidence-no-expiry-purge-rejected"
+        "ret-evidence-no-expiry-purge-rejected",
+        "scope-domain-mismatch-policy-mismatch",
+        "scope-empty-accepted-issuers-policy-mismatch",
+        "scope-epoch-mismatch-policy-mismatch",
+        "scope-policy-id-mismatch-policy-mismatch",
+        "scope-precedence-policy-before-dup-and-aggregate",
+        "scope-untrusted-issuer-policy-mismatch"
       ],
       "notes": "Also reused for threshold-not-met in arithmetic fixtures (claim failure, not policy mismatch). Overload; a new code would change 11 fixtures (B9d)."
     },
@@ -312,7 +325,9 @@
       ],
       "fixtures_using": [
         "life-auth-double-consume",
-        "pipe-lifecycle-duplicate-auth-before-arithmetic"
+        "pipe-lifecycle-duplicate-auth-before-arithmetic",
+        "scope-duplicate-auth-ref-rejected",
+        "scope-precedence-dup-before-aggregate"
       ],
       "notes": "Authorization repeat-consume only. Contribution repeat gives INVALID_TRANSITION (B13)."
     },
@@ -464,7 +479,12 @@
         "div-provenance-external-rejected",
         "div-provenance-imported-rejected",
         "div-provenance-legacy-rejected",
-        "div-provenance-wrapped-rejected"
+        "div-provenance-wrapped-rejected",
+        "scope-precedence-provenance-before-policy-and-dup",
+        "scope-provenance-external-rejected",
+        "scope-provenance-imported-rejected",
+        "scope-provenance-legacy-rejected",
+        "scope-provenance-wrapped-rejected"
       ],
       "notes": "Outcome mapping provisional (proposed_status INVALID); exercised by P11-diversity-confidence non-native provenance fixtures (spec/native-issuance-policy.md)."
     },
@@ -484,8 +504,12 @@
         "D1",
         "D3"
       ],
-      "fixtures_using": [],
-      "notes": "Listed in fixture schema enum but no fixture uses it (unexercised). Semantics need D1/D3."
+      "fixtures_using": [
+        "scope-count-too-high-aggregate-mismatch",
+        "scope-digest-mismatch-aggregate-mismatch",
+        "scope-order-changed-digest-mismatch"
+      ],
+      "notes": "Outcome mapping provisional (proposed_status INVALID); noncryptographic count/checksum mismatches exercised by P13-claim-scope mock fixtures (spec/claim-scope-integrity.md). Cryptographic completeness/aggregate proof semantics remain blocked on D1/D3."
     },
     {
       "code": "INCOMPLETE_SNAPSHOT",

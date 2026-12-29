@@ -458,6 +458,157 @@ function diversity(inp) {
   return ["INVALID", "POLICY_MISMATCH"];
 }
 
+const LOWER_HEX_RE = /^[0-9a-f]+$/;
+const FNV1A64_OFFSET = 0xcbf29ce484222325n;
+const FNV1A64_PRIME = 0x100000001b3n;
+const FNV1A64_MASK = 0xffffffffffffffffn;
+const MOCK_SCOPE_PREFIX = Buffer.from("cipherrep.mock.p13.v0\x00", "ascii");
+
+function fnv1a64Update(h, buf) {
+  let acc = h;
+  for (let i = 0; i < buf.length; i++) {
+    acc = ((acc ^ BigInt(buf[i])) * FNV1A64_PRIME) & FNV1A64_MASK;
+  }
+  return acc;
+}
+
+function mockClaimScopeDigest(contribs) {
+  let h = fnv1a64Update(FNV1A64_OFFSET, MOCK_SCOPE_PREFIX);
+  const countBuf = Buffer.allocUnsafe(8);
+  countBuf.writeBigUInt64BE(BigInt(contribs.length), 0);
+  h = fnv1a64Update(h, countBuf);
+  const lenBuf = Buffer.allocUnsafe(4);
+  for (const item of contribs) {
+    for (const field of [
+      "domain_id",
+      "policy_id",
+      "epoch_id",
+      "issuer_id",
+      "auth_ref",
+      "contribution_digest",
+    ]) {
+      const raw = Buffer.from(item[field], "utf8");
+      if (raw.length > 0xffffffff) return null;
+      lenBuf.writeUInt32BE(raw.length, 0);
+      h = fnv1a64Update(h, lenBuf);
+      h = fnv1a64Update(h, raw);
+    }
+  }
+  return h.toString(16).padStart(16, "0");
+}
+
+function isLowerHexBounded(s, lo, hi) {
+  return typeof s === "string" && s.length >= lo && s.length <= hi && LOWER_HEX_RE.test(s);
+}
+
+function claimScope(inp) {
+  if (!onlyKeys(inp, ["declared", "contributions"]) || Object.keys(inp).length !== 2) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  const { declared: decl, contributions: contribs } = inp;
+  const declKeys = [
+    "domain_id",
+    "policy_id",
+    "epoch_id",
+    "accepted_issuers",
+    "expected_count",
+    "expected_digest",
+  ];
+  if (!onlyKeys(decl, declKeys) || Object.keys(decl).length !== declKeys.length) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  const {
+    domain_id: dDom,
+    policy_id: dPol,
+    epoch_id: dEp,
+    accepted_issuers: issuers,
+    expected_count: expCnt,
+    expected_digest: expDig,
+  } = decl;
+  if (!nonEmptyStr(dDom) || !nonEmptyStr(dPol) || !nonEmptyStr(dEp)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!Array.isArray(issuers) || !issuers.every((x) => nonEmptyStr(x))) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!isInt(expCnt) || expCnt < 0 || expCnt > 2 ** 32 - 1) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!isLowerHexBounded(expDig, 16, 16)) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+  if (!Array.isArray(contribs) || contribs.length > 2 ** 32 - 1) {
+    return ["INVALID", "INVALID_ENCODING"];
+  }
+
+  const itemKeys = [
+    "domain_id",
+    "policy_id",
+    "epoch_id",
+    "issuer_id",
+    "auth_ref",
+    "provenance",
+    "contribution_digest",
+  ];
+  for (const item of contribs) {
+    if (!onlyKeys(item, itemKeys) || Object.keys(item).length !== itemKeys.length) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    if (
+      !nonEmptyStr(item.domain_id)
+      || !nonEmptyStr(item.policy_id)
+      || !nonEmptyStr(item.epoch_id)
+      || !nonEmptyStr(item.issuer_id)
+      || !nonEmptyStr(item.auth_ref)
+    ) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    if (typeof item.provenance !== "string" || !DIVERSITY_PROVENANCES.has(item.provenance)) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+    if (!isLowerHexBounded(item.contribution_digest, 16, 64)) {
+      return ["INVALID", "INVALID_ENCODING"];
+    }
+  }
+
+  const computedDigest = mockClaimScopeDigest(contribs);
+  if (computedDigest === null) return ["INVALID", "INVALID_ENCODING"];
+
+  // Pass 2: native provenance.
+  for (const item of contribs) {
+    if (item.provenance !== "native") return ["INVALID", "INVALID_ELIGIBILITY"];
+  }
+
+  // Pass 3: non-empty trusted issuer allow-list and verbatim scope match.
+  if (issuers.length === 0) return ["INVALID", "POLICY_MISMATCH"];
+  const accepted = new Set(issuers);
+  for (const item of contribs) {
+    if (
+      item.domain_id !== dDom
+      || item.policy_id !== dPol
+      || item.epoch_id !== dEp
+      || !accepted.has(item.issuer_id)
+    ) {
+      return ["INVALID", "POLICY_MISMATCH"];
+    }
+  }
+
+  // Pass 4: one-use authorization reference uniqueness.
+  const seenAuth = new Set();
+  for (const item of contribs) {
+    if (seenAuth.has(item.auth_ref)) return ["INVALID", "DUPLICATE_AUTHORIZATION"];
+    seenAuth.add(item.auth_ref);
+  }
+
+  // Pass 5: declared count and noncryptographic metadata checksum match.
+  if (contribs.length !== expCnt || computedDigest !== expDig) {
+    return ["INVALID", "AGGREGATE_MISMATCH"];
+  }
+
+  // Pass 6: all noncryptographic scope checks passed -> CONTINUE (never VALID).
+  return ["CONTINUE", null];
+}
+
 const evaluators = {
   "R0-arithmetic": r0,
   "P06-version-gate": gate,
@@ -467,6 +618,7 @@ const evaluators = {
   "P10-pipeline": pipeline,
   "CR-COM-retention": retention,
   "P11-diversity-confidence": diversity,
+  "P13-claim-scope": claimScope,
 };
 
 const KIND_FOR_PROFILE = {
@@ -478,6 +630,7 @@ const KIND_FOR_PROFILE = {
   "P10-pipeline": "pipeline-mock",
   "CR-COM-retention": "retention-mock",
   "P11-diversity-confidence": "diversity-mock",
+  "P13-claim-scope": "claim-scope-mock",
 };
 
 // Reason -> outcome mapping stated by spec/verifier-outcomes.md and tests/README.md.

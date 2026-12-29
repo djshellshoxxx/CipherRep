@@ -5,7 +5,8 @@
   "layer": "domain",
   "publicInterfaces": [
     "src/lib.rs",
-    "src/diversity.rs"
+    "src/diversity.rs",
+    "src/scope.rs"
   ],
   "dependencies": {
     "workspace": [
@@ -35,7 +36,8 @@
     "artifacts": [
       "Cargo.toml",
       "src/lib.rs",
-      "src/diversity.rs"
+      "src/diversity.rs",
+      "src/scope.rs"
     ]
   },
   "consumerExample": "tests/property.rs",
@@ -44,7 +46,8 @@
     "protocolMajor": 0,
     "profiles": [
       "R0-arithmetic",
-      "P11-diversity-confidence"
+      "P11-diversity-confidence",
+      "P13-claim-scope"
     ],
     "status": "PROVISIONAL"
   },

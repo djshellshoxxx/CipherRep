@@ -12,8 +12,8 @@ use cipherrep_lifecycle::{
     evaluate_retention, parse_events, replay,
 };
 use cipherrep_reputation::{
-    DiversityContribution, DiversityPolicy, MOCK_MAX_N, Provenance, SCALE_MAX, SCALE_MIN, evaluate,
-    evaluate_diversity,
+    ClaimScopeContribution, ClaimScopeDeclared, DiversityContribution, DiversityPolicy, MOCK_MAX_N,
+    Provenance, SCALE_MAX, SCALE_MIN, evaluate, evaluate_claim_scope, evaluate_diversity,
 };
 use cipherrep_types::{Outcome, Status};
 use cipherrep_verifier::{
@@ -37,6 +37,7 @@ pub const KNOWN_PROFILES: &[&str] = &[
     "P10-pipeline",
     "CR-COM-retention",
     "P11-diversity-confidence",
+    "P13-claim-scope",
 ];
 
 /// Required fixture `kind` for a conformance profile when `kind` is present.
@@ -50,6 +51,7 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         "P10-pipeline" => Some("pipeline-mock"),
         "CR-COM-retention" => Some("retention-mock"),
         "P11-diversity-confidence" => Some("diversity-mock"),
+        "P13-claim-scope" => Some("claim-scope-mock"),
         _ => None,
     }
 }
@@ -149,6 +151,7 @@ pub(crate) fn run_fixture(
         "P10-pipeline" => map_outcome(eval_p10_pipeline(input, max_list)?),
         "CR-COM-retention" => eval_cr_com_retention(input),
         "P11-diversity-confidence" => map_outcome(eval_p11_diversity(input, max_list)?),
+        "P13-claim-scope" => map_outcome(eval_p13_claim_scope(input, max_list)?),
         _ => (
             VerifierStatus::Invalid,
             Some(SdkErrorCode::InvalidEncoding),
@@ -760,6 +763,120 @@ fn eval_p11_diversity(
     }
 
     Ok(Some(evaluate_diversity(&contributions, &policy).outcome))
+}
+
+fn eval_p13_claim_scope(
+    input: Option<&JsonValue>,
+    max_list: usize,
+) -> Result<Option<Outcome>, SdkError> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    if !input.has_only_keys(&["declared", "contributions"]) {
+        return Ok(None);
+    }
+    let Some(decl_obj) = input.get("declared") else {
+        return Ok(None);
+    };
+    if !decl_obj.has_only_keys(&[
+        "domain_id",
+        "policy_id",
+        "epoch_id",
+        "accepted_issuers",
+        "expected_count",
+        "expected_digest",
+    ]) {
+        return Ok(None);
+    }
+    let (
+        Some(JsonValue::Str(domain_id)),
+        Some(JsonValue::Str(policy_id)),
+        Some(JsonValue::Str(epoch_id)),
+        Some(JsonValue::Array(issuer_items)),
+        Some(JsonValue::Int(expected_count)),
+        Some(JsonValue::Str(expected_digest)),
+    ) = (
+        decl_obj.get("domain_id"),
+        decl_obj.get("policy_id"),
+        decl_obj.get("epoch_id"),
+        decl_obj.get("accepted_issuers"),
+        decl_obj.get("expected_count"),
+        decl_obj.get("expected_digest"),
+    )
+    else {
+        return Ok(None);
+    };
+    check_list_len(issuer_items.len(), max_list)?;
+    let mut accepted_issuers = Vec::with_capacity(issuer_items.len());
+    for item in issuer_items {
+        let JsonValue::Str(s) = item else {
+            return Ok(None);
+        };
+        accepted_issuers.push(s.as_str());
+    }
+    let declared = ClaimScopeDeclared {
+        domain_id: domain_id.as_str(),
+        policy_id: policy_id.as_str(),
+        epoch_id: epoch_id.as_str(),
+        accepted_issuers: &accepted_issuers,
+        expected_count: *expected_count,
+        expected_digest: expected_digest.as_str(),
+    };
+
+    let Some(JsonValue::Array(items)) = input.get("contributions") else {
+        return Ok(None);
+    };
+    check_list_len(items.len(), max_list)?;
+    let mut contributions = Vec::with_capacity(items.len());
+    for item in items {
+        if !item.has_only_keys(&[
+            "domain_id",
+            "policy_id",
+            "epoch_id",
+            "issuer_id",
+            "auth_ref",
+            "provenance",
+            "contribution_digest",
+        ]) {
+            return Ok(None);
+        }
+        let (
+            Some(JsonValue::Str(c_domain)),
+            Some(JsonValue::Str(c_policy)),
+            Some(JsonValue::Str(c_epoch)),
+            Some(JsonValue::Str(issuer_id)),
+            Some(JsonValue::Str(auth_ref)),
+            Some(JsonValue::Str(prov_str)),
+            Some(JsonValue::Str(contribution_digest)),
+        ) = (
+            item.get("domain_id"),
+            item.get("policy_id"),
+            item.get("epoch_id"),
+            item.get("issuer_id"),
+            item.get("auth_ref"),
+            item.get("provenance"),
+            item.get("contribution_digest"),
+        )
+        else {
+            return Ok(None);
+        };
+        let Some(provenance) = Provenance::parse_label(prov_str.as_str()) else {
+            return Ok(None);
+        };
+        contributions.push(ClaimScopeContribution {
+            domain_id: c_domain.as_str(),
+            policy_id: c_policy.as_str(),
+            epoch_id: c_epoch.as_str(),
+            issuer_id: issuer_id.as_str(),
+            auth_ref: auth_ref.as_str(),
+            provenance,
+            contribution_digest: contribution_digest.as_str(),
+        });
+    }
+
+    Ok(Some(
+        evaluate_claim_scope(&declared, &contributions).outcome,
+    ))
 }
 
 #[cfg(test)]

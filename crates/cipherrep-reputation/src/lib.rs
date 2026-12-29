@@ -9,10 +9,16 @@
 #![deny(missing_docs)]
 
 pub mod diversity;
+pub mod scope;
 
 pub use diversity::{
     DiversityContribution, DiversityEvaluation, DiversityPolicy, Provenance,
     check_native_provenance, evaluate_diversity,
+};
+pub use scope::{
+    ClaimScopeContribution, ClaimScopeDeclared, ClaimScopeEvaluation, MOCK_FNV1A64_OFFSET_BASIS,
+    MOCK_FNV1A64_PRIME, MOCK_SCOPE_DIGEST_PREFIX, compute_mock_set_digest, evaluate_claim_scope,
+    is_lower_hex_bounded,
 };
 
 use cipherrep_types::{Outcome, Reason, Status};

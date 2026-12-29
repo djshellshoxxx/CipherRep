@@ -424,7 +424,8 @@ function mapConformanceEnvelope(profile, raw) {
   if (
     profile === "P06-version-gate" ||
     profile === "P02-policy-binding" ||
-    profile === "P02-freshness"
+    profile === "P02-freshness" ||
+    profile === "P13-claim-scope"
   ) {
     if (raw.status === "CONTINUE") {
       return buildMockEnvelope({
@@ -433,6 +434,9 @@ function mapConformanceEnvelope(profile, raw) {
         gate: "CONTINUE",
         status: null,
         reason: null,
+        ...(profile === "P13-claim-scope"
+          ? { gate_pending: ["D1", "D3", "D4"], blocked: true, blockedBy: ["D1", "D3", "D4"], authorizesClaim: false }
+          : {}),
       });
     }
     return buildMockEnvelope({

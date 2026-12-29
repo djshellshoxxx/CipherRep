@@ -32,18 +32,18 @@ class FuzzDifferentialTests(unittest.TestCase):
             check=False,
         )
 
-    def test_deterministic_160_case_batch_passes_all_8_profiles(self) -> None:
-        proc = self._run_cli("--cases", "160", "--seed", "999")
+    def test_deterministic_180_case_batch_passes_all_9_profiles(self) -> None:
+        proc = self._run_cli("--cases", "180", "--seed", "999")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("PASS: 160/160 differential fuzz cases agree 3-way", proc.stdout)
-        self.assertEqual(len(fd.PROFILES), 8)
+        self.assertIn("PASS: 180/180 differential fuzz cases agree 3-way", proc.stdout)
+        self.assertEqual(len(fd.PROFILES), 9)
         for profile in fd.PROFILES:
             self.assertIn(f"{profile}=", proc.stdout)
 
     def test_corpus_generation_is_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
-            c1 = fd.generate_corpus(Path(d1), 80, 4242)
-            c2 = fd.generate_corpus(Path(d2), 80, 4242)
+            c1 = fd.generate_corpus(Path(d1), 90, 4242)
+            c2 = fd.generate_corpus(Path(d2), 90, 4242)
             self.assertEqual(list(c1.keys()), list(c2.keys()))
             for fid in c1:
                 self.assertEqual(
@@ -53,7 +53,7 @@ class FuzzDifferentialTests(unittest.TestCase):
 
     def test_corpus_exercises_multiple_statuses_and_never_overclaims_valid(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            corpus = fd.generate_corpus(Path(d), 240, 20261221)
+            corpus = fd.generate_corpus(Path(d), 270, 20261221)
             statuses = set()
             reasons = set()
             for profile, _, doc in corpus.values():
@@ -65,10 +65,12 @@ class FuzzDifferentialTests(unittest.TestCase):
                     self.assertNotEqual(st, "VALID", f"{profile} generated VALID: {doc}")
             self.assertTrue({"VALID", "CONTINUE", "INVALID", "UNSUPPORTED", "STALE"}.issubset(statuses))
             self.assertIn("INVALID_ELIGIBILITY", reasons)
+            self.assertIn("DUPLICATE_AUTHORIZATION", reasons)
+            self.assertIn("AGGREGATE_MISMATCH", reasons)
 
     def test_unknown_member_cases_fail_even_with_three_way_agreement(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            corpus = fd.generate_corpus(Path(d), 400, 20261221)
+            corpus = fd.generate_corpus(Path(d), 450, 20261221)
             mutated = [f for f in corpus if f.endswith(fd.UNKNOWN_MEMBER_SUFFIX)]
             self.assertEqual({corpus[f][0] for f in mutated}, set(fd.PROFILES))
             outputs = {"python": {}, "node": {}, "rust": {}}
@@ -86,7 +88,7 @@ class FuzzDifferentialTests(unittest.TestCase):
 
     def test_planted_output_divergence_detected_with_reproducer(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            corpus = fd.generate_corpus(Path(d), 16, 77)
+            corpus = fd.generate_corpus(Path(d), 18, 77)
             outputs = {"python": {}, "node": {}, "rust": {}}
             for fid, (_, _, doc) in corpus.items():
                 exp = doc["expected"]
@@ -104,10 +106,10 @@ class FuzzDifferentialTests(unittest.TestCase):
 
     def test_planted_non_overclaim_profiles_fail_on_valid_even_with_three_way_agreement(self) -> None:
         non_r0_profiles = [p for p in fd.PROFILES if p != "R0-arithmetic"]
-        self.assertEqual(len(non_r0_profiles), 7)
+        self.assertEqual(len(non_r0_profiles), 8)
         for target_profile in non_r0_profiles:
             with self.subTest(profile=target_profile), tempfile.TemporaryDirectory() as d:
-                corpus = fd.generate_corpus(Path(d), 16, 77)
+                corpus = fd.generate_corpus(Path(d), 18, 77)
                 outputs = {"python": {}, "node": {}, "rust": {}}
                 target_fid = None
                 for fid, (profile, _, doc) in corpus.items():

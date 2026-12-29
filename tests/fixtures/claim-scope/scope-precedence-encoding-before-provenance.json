@@ -1,0 +1,42 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "scope-precedence-encoding-before-provenance",
+  "profile": "P13-claim-scope",
+  "kind": "claim-scope-mock",
+  "input": {
+    "declared": {
+      "domain_id": "marketplace.trade",
+      "policy_id": "policy-r0-v0",
+      "epoch_id": "epoch-2026-12",
+      "accepted_issuers": [],
+      "expected_count": 99,
+      "expected_digest": "0000000000000000"
+    },
+    "contributions": [
+      {
+        "domain_id": "wrong",
+        "policy_id": "policy-r0-v0",
+        "epoch_id": "epoch-2026-12",
+        "issuer_id": "issuer-untrusted",
+        "auth_ref": "auth-x",
+        "provenance": "legacy",
+        "contribution_digest": "1111222233334444"
+      },
+      {
+        "domain_id": "marketplace.trade",
+        "policy_id": "policy-r0-v0",
+        "epoch_id": "epoch-2026-12",
+        "issuer_id": "issuer-a",
+        "auth_ref": "auth-x",
+        "provenance": "native",
+        "contribution_digest": "UPPERCASEHEX1234"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "INVALID_ENCODING"
+  },
+  "spec_ref": "spec/claim-scope-integrity.md:52",
+  "notes": "Malformed contribution_digest on item 1 precedes provenance, policy, duplicate-auth, and aggregate failures on item 0. PROVISIONAL noncryptographic claim-scope mock (D1/D3/D4/OD-C9 open); CONTINUE is never VALID."
+}

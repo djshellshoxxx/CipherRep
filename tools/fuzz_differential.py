@@ -2,7 +2,7 @@
 """Cross-language differential fuzzer across Python, Node, and Rust evaluators (stdlib only).
 
 MOD-11 robustness harness (NONCRYPTOGRAPHIC mock profiles only). Generates deterministic
-randomized valid, boundary, and adversarial malformed fixture files across ALL 8 profiles:
+randomized valid, boundary, and adversarial malformed fixture files across ALL 9 profiles:
   - R0-arithmetic
   - P06-version-gate
   - P02-policy-binding
@@ -11,11 +11,12 @@ randomized valid, boundary, and adversarial malformed fixture files across ALL 8
   - P10-pipeline
   - CR-COM-retention
   - P11-diversity-confidence
+  - P13-claim-scope
 
 Runs Python (`tools/check_fixtures.py --list`), Node (`tools/check_fixtures.mjs --list`),
 and Rust (`cipherrep-conformance --json`) over the generated corpus and asserts:
   1. 100% exact 3-way `(status, reason, final_state)` agreement on every case.
-  2. Non-overclaim invariant: all 7 non-R0 profiles (`profile != R0-arithmetic`) NEVER emit `VALID`.
+  2. Non-overclaim invariant: all 8 non-R0 profiles (`profile != R0-arithmetic`) NEVER emit `VALID`.
   3. Raw lexical strict I-JSON rejections (`-0`, duplicate keys, lone surrogates, `1e0`) and `__proto__`/`constructor` keys agree 3-way.
   3. Zero parse errors, missing cases, or evaluator errors.
 
@@ -56,6 +57,7 @@ PROFILES = (
     "P10-pipeline",
     "CR-COM-retention",
     "P11-diversity-confidence",
+    "P13-claim-scope",
 )
 
 
@@ -604,6 +606,130 @@ def _gen_p11_diversity(rng: random.Random) -> dict:
     return inp
 
 
+def _rand_hex(rng: random.Random, lo: int, hi: int) -> str:
+    n = rng.randint(lo, hi)
+    return "".join(rng.choice("0123456789abcdef") for _ in range(n))
+
+
+def _gen_p13_claim_scope(rng: random.Random) -> dict:
+    mode = rng.randint(0, 3)
+    provs = ("imported", "legacy", "external", "wrapped")
+    if mode in (0, 1):
+        # Well-formed semantic cases covering all 5 semantic outcomes:
+        # sub=0: CONTINUE, sub=1: INVALID_ELIGIBILITY, sub=2: POLICY_MISMATCH,
+        # sub=3: DUPLICATE_AUTHORIZATION, sub=4: AGGREGATE_MISMATCH.
+        sub = 0 if mode == 0 else rng.randint(1, 4)
+        dom = _rand_ident(rng)
+        pol = _rand_ident(rng)
+        ep = _rand_ident(rng)
+        issuers = [_rand_ident(rng) for _ in range(rng.randint(1, 3))]
+        n = rng.randint(2, 5) if sub in (3, 4) else rng.randint(0, 5)
+        if sub in (1, 2) and n == 0:
+            n = 1
+        contribs = [
+            {
+                "domain_id": dom,
+                "policy_id": pol,
+                "epoch_id": ep,
+                "issuer_id": rng.choice(issuers),
+                "auth_ref": f"auth-{idx}",
+                "provenance": "native",
+                "contribution_digest": _rand_hex(rng, 16, 64),
+            }
+            for idx in range(n)
+        ]
+        if sub == 1:
+            contribs[rng.randrange(n)]["provenance"] = rng.choice(provs)
+        elif sub == 2:
+            if rng.random() < 0.25:
+                issuers = []
+            else:
+                target = contribs[rng.randrange(n)]
+                field = rng.choice(["domain_id", "policy_id", "epoch_id", "issuer_id"])
+                target[field] = target[field] + "-mismatch"
+        elif sub == 3:
+            contribs[1]["auth_ref"] = contribs[0]["auth_ref"]
+        computed = cf._mock_claim_scope_digest(contribs) or ("0" * 16)
+        exp_cnt = len(contribs)
+        exp_dig = computed
+        if sub == 4:
+            if rng.random() < 0.5:
+                exp_cnt = len(contribs) + rng.choice([1, 2])
+            else:
+                exp_dig = "0" * 16 if computed != "0" * 16 else "1" * 16
+        return {
+            "declared": {
+                "domain_id": dom,
+                "policy_id": pol,
+                "epoch_id": ep,
+                "accepted_issuers": issuers,
+                "expected_count": exp_cnt,
+                "expected_digest": exp_dig,
+            },
+            "contributions": contribs,
+        }
+    if mode == 2:
+        # Encoding errors mixed with semantic failures to exercise precedence.
+        contribs = [
+            {
+                "domain_id": rng.choice(["", "dom-a", "dom-b"]),
+                "policy_id": rng.choice(["", "pol-a"]),
+                "epoch_id": rng.choice(["", "ep-1"]),
+                "issuer_id": rng.choice(["", "iss-1"]),
+                "auth_ref": rng.choice(["", "auth-0"]),
+                "provenance": rng.choice(["native", "imported", "Native", "csv", ""]),
+                "contribution_digest": rng.choice([_rand_hex(rng, 16, 64), "ABCDEF0123456789", "0123456789abcde", "0" * 65]),
+            }
+            for _ in range(rng.randint(1, 3))
+        ]
+        return {
+            "declared": {
+                "domain_id": rng.choice(["", "dom-a"]),
+                "policy_id": rng.choice(["", "pol-a"]),
+                "epoch_id": rng.choice(["", "ep-1"]),
+                "accepted_issuers": rng.choice([[], ["iss-1"], ["iss-1", ""]]),
+                "expected_count": rng.choice([-1, 0, 2, 2**32]),
+                "expected_digest": rng.choice([_rand_hex(rng, 16, 16), "ABCDEF0123456789", "0123456789abcde", "0" * 17]),
+            },
+            "contributions": contribs,
+        }
+    # Adversarial malformed: wrong types, missing keys, extra keys.
+    decl: object = {
+        "domain_id": rng.choice(["dom-a", _rand_bad_val(rng)]),
+        "policy_id": rng.choice(["pol-a", _rand_bad_val(rng)]),
+        "epoch_id": rng.choice(["ep-1", _rand_bad_val(rng)]),
+        "accepted_issuers": rng.choice([["iss-1"], _rand_bad_val(rng)]),
+        "expected_count": rng.choice([1, _rand_bad_val(rng)]),
+        "expected_digest": rng.choice([_rand_hex(rng, 16, 16), _rand_bad_val(rng)]),
+    }
+    if isinstance(decl, dict) and rng.random() < 0.2:
+        decl["extra_decl"] = 1
+    elif isinstance(decl, dict) and rng.random() < 0.2:
+        decl.pop(rng.choice(list(decl.keys())))
+    elif rng.random() < 0.15:
+        decl = _rand_bad_val(rng)
+    item: object = {
+        "domain_id": rng.choice(["dom-a", _rand_bad_val(rng)]),
+        "policy_id": rng.choice(["pol-a", _rand_bad_val(rng)]),
+        "epoch_id": rng.choice(["ep-1", _rand_bad_val(rng)]),
+        "issuer_id": rng.choice(["iss-1", _rand_bad_val(rng)]),
+        "auth_ref": rng.choice(["auth-0", _rand_bad_val(rng)]),
+        "provenance": rng.choice(["native", "legacy", _rand_bad_val(rng)]),
+        "contribution_digest": rng.choice([_rand_hex(rng, 16, 32), _rand_bad_val(rng)]),
+    }
+    if isinstance(item, dict) and rng.random() < 0.2:
+        item["extra_item"] = True
+    elif isinstance(item, dict) and rng.random() < 0.2:
+        item.pop(rng.choice(list(item.keys())))
+    contribs: object = rng.choice([[item], [], _rand_bad_val(rng)])
+    inp: dict = {"declared": decl, "contributions": contribs}
+    if rng.random() < 0.15:
+        inp[rng.choice(["extra_top", "__proto__", "constructor"])] = 1
+    elif rng.random() < 0.15:
+        inp.pop(rng.choice(list(inp.keys())))
+    return inp
+
+
 GENERATORS = {
     "R0-arithmetic": _gen_r0,
     "P06-version-gate": _gen_p06,
@@ -613,6 +739,7 @@ GENERATORS = {
     "P10-pipeline": _gen_p10_pipeline,
     "CR-COM-retention": _gen_retention,
     "P11-diversity-confidence": _gen_p11_diversity,
+    "P13-claim-scope": _gen_p13_claim_scope,
 }
 
 
@@ -636,7 +763,7 @@ def _add_unknown_member(rng: random.Random, inp: dict) -> None:
 
 
 def generate_corpus(out_dir: Path, num_cases: int, seed: int) -> dict[str, tuple[str, Path, dict]]:
-    """Generate `num_cases` deterministic fixtures across all 8 profiles into `out_dir`."""
+    """Generate `num_cases` deterministic fixtures across all 9 profiles into `out_dir`."""
     if num_cases < 1:
         raise SetupError(f"--cases must be >= 1, got {num_cases}")
     rng = random.Random(seed)

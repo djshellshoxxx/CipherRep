@@ -791,7 +791,7 @@ test("AUD-016: first freshness evaluation with fresh challenge returns CONTINUE 
   }
 });
 
-test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enforce CSP, serve 177 fixtures, and block traversal/schema", async () => {
+test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enforce CSP, serve 204 fixtures, and block traversal/schema", async () => {
   const server = createStudioServer();
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const { port } = server.address();
@@ -805,8 +805,8 @@ test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enfor
     assert.equal(indexRes.headers["cache-control"], "no-store");
 
     const catalog = JSON.parse(indexRes.body);
-    assert.equal(catalog.count, 177);
-    assert.equal(catalog.fixtures.length, 177);
+    assert.equal(catalog.count, 204);
+    assert.equal(catalog.fixtures.length, 204);
     assert.deepEqual(catalog.profiles, [
       "CR-COM-retention",
       "P02-freshness",
@@ -815,6 +815,7 @@ test("Panel 7: read-only confined /api/fixtures and /api/fixture endpoints enfor
       "P06-version-gate",
       "P10-pipeline",
       "P11-diversity-confidence",
+      "P13-claim-scope",
       "R0-arithmetic",
     ]);
     assert.ok(
@@ -1212,7 +1213,7 @@ test("W4-AUD-008: every refapp-mock-v0 envelope emitted by sdk-bridge.mjs passes
     .map((p) => p.replaceAll("\\", "/"))
     .filter((p) => p.endsWith(".json") && !p.startsWith("schema/"))
     .sort();
-  assert.equal(allRelPaths.length, 177);
+  assert.equal(allRelPaths.length, 204);
 
   const { policyHandle } = load_policy(handle, {
     encoding: "json-utf8",
@@ -1251,7 +1252,7 @@ test("W4-AUD-008: every refapp-mock-v0 envelope emitted by sdk-bridge.mjs passes
       assert.equal(outcome.match, true, `${relPath} evaluateFixtureWithWasm must still match`);
       assert.equal(outcome.actual.status, expectedRawStatus);
     }
-    assert.equal(seenProfiles.size, 8, "Expected all 8 conformance profiles");
+    assert.equal(seenProfiles.size, 9, "Expected all 9 conformance profiles");
 
     const pipePass = evaluatePipeline(
       handle,
@@ -1333,7 +1334,7 @@ test("W4-AUD-012: symlinked schema dir is rejected with 403 and malformed JSON d
     const indexRes = await rawHttpGet(port, "/api/fixtures");
     assert.equal(indexRes.statusCode, 200, `Expected 200 even with malformed file, got ${indexRes.statusCode}`);
     const catalog = JSON.parse(indexRes.body);
-    assert.equal(catalog.count, 177);
+    assert.equal(catalog.count, 204);
     assert.ok(
       catalog.fixtures.every((f) => !f.path.startsWith(`schema-alias-${process.pid}/`)),
       "Symlinked schema directory must not appear in /api/fixtures"

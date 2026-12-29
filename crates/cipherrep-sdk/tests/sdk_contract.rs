@@ -497,13 +497,13 @@ fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn conformance_run_matches_all_checked_in_fixtures() {
-    assert_eq!(KNOWN_PROFILES.len(), 8);
+    assert_eq!(KNOWN_PROFILES.len(), 9);
     let handle = init(default_config()).unwrap();
     let root = repo_root().join("tests/fixtures");
     let mut files = Vec::new();
     collect_fixture_files(&root, &mut files);
     files.sort();
-    assert_eq!(files.len(), 177, "expected 177 fixtures in tests/fixtures");
+    assert_eq!(files.len(), 204, "expected 204 fixtures in tests/fixtures");
 
     for path in &files {
         let bytes = std::fs::read(path).unwrap();

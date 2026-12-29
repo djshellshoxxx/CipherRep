@@ -438,7 +438,9 @@ fn typed_operations_agree_with_the_checked_in_fixtures() {
         ("retention", run_retention),
         ("diversity", run_diversity),
     ];
-    // A new fixture directory must be added above; `schema` holds no fixtures.
+    // A new fixture directory must be added above (or listed in CONFORMANCE_ONLY_DIRS when no
+    // typed v0.2.0 SDK operation exists yet); `schema` holds no fixtures.
+    let conformance_only_dirs: &[&str] = &["claim-scope"];
     let mut present: Vec<String> = std::fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -446,7 +448,11 @@ fn typed_operations_agree_with_the_checked_in_fixtures() {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     present.sort();
-    let mut covered: Vec<&str> = suites.iter().map(|(dir, _)| *dir).collect();
+    let mut covered: Vec<&str> = suites
+        .iter()
+        .map(|(dir, _)| *dir)
+        .chain(conformance_only_dirs.iter().copied())
+        .collect();
     covered.sort_unstable();
     assert_eq!(present, covered, "fixture directories");
     for (dir, run) in suites {

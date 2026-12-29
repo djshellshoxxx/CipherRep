@@ -485,6 +485,146 @@ def evaluate_diversity(inp):
     return "INVALID", "POLICY_MISMATCH"
 
 
+MOCK_SCOPE_HEX_RE = re.compile(r"^[0-9a-f]+$")
+MOCK_FNV1A64_OFFSET = 0xCBF29CE484222325
+MOCK_FNV1A64_PRIME = 0x100000001B3
+MOCK_FNV1A64_MASK = (1 << 64) - 1
+MOCK_SCOPE_PREFIX = b"cipherrep.mock.p13.v0\x00"
+
+
+def _fnv1a64_bytes(h, raw):
+    for b in raw:
+        h = ((h ^ b) * MOCK_FNV1A64_PRIME) & MOCK_FNV1A64_MASK
+    return h
+
+
+def _mock_claim_scope_digest(contribs):
+    h = _fnv1a64_bytes(MOCK_FNV1A64_OFFSET, MOCK_SCOPE_PREFIX)
+    h = _fnv1a64_bytes(h, len(contribs).to_bytes(8, "big"))
+    for item in contribs:
+        for field in (
+            "domain_id",
+            "policy_id",
+            "epoch_id",
+            "issuer_id",
+            "auth_ref",
+            "contribution_digest",
+        ):
+            raw = item[field].encode("utf-8")
+            if len(raw) > 0xFFFFFFFF:
+                return None
+            h = _fnv1a64_bytes(h, len(raw).to_bytes(4, "big"))
+            h = _fnv1a64_bytes(h, raw)
+    return f"{h:016x}"
+
+
+def _is_lower_hex(v, lo, hi):
+    return isinstance(v, str) and lo <= len(v) <= hi and bool(MOCK_SCOPE_HEX_RE.fullmatch(v))
+
+
+def evaluate_claim_scope(inp):
+    """P13-claim-scope noncryptographic claim-scope integrity evaluator (PROVISIONAL).
+
+    Strict precedence (spec/claim-scope-integrity.md):
+      1. Encoding (closed objects, exact integer bounds, hex syntax, provenance vocabulary).
+      2. Native provenance -> INVALID/INVALID_ELIGIBILITY.
+      3. Non-empty accepted_issuers + verbatim scope & issuer binding -> INVALID/POLICY_MISMATCH.
+      4. Unique verbatim auth_ref -> INVALID/DUPLICATE_AUTHORIZATION.
+      5. Exact count and noncryptographic FNV-1a-64 mock_set_digest -> INVALID/AGGREGATE_MISMATCH.
+      6. All-pass -> CONTINUE (never VALID; D1/D3/D4/OD-C9 open).
+    """
+    if not _only_keys(inp, ("declared", "contributions")) or len(inp) != 2:
+        return "INVALID", "INVALID_ENCODING"
+    decl = inp["declared"]
+    contribs = inp["contributions"]
+    decl_keys = (
+        "domain_id",
+        "policy_id",
+        "epoch_id",
+        "accepted_issuers",
+        "expected_count",
+        "expected_digest",
+    )
+    if not _only_keys(decl, decl_keys) or len(decl) != len(decl_keys):
+        return "INVALID", "INVALID_ENCODING"
+    d_dom, d_pol, d_ep = decl["domain_id"], decl["policy_id"], decl["epoch_id"]
+    issuers = decl["accepted_issuers"]
+    exp_cnt = decl["expected_count"]
+    exp_dig = decl["expected_digest"]
+    if not (_ident(d_dom) and _ident(d_pol) and _ident(d_ep)):
+        return "INVALID", "INVALID_ENCODING"
+    if not isinstance(issuers, list) or not all(_ident(x) for x in issuers):
+        return "INVALID", "INVALID_ENCODING"
+    if not (is_int(exp_cnt) and 0 <= exp_cnt <= 2**32 - 1):
+        return "INVALID", "INVALID_ENCODING"
+    if not _is_lower_hex(exp_dig, 16, 16):
+        return "INVALID", "INVALID_ENCODING"
+    if not isinstance(contribs, list) or len(contribs) > 2**32 - 1:
+        return "INVALID", "INVALID_ENCODING"
+
+    item_keys = (
+        "domain_id",
+        "policy_id",
+        "epoch_id",
+        "issuer_id",
+        "auth_ref",
+        "provenance",
+        "contribution_digest",
+    )
+    for item in contribs:
+        if not _only_keys(item, item_keys) or len(item) != len(item_keys):
+            return "INVALID", "INVALID_ENCODING"
+        if not (
+            _ident(item["domain_id"])
+            and _ident(item["policy_id"])
+            and _ident(item["epoch_id"])
+            and _ident(item["issuer_id"])
+            and _ident(item["auth_ref"])
+        ):
+            return "INVALID", "INVALID_ENCODING"
+        if not isinstance(item["provenance"], str) or item["provenance"] not in DIVERSITY_PROVENANCES:
+            return "INVALID", "INVALID_ENCODING"
+        if not _is_lower_hex(item["contribution_digest"], 16, 64):
+            return "INVALID", "INVALID_ENCODING"
+
+    computed_digest = _mock_claim_scope_digest(contribs)
+    if computed_digest is None:
+        return "INVALID", "INVALID_ENCODING"
+
+    # Pass 2: native provenance.
+    for item in contribs:
+        if item["provenance"] != "native":
+            return "INVALID", "INVALID_ELIGIBILITY"
+
+    # Pass 3: non-empty trusted issuer allow-list and verbatim scope match.
+    if not issuers:
+        return "INVALID", "POLICY_MISMATCH"
+    accepted = set(issuers)
+    for item in contribs:
+        if (
+            item["domain_id"] != d_dom
+            or item["policy_id"] != d_pol
+            or item["epoch_id"] != d_ep
+            or item["issuer_id"] not in accepted
+        ):
+            return "INVALID", "POLICY_MISMATCH"
+
+    # Pass 4: one-use authorization reference uniqueness.
+    seen_auth = set()
+    for item in contribs:
+        ref = item["auth_ref"]
+        if ref in seen_auth:
+            return "INVALID", "DUPLICATE_AUTHORIZATION"
+        seen_auth.add(ref)
+
+    # Pass 5: declared count and noncryptographic metadata checksum match.
+    if len(contribs) != exp_cnt or computed_digest != exp_dig:
+        return "INVALID", "AGGREGATE_MISMATCH"
+
+    # Pass 6: all noncryptographic scope checks passed -> CONTINUE (never VALID).
+    return "CONTINUE", None
+
+
 # Reason -> outcome mapping that the spec states (spec/verifier-outcomes.md:7,8,19-24 and
 # tests/README.md:9). Each reason here may only appear with the given status.
 REASON_STATUS = {
@@ -529,6 +669,7 @@ EVALUATORS = {
     "P10-pipeline": evaluate_pipeline,
     "CR-COM-retention": evaluate_retention,
     "P11-diversity-confidence": evaluate_diversity,
+    "P13-claim-scope": evaluate_claim_scope,
 }
 KIND_FOR_PROFILE = {
     "R0-arithmetic": "arithmetic-mock",
@@ -539,6 +680,7 @@ KIND_FOR_PROFILE = {
     "P10-pipeline": "pipeline-mock",
     "CR-COM-retention": "retention-mock",
     "P11-diversity-confidence": "diversity-mock",
+    "P13-claim-scope": "claim-scope-mock",
 }
 
 

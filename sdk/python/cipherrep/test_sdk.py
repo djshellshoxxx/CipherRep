@@ -345,7 +345,7 @@ class PythonSdkTests(unittest.TestCase):
         files = sorted(
             p for p in FIXTURES_DIR.rglob("*.json") if "schema" not in p.relative_to(FIXTURES_DIR).parts
         )
-        self.assertEqual(len(files), 177)
+        self.assertEqual(len(files), 204)
         with cr.init(default_config()) as handle:
             for path in files:
                 raw = path.read_bytes()

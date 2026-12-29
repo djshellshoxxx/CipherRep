@@ -106,13 +106,23 @@ test('integers around 2^53 and 2^64 stay exact', () => {
 
 test('values outside the data model are UNSUPPORTED_TYPE', () => {
   const outside = [1, 1.5, undefined, {}, new Map(), Symbol('s'), () => 0, new Int8Array(1)];
-  for (const v of [...outside, [1], new Array(1), new DMap([[1, null]]), new DMap([[1n]]), new DMap(null)]) {
+  for (const v of [
+    ...outside,
+    [1],
+    new Array(1),
+    new DMap([[1, null]]),
+    new DMap([[1n]]),
+    new DMap(null),
+    new DMap('not-an-array'),
+    new DMap([[new DMap('not-an-array'), null]]),
+    new DMap([[new DMap(null), null]]),
+  ]) {
     assert.throws(() => encode(v, limits), codecError('UNSUPPORTED_TYPE'));
   }
 });
 
 test('map keys: forbidden types, __proto__ and byte order', () => {
-  for (const key of [true, null, new Uint8Array(0), [], new DMap([])]) {
+  for (const key of [true, null, new Uint8Array(0), [], new DMap([]), new DMap([[1n]])]) {
     assert.throws(() => encode(new DMap([[key, null]]), limits), codecError('KEY_TYPE_FORBIDDEN'));
   }
   const proto = decode(encode(new DMap([['__proto__', 1n]]), limits), limits);
@@ -120,6 +130,17 @@ test('map keys: forbidden types, __proto__ and byte order', () => {
   // UTF-16 code unit order would put U+1F600 before U+FF61; byte order does not.
   const sorted = decode(encode(new DMap([['\u{1F600}', 1n], ['\uFF61', 2n]]), limits), limits);
   assert.deepEqual(sorted.entries.map(([k]) => k), ['\uFF61', '\u{1F600}']);
+});
+
+test('decodeClosedMap validates allowedKeys types, integer range, and UTF-16 well-formedness', () => {
+  const ok = decodeClosedMap(parseHex('a10102'), limits, [1n, (1n << 64n) - 1n, -(1n << 64n), 'a']);
+  assert.deepEqual(ok.entries, [[1n, 2n]]);
+  for (const badType of [1, true, null, new Uint8Array(0), [], new DMap([])]) {
+    assert.throws(() => decodeClosedMap(parseHex('a10102'), limits, [badType]), TypeError);
+  }
+  for (const badValue of [1n << 64n, -(1n << 64n) - 1n, '\uD800', 'a\uDFFF']) {
+    assert.throws(() => decodeClosedMap(parseHex('a10102'), limits, [badValue]), RangeError);
+  }
 });
 
 test('text keeps a byte order mark and rejects lone surrogates', () => {

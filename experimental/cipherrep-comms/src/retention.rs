@@ -1149,6 +1149,122 @@ mod tests {
     }
 
     #[test]
+    fn read_latches_compaction_and_recency_eviction_property() {
+        let mut state: u64 = 0x91E1_0DA5_C79E_7B1D;
+        let mut next_u64 = || -> u64 {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        let id_of = |n: usize| MessageId((n as u128).to_be_bytes());
+        let after_read = RetentionPolicy::AfterRead { ttl_secs: 60 };
+        let mut latches = ReadLatches::default();
+        // Reference LRU oracle: ordered oldest -> newest as (id, sent_at, read_at, removed).
+        let mut oracle: Vec<(MessageId, u64, u64, bool)> = Vec::new();
+
+        // Phase 1: 500 randomized updates across repeated usize::MAX compaction boundaries.
+        for step in 0..500usize {
+            if step % 17 == 0 {
+                let headroom = (next_u64() as usize) % 4;
+                latches.next_position = usize::MAX - headroom;
+            }
+            let id = id_of((next_u64() as usize) % 32);
+            let policy = match next_u64() % 5 {
+                0 => RetentionPolicy::NoExpiry,
+                1 => RetentionPolicy::AfterSend { ttl_secs: 30 },
+                _ => after_read,
+            };
+            let sent_at = 1_000 + (next_u64() % 3) * 100;
+            let read_at = if next_u64() % 6 == 0 {
+                None
+            } else {
+                Some(sent_at + (next_u64() % 50))
+            };
+            let removed = (next_u64() & 1) == 1;
+
+            latches.remember(id, policy, sent_at, read_at, removed);
+
+            if let (RetentionPolicy::AfterRead { .. }, Some(read_ts)) = (policy, read_at) {
+                let mut merged_read = read_ts;
+                if let Some(pos) = oracle.iter().position(|(oid, _, _, _)| *oid == id) {
+                    let (_, prev_sent, prev_read, _) = oracle.remove(pos);
+                    if prev_sent == sent_at {
+                        merged_read = prev_read.min(read_ts);
+                    }
+                }
+                oracle.push((id, sent_at, merged_read, removed));
+            }
+
+            // Structural and semantic invariants after every step.
+            assert_eq!(latches.by_id.len(), oracle.len());
+            assert_eq!(latches.order.len(), oracle.len());
+            let got_order: Vec<MessageId> = latches.order.values().copied().collect();
+            let want_order: Vec<MessageId> = oracle.iter().map(|(oid, _, _, _)| *oid).collect();
+            assert_eq!(got_order, want_order);
+            for (&pos, &oid) in &latches.order {
+                assert!(
+                    latches
+                        .by_id
+                        .get(&oid)
+                        .is_some_and(|entry| entry.position == pos)
+                );
+            }
+            for &(oid, osent, oread, orem) in &oracle {
+                assert!(
+                    latches
+                        .get(oid, osent)
+                        .is_some_and(|l| l.read_at == oread && l.removed == orem)
+                );
+                assert!(latches.get(oid, osent.wrapping_add(1)).is_none());
+            }
+        }
+
+        // Phase 2: Capacity boundary eviction at MAX_SNAPSHOT_RECORDS with compaction at capacity.
+        let mut cap_latches = ReadLatches::default();
+        for n in 0..MAX_SNAPSHOT_RECORDS {
+            cap_latches.remember(id_of(n), after_read, 500, Some(510 + (n as u64 % 5)), false);
+        }
+        assert_eq!(cap_latches.by_id.len(), MAX_SNAPSHOT_RECORDS);
+        assert_eq!(cap_latches.order.len(), MAX_SNAPSHOT_RECORDS);
+
+        // Refresh hot IDs (0..8) with earlier read_at and removed=true, then force compaction at capacity.
+        for n in 0..8usize {
+            cap_latches.remember(id_of(n), after_read, 500, Some(505), true);
+        }
+        cap_latches.next_position = usize::MAX - 2;
+
+        // Insert 128 new distinct IDs beyond capacity; oldest unrefreshed IDs (8..136) must evict.
+        for extra in 0..128usize {
+            let new_id = id_of(MAX_SNAPSHOT_RECORDS + extra);
+            cap_latches.remember(new_id, after_read, 600, Some(605), false);
+        }
+        assert_eq!(cap_latches.by_id.len(), MAX_SNAPSHOT_RECORDS);
+        assert_eq!(cap_latches.order.len(), MAX_SNAPSHOT_RECORDS);
+        assert!(cap_latches.next_position <= MAX_SNAPSHOT_RECORDS + 128);
+
+        for evicted in 8..136usize {
+            assert!(cap_latches.get(id_of(evicted), 500).is_none());
+        }
+        for hot in 0..8usize {
+            assert!(
+                cap_latches
+                    .get(id_of(hot), 500)
+                    .is_some_and(|l| l.removed && l.read_at == 505)
+            );
+        }
+        for newest in 0..128usize {
+            assert!(
+                cap_latches
+                    .get(id_of(MAX_SNAPSHOT_RECORDS + newest), 600)
+                    .is_some_and(|l| !l.removed && l.read_at == 605)
+            );
+        }
+    }
+
+    #[test]
     fn recently_removed_read_message_survives_latch_eviction() -> Result<(), CommsError> {
         let mut rng = SnapshotTestRng::new(0x3D);
         let backup_key = SecretKey::from_bytes([0x2A; 32]);

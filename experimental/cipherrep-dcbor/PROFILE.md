@@ -223,8 +223,9 @@ The digest is a fingerprint for comparing bytes. It is not a choice of hash or t
 
 ## Vector files
 
-[`vectors/gen_vectors.py`](vectors/gen_vectors.py) writes the files below. The expected values in it are
-written by hand and do not come from a codec.
+[`vectors/gen_vectors.py`](vectors/gen_vectors.py) writes the six hand-written vector files and
+`cases.tsv`; its expected values do not come from a codec. [`synthetic/records.py`](synthetic/records.py)
+writes `synthetic-records.json` from the placeholder record shapes using the Python codec.
 
 | File | Content |
 |---|---|
@@ -234,7 +235,8 @@ written by hand and do not come from a codec.
 | `synthetic-boundaries.json` | integer, string, text, key order and limit boundaries |
 | `negative-dr0006.json` | the negative inputs named in DR-0006 section 8, and closed maps |
 | `synthetic-small-limits.json` | limits 16, 2, 3, 4, to reach every limit error with short inputs |
-| `cases.tsv` | all cases of the files above, for languages without a JSON parser |
+| `synthetic-records.json` | placeholder record shapes (`spec/message-contracts.md`), seeded field numberings, text-keyed forms, and closed-map checks |
+| `cases.tsv` | all cases of the six `gen_vectors.py` files, for languages without a JSON parser |
 
 A JSON file is one object with exactly these members:
 

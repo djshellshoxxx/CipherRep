@@ -68,6 +68,7 @@ KNOWN_PROFILES: tuple[str, ...] = (
     "P10-pipeline",
     "CR-COM-retention",
     "P11-diversity-confidence",
+    "P13-claim-scope",
 )
 
 

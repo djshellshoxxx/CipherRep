@@ -34,6 +34,8 @@ pub const P10_PIPELINE_PROFILE: &str = "P10-pipeline";
 pub const CR_COM_RETENTION_PROFILE: &str = "CR-COM-retention";
 /// Profile name for the P11 relationship-diversity and native-issuance confidence profile.
 pub const P11_DIVERSITY_PROFILE: &str = "P11-diversity-confidence";
+/// Profile name for the P13 noncryptographic claim-scope integrity profile (PROVISIONAL).
+pub const P13_CLAIM_SCOPE_PROFILE: &str = "P13-claim-scope";
 /// All profiles this runner can evaluate. Any other profile is an unknown or mistyped
 /// profile and is always a finding (fail closed).
 pub const KNOWN_PROFILES: &[&str] = &[
@@ -45,6 +47,7 @@ pub const KNOWN_PROFILES: &[&str] = &[
     P10_PIPELINE_PROFILE,
     CR_COM_RETENTION_PROFILE,
     P11_DIVERSITY_PROFILE,
+    P13_CLAIM_SCOPE_PROFILE,
 ];
 
 /// Required fixture `kind` for a profile this runner evaluates.
@@ -58,6 +61,7 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         P10_PIPELINE_PROFILE => Some("pipeline-mock"),
         CR_COM_RETENTION_PROFILE => Some("retention-mock"),
         P11_DIVERSITY_PROFILE => Some("diversity-mock"),
+        P13_CLAIM_SCOPE_PROFILE => Some("claim-scope-mock"),
         _ => None,
     }
 }
@@ -764,6 +768,7 @@ fn evaluate_profile(profile: &str, input: Option<&Json>) -> Verdict {
         P10_PIPELINE_PROFILE => profiles::p10_pipeline(input).map(|o| (o, None)),
         CR_COM_RETENTION_PROFILE => profiles::cr_com_retention(input),
         P11_DIVERSITY_PROFILE => profiles::p11_diversity_confidence(input).map(|o| (o, None)),
+        P13_CLAIM_SCOPE_PROFILE => profiles::p13_claim_scope(input).map(|o| (o, None)),
         _ => None,
     };
     let (outcome, final_state) =

@@ -216,9 +216,10 @@ fn all_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
     let mut files = Vec::new();
     collect_all_fixtures(&fixtures_dir(), &mut files);
     files.sort();
-    assert_eq!(files.len(), 177, "expected 177 conformance fixtures");
+    assert_eq!(files.len(), 204, "expected 204 conformance fixtures");
 
     let mut seen_p11_continue = false;
+    let mut seen_p13_continue = false;
     for path in files {
         let text = fs::read_to_string(&path).unwrap();
         let env = run_fixture_str(&text)
@@ -248,10 +249,23 @@ fn all_checked_in_fixtures_run_cleanly_through_sdk_and_mock_envelope() {
             assert!(!human.contains("cp-01"), "raw counterparty_id leaked");
             assert!(!json_str.contains("cp-01"), "raw counterparty_id leaked");
         }
+        if env.fixture_id.as_deref() == Some("scope-single-native-continue") {
+            seen_p13_continue = true;
+            assert_eq!(env.status, None);
+            assert_eq!(env.pipeline_gate.as_deref(), Some("CONTINUE"));
+            assert!(val["status"].is_null());
+            assert_eq!(val["pipeline_gate"], "CONTINUE");
+            assert!(!human.contains("auth-001"), "raw auth_ref leaked");
+            assert!(!json_str.contains("auth-001"), "raw auth_ref leaked");
+        }
     }
     assert!(
         seen_p11_continue,
         "expected div-balanced-20x5-continue fixture"
+    );
+    assert!(
+        seen_p13_continue,
+        "expected scope-single-native-continue fixture"
     );
 }
 

@@ -148,13 +148,13 @@ async function fixture(path) {
   return JSON.parse(await readFile(new URL(`../../../tests/fixtures/${path}.json`, import.meta.url), "utf8"));
 }
 
-test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
+test("Chromium instantiates the Rust/WASM SDK, matches all 204 approved fixtures, and renders Studio outcomes", { timeout: 60_000 }, async (t) => {
   const evaluate = await openStudio(t);
   assert.equal(await evaluate("studioWasmInstances"), 1);
   const root = new URL("../../../tests/fixtures/", import.meta.url);
   const paths = (await readdir(root, { recursive: true })).map((path) => path.replaceAll("\\", "/"))
     .filter((path) => path.endsWith(".json") && !path.startsWith("schema/")).sort();
-  assert.equal(paths.length, 177);
+  assert.equal(paths.length, 204);
   const documents = await Promise.all(paths.map((path) => readFile(new URL(path, root), "utf8")));
   const expectedFixtures = documents.map((document) => JSON.parse(document));
   const { backend, results } = await evaluate(`(async () => {
@@ -398,10 +398,10 @@ test("Chromium instantiates the Rust/WASM SDK, matches all 177 approved fixtures
   let fixtureRowCount = 0;
   for (let attempt = 0; attempt < 100; attempt++) {
     fixtureRowCount = await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length`);
-    if (fixtureRowCount === 177) break;
+    if (fixtureRowCount === 204) break;
     await delay(50);
   }
-  assert.equal(fixtureRowCount, 177, "Panel 7 must load all 177 fixtures from /api/fixtures");
+  assert.equal(fixtureRowCount, 204, "Panel 7 must load all 204 fixtures from /api/fixtures");
 
   // Filter by R0-arithmetic and run arithmetic-spec-pass-1800-of-20 live in Rust/WASM
   await evaluate(`(() => {
@@ -607,7 +607,7 @@ test("Chromium keeps keyboard focus across re-renders, wires tab ARIA and handle
   const evaluate = await openStudio(t);
   // The fixture index loads and announces on its own; wait so it cannot interleave below.
   for (let attempt = 0; attempt < 200; attempt++) {
-    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) break;
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 204`)) break;
     await delay(50);
   }
 
@@ -747,7 +747,7 @@ test("Chromium keeps results in view after row and preset clicks, with one butto
   const evaluate = await openStudio(t);
   await evaluate.setReducedMotion();
   for (let attempt = 0; attempt < 200; attempt++) {
-    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) break;
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 204`)) break;
     await delay(50);
   }
   // Top edge of the result box inside the window, and the ID cell and button of one row inside the table box.
@@ -926,7 +926,7 @@ test("Chromium marks and names the first bad rating entry, and hints when it can
 
 async function loadFixtureRows(evaluate) {
   for (let attempt = 0; attempt < 200; attempt++) {
-    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 177`)) return;
+    if (await evaluate(`document.querySelectorAll('#conf-fixture-table tbody tr').length === 204`)) return;
     await delay(50);
   }
   assert.fail("the fixture table did not load");
@@ -940,7 +940,7 @@ test("Chromium leaves room beside the pinned column for every data column on a p
   await evaluate(`(async () => {
     document.querySelector('[data-panel-target="panel-conformance"]').click();
     document.querySelector('#conf-run-filtered').click();
-    for (let i = 0; i < 200 && !document.querySelector('#panel-conformance').textContent.includes('Matched: 177/177'); i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 200 && !document.querySelector('#panel-conformance').textContent.includes('Matched: 204/204'); i++) await new Promise((r) => setTimeout(r, 50));
   })()`);
 
   for (const width of [390, 360, 320]) {

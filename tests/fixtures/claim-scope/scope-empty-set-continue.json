@@ -1,0 +1,24 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "scope-empty-set-continue",
+  "profile": "P13-claim-scope",
+  "kind": "claim-scope-mock",
+  "input": {
+    "declared": {
+      "domain_id": "marketplace.trade",
+      "policy_id": "policy-r0-v0",
+      "epoch_id": "epoch-2026-12",
+      "accepted_issuers": [
+        "issuer-a"
+      ],
+      "expected_count": 0,
+      "expected_digest": "19d8ec36fd85c561"
+    },
+    "contributions": []
+  },
+  "expected": {
+    "status": "CONTINUE"
+  },
+  "spec_ref": "spec/claim-scope-integrity.md:22-23",
+  "notes": "Empty contribution set with non-empty issuer allow-list, expected_count=0, and exact empty mock_set_digest emits CONTINUE. PROVISIONAL noncryptographic claim-scope mock (D1/D3/D4/OD-C9 open); CONTINUE is never VALID."
+}

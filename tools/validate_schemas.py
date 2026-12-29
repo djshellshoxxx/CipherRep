@@ -858,6 +858,14 @@ def _mut_div_tighten_rating_min(doc):
     doc["properties"]["contributions"]["items"]["properties"]["rating"]["minimum"] = 1  # rating=0 well-formed rejected
 
 
+def _mut_scope_loosen_digest_pattern(doc):
+    doc["properties"]["declared"]["properties"]["expected_digest"]["pattern"] = "^[0-9a-fA-F]{16}$"  # uppercase INVALID_ENCODING would pass
+
+
+def _mut_scope_loosen_expected_count(doc):
+    doc["properties"]["declared"]["properties"]["expected_count"]["minimum"] = -1  # negative expected_count INVALID_ENCODING would pass
+
+
 SELFTEST_CASES = [
     # (name, mutator(base) or None for baseline, expect_findings)
     ("baseline-clean", None, False),
@@ -909,6 +917,9 @@ SELFTEST_CASES = [
     # regression (P11-diversity-confidence): schema bounds guard repeat_k >= 2 and zero/unfavorable rating eligibility
     ("diversity-repeat-k-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_loosen_repeat_k), True),
     ("diversity-zero-rating-tightened", lambda b: _mutate_json(b, "spec/schemas/profiles/P11-diversity-confidence.input.schema.json", _mut_div_tighten_rating_min), True),
+    # regression (P13-claim-scope): schema bounds guard lowercase 16-hex expected_digest and non-negative expected_count
+    ("claim-scope-digest-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/P13-claim-scope.input.schema.json", _mut_scope_loosen_digest_pattern), True),
+    ("claim-scope-count-loosened", lambda b: _mutate_json(b, "spec/schemas/profiles/P13-claim-scope.input.schema.json", _mut_scope_loosen_expected_count), True),
 ]
 
 

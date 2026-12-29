@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/profiles/P13-claim-scope.input.schema.json",
+  "title": "P13-claim-scope mock input (fixture-level; noncryptographic claim-scope integrity gate)",
+  "description": "Well-formed shape of tests/fixtures/claim-scope/*. PROVISIONAL noncryptographic gate (spec/claim-scope-integrity.md, ADR-0008 #3, spec/protocol.md §4). Enforces closed scope fields, native provenance, domain/policy/epoch/issuer binding, unique one-use authorization references, and declared count/mock-digest metadata without claiming cryptographic set completeness (all-pass returns CONTINUE, never VALID; D1/OD-C9 open).",
+  "x-status": "PROVISIONAL",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "declared",
+    "contributions"
+  ],
+  "properties": {
+    "declared": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain_id",
+        "policy_id",
+        "epoch_id",
+        "accepted_issuers",
+        "expected_count",
+        "expected_digest"
+      ],
+      "properties": {
+        "domain_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policy_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "epoch_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "accepted_issuers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expected_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "expected_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        }
+      }
+    },
+    "contributions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "domain_id",
+          "policy_id",
+          "epoch_id",
+          "issuer_id",
+          "auth_ref",
+          "provenance",
+          "contribution_digest"
+        ],
+        "properties": {
+          "domain_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "policy_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "epoch_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issuer_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "auth_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "native",
+              "imported",
+              "legacy",
+              "external",
+              "wrapped"
+            ]
+          },
+          "contribution_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16,64}$"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "fixture_version": "0.2",
+  "fixture_id": "scope-precedence-policy-before-dup-and-aggregate",
+  "profile": "P13-claim-scope",
+  "kind": "claim-scope-mock",
+  "input": {
+    "declared": {
+      "domain_id": "marketplace.trade",
+      "policy_id": "policy-r0-v0",
+      "epoch_id": "epoch-2026-12",
+      "accepted_issuers": [
+        "issuer-a",
+        "issuer-b"
+      ],
+      "expected_count": 99,
+      "expected_digest": "0000000000000000"
+    },
+    "contributions": [
+      {
+        "domain_id": "marketplace.trade",
+        "policy_id": "policy-r0-v0",
+        "epoch_id": "wrong-epoch",
+        "issuer_id": "issuer-a",
+        "auth_ref": "auth-dup",
+        "provenance": "native",
+        "contribution_digest": "1111222233334444"
+      },
+      {
+        "domain_id": "marketplace.trade",
+        "policy_id": "policy-r0-v0",
+        "epoch_id": "epoch-2026-12",
+        "issuer_id": "issuer-a",
+        "auth_ref": "auth-dup",
+        "provenance": "native",
+        "contribution_digest": "5555666677778888"
+      }
+    ]
+  },
+  "expected": {
+    "status": "INVALID",
+    "reason": "POLICY_MISMATCH"
+  },
+  "spec_ref": "spec/claim-scope-integrity.md:56",
+  "notes": "Scope mismatch fails with POLICY_MISMATCH before duplicate auth_ref and count/digest mismatch. PROVISIONAL noncryptographic claim-scope mock (D1/D3/D4/OD-C9 open); CONTINUE is never VALID."
+}

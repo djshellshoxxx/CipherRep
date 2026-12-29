@@ -319,6 +319,27 @@ pub(crate) fn envelope_from_conformance(
                 env.reason = reason.map(|r| r.as_str().to_owned());
             }
         }
+        "P13-claim-scope" => {
+            if status == VerifierStatus::Continue {
+                // Rule 7: CONTINUE never appears in `status`, NEVER `status: VALID`.
+                env.status = None;
+                env.pipeline_gate = Some("CONTINUE".to_owned());
+                env.checks_passed.push("mock_p13_claim_scope".to_owned());
+                env.blocking_decisions = vec!["D1".to_owned(), "D3".to_owned(), "D4".to_owned()];
+                env.gate_pending = vec![
+                    "D1-eligible-set-completeness".to_owned(),
+                    "D3-cryptographic-verification".to_owned(),
+                    "D4-canonical-wire".to_owned(),
+                ];
+                env.disclosures.push(
+                    "PROVISIONAL P13 claim-scope gate CONTINUE only (never VALID); local metadata checksum does not prove cryptographic authenticity or complete-set inclusion (D1/D3/D4/OD-C9 open)."
+                        .to_owned(),
+                );
+            } else {
+                env.status = MockVerifierStatus::from_sdk_non_passing(status);
+                env.reason = reason.map(|r| r.as_str().to_owned());
+            }
+        }
         _ => {
             return Err(RefAppError::InvalidInput(format!(
                 "unsupported fixture profile `{profile}`"
@@ -440,6 +461,26 @@ fn populate_redacted_fixture_summary(doc: &StrictJson, profile: &str, env: &mut 
                     if let Some(val) = pol.get(key).and_then(StrictJson::as_int) {
                         env.summary.insert(key.to_owned(), serde_json::json!(val));
                     }
+                }
+            }
+        }
+        "P13-claim-scope" => {
+            if let Some(arr) = input.get("contributions").and_then(StrictJson::as_array) {
+                env.summary.insert(
+                    "contribution_count".to_owned(),
+                    serde_json::json!(arr.len()),
+                );
+            }
+            if let Some(decl) = input.get("declared") {
+                if let Some(cnt) = decl.get("expected_count").and_then(StrictJson::as_int) {
+                    env.summary
+                        .insert("expected_count".to_owned(), serde_json::json!(cnt));
+                }
+                if let Some(iss) = decl.get("accepted_issuers").and_then(StrictJson::as_array) {
+                    env.summary.insert(
+                        "accepted_issuer_count".to_owned(),
+                        serde_json::json!(iss.len()),
+                    );
                 }
             }
         }

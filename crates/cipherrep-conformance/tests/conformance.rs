@@ -655,3 +655,28 @@ fn metadata_parity_preserves_distinct_unsafe_ints_in_dedupe() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn p13_claim_scope_run_over_checked_in_fixtures_is_clean() {
+    let dir = fixtures_root();
+    let opts = RunOptions {
+        profiles: Some(vec!["P13-claim-scope".to_owned()]),
+    };
+    let report = run(&dir, &opts).unwrap();
+    let expected = profile_dir_count(&dir, "claim-scope");
+    assert!(
+        expected > 0,
+        "no claim-scope fixtures on disk (fail closed)"
+    );
+    assert_eq!(report.checked(), expected);
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
+    for res in report.results() {
+        let v = res.verdict.as_ref().expect("verdict");
+        assert_ne!(
+            v.status,
+            cipherrep_types::Status::Valid,
+            "P13-claim-scope must never emit VALID ({})",
+            res.rel
+        );
+    }
+}

@@ -1,6 +1,6 @@
 # Trust and compartmentalization matrix (PROPOSED)
 
-> **Status:** Planning draft; every rule below is **PROPOSED**. Role set is taken from `spec/protocol.md:13-19` (`spec/trust-model.md:7` asks for trust assumptions per role); `storage providers` and `application operators` are not protocol roles on main and are marked OPTIONAL / UNDECIDED. Software compartments follow [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md). Logical compartments are not isolation boundaries. AI-assisted drafting; not an independent audit.
+> **Status:** Planning draft; every rule below is **PROPOSED**. Role set is taken from `spec/protocol.md:13-19` (`spec/trust-model.md:7` asks for trust assumptions per role); `storage providers` and `application operators` are not protocol roles on main and are marked OPTIONAL / UNDECIDED. Software compartments follow [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md) (merged on `main`; closes `RF-18`). Logical compartments are not isolation boundaries. AI-assisted drafting; not an independent audit.
 
 ## Related
 
@@ -11,7 +11,7 @@
 - [Trust model](../spec/trust-model.md), [threat model](../spec/threat-model.md)
 - [Aggregation integrity](../spec/aggregation-integrity.md), [native issuance policy](../spec/native-issuance-policy.md)
 - [Deployment models](../docs/deployment-models.md), [decision register](../docs/decision-register.md)
-- [Privacy data-visibility diagram](../docs/diagrams/privacy/data-visibility.md)
+- [Privacy data-visibility diagram](../docs/diagrams/privacy/data-visibility.md); engineering standards [CR-SEC-001](../docs/engineering/CR-SEC-001-compartmentalization.md), [CR-ENG-001](../docs/engineering/CR-ENG-001-modular-portability.md), [CR-COM-001](../docs/engineering/CR-COM-001-secure-communications.md)
 
 ## 1. Role matrix
 

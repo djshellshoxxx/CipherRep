@@ -33,8 +33,10 @@ different author, but the rules added in its `strict` mode were written here.
 
 ## Testing limits
 
-The harness fuzzing is seeded black-box input generation. The Go fuzz targets are coverage-guided but
-are not run for a set time by any check. There is no coverage-guided fuzzing of the other three.
+The harness fuzzing is seeded black-box input generation. The Go fuzz targets (`FuzzDecode` and
+`FuzzNotation`) are coverage-guided and run for a 3-second budget each in `experimental-ci`, which is a
+short smoke check rather than long-running fuzzing. There is no coverage-guided fuzzing of the other
+three.
 
 ## Before any promotion
 

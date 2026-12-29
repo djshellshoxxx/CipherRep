@@ -1,0 +1,481 @@
+{
+  "schema_version": "1.0",
+  "updated": "2026-12-28",
+  "baseline_main": "c1b86828f3f6d2a131566e9733c9f040c62540aa",
+  "status": {
+    "maturity": "draft-noncryptographic",
+    "license": "UNLICENSED",
+    "publish": false,
+    "mock_only": true,
+    "crypto": "none"
+  },
+  "workspace": {
+    "manifest": "Cargo.toml",
+    "edition": "2024",
+    "rust_version": "1.97",
+    "layer_map": "crates/layers.json",
+    "toolchain": {
+      "file": "rust-toolchain.toml",
+      "channel": "1.100.1",
+      "profile": "minimal",
+      "components": [
+        "clippy",
+        "rustfmt"
+      ],
+      "targets": [
+        "wasm32-unknown-unknown"
+      ],
+      "wasm_bindgen_cli": "0.2.130"
+    },
+    "crates": [
+      {
+        "name": "cipherrep-types",
+        "layer": "contract",
+        "path": "crates/cipherrep-types",
+        "manifest": "crates/cipherrep-types/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-reputation",
+        "layer": "domain",
+        "path": "crates/cipherrep-reputation",
+        "manifest": "crates/cipherrep-reputation/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [],
+        "dev_external_deps": [
+          "num-bigint"
+        ]
+      },
+      {
+        "name": "cipherrep-verifier",
+        "layer": "domain",
+        "path": "crates/cipherrep-verifier",
+        "manifest": "crates/cipherrep-verifier/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-lifecycle",
+        "layer": "domain",
+        "path": "crates/cipherrep-lifecycle",
+        "manifest": "crates/cipherrep-lifecycle/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-sdk",
+        "layer": "adapter",
+        "path": "crates/cipherrep-sdk",
+        "manifest": "crates/cipherrep-sdk/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [
+          "serde",
+          "serde_json"
+        ],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-ffi",
+        "layer": "composition",
+        "path": "crates/cipherrep-ffi",
+        "manifest": "crates/cipherrep-ffi/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-refapp",
+        "layer": "composition",
+        "path": "crates/cipherrep-refapp",
+        "manifest": "crates/cipherrep-refapp/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [
+          "serde",
+          "serde_json"
+        ],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-wasm",
+        "layer": "composition",
+        "path": "crates/cipherrep-wasm",
+        "manifest": "crates/cipherrep-wasm/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [
+          "serde_json",
+          "wasm-bindgen"
+        ],
+        "dev_external_deps": []
+      },
+      {
+        "name": "cipherrep-conformance",
+        "layer": "tooling",
+        "path": "crates/cipherrep-conformance",
+        "manifest": "crates/cipherrep-conformance/cipherrep.module.json",
+        "qualification": "provisional",
+        "external_deps": [
+          "serde",
+          "serde_json"
+        ],
+        "dev_external_deps": []
+      }
+    ]
+  },
+  "sdks": {
+    "contract": "sdk/contracts/contract.v0.json",
+    "contract_version": "0.2.0",
+    "operations_total": 15,
+    "operations_unblocked": 13,
+    "operations_blocked": 2,
+    "blocked_operations": [
+      "verify_presentation",
+      "validate_credential"
+    ],
+    "error_codes": 22,
+    "targets": [
+      {
+        "id": "rust",
+        "path": "crates/cipherrep-sdk",
+        "manifest": "crates/cipherrep-sdk/cipherrep.module.json",
+        "target_doc": "sdk/contracts/targets/rust.md",
+        "status": "provisional-noncryptographic"
+      },
+      {
+        "id": "c-abi",
+        "path": "sdk/c",
+        "backing_crate": "crates/cipherrep-ffi",
+        "manifest": "sdk/c/cipherrep.module.json",
+        "target_doc": "sdk/contracts/targets/c-abi.md",
+        "status": "provisional-noncryptographic"
+      },
+      {
+        "id": "python",
+        "path": "sdk/python",
+        "manifest": "sdk/python/cipherrep.module.json",
+        "target_doc": "sdk/contracts/targets/python.md",
+        "status": "provisional-noncryptographic"
+      },
+      {
+        "id": "go",
+        "path": "sdk/go/cipherrep",
+        "manifest": "sdk/go/cipherrep/cipherrep.module.json",
+        "target_doc": "sdk/contracts/targets/go.md",
+        "status": "provisional-noncryptographic"
+      },
+      {
+        "id": "wasm-typescript",
+        "path": "sdk/wasm-ts",
+        "backing_crate": "crates/cipherrep-wasm",
+        "manifest": "sdk/wasm-ts/cipherrep.module.json",
+        "target_doc": "sdk/contracts/targets/wasm-typescript.md",
+        "binding_adr": "docs/adr/0011-rust-wasm-binding.md",
+        "status": "provisional-noncryptographic"
+      },
+      {
+        "id": "evm",
+        "path": "sdk/evm",
+        "manifest": null,
+        "target_doc": "sdk/contracts/targets/evm.md",
+        "status": "interface-stub-blocked-D3"
+      }
+    ]
+  },
+  "apps": [
+    {
+      "id": "cipherrep-refapp",
+      "kind": "cli",
+      "path": "crates/cipherrep-refapp",
+      "readme": "crates/cipherrep-refapp/README.md",
+      "status": "stage-rb-mock-noncryptographic"
+    },
+    {
+      "id": "refapp-web",
+      "kind": "local-web-studio",
+      "path": "apps/refapp-web",
+      "readme": "apps/refapp-web/README.md",
+      "binding": "sdk/wasm-ts/src/index.mjs",
+      "status": "stage-rb-mock-noncryptographic"
+    }
+  ],
+  "examples": {
+    "harness": "tools/check_external_consumers.py",
+    "consumers": [
+      {
+        "id": "rust-consumer",
+        "path": "examples/rust-consumer",
+        "entrypoint": "examples/rust-consumer/src/main.rs",
+        "sdk": "cipherrep-sdk"
+      },
+      {
+        "id": "python-consumer",
+        "path": "examples/python-consumer",
+        "entrypoint": "examples/python-consumer/consumer.py",
+        "sdk": "sdk/python"
+      },
+      {
+        "id": "go-consumer",
+        "path": "examples/go-consumer",
+        "entrypoint": "examples/go-consumer/main.go",
+        "sdk": "sdk/go/cipherrep"
+      },
+      {
+        "id": "js-consumer",
+        "path": "examples/js-consumer",
+        "entrypoints": [
+          "examples/js-consumer/consumer.mjs",
+          "examples/js-consumer/installed.mjs"
+        ],
+        "sdk": "sdk/wasm-ts"
+      }
+    ]
+  },
+  "experimental": [
+    {
+      "id": "cipherrep-comms",
+      "path": "experimental/cipherrep-comms",
+      "manifest": "experimental/cipherrep-comms/cipherrep.module.json",
+      "layer": "adapter",
+      "qualification": "experimental-unqualified",
+      "workflow": ".github/workflows/experimental-ci.yml",
+      "isolation_checker": "tools/check_experimental.py",
+      "security_status": "experimental/cipherrep-comms/SECURITY_STATUS.md",
+      "notes": "Isolated CR-COM-001 protocol v1 AEAD, X25519 ratchet, vault, offline queue, opt-in OTP."
+    },
+    {
+      "id": "cipherrep-dcbor",
+      "path": "experimental/cipherrep-dcbor",
+      "manifest": "experimental/cipherrep-dcbor/cipherrep.module.json",
+      "layer": "tooling",
+      "qualification": "experimental-unqualified",
+      "workflow": ".github/workflows/experimental-ci.yml",
+      "isolation_checker": "tools/check_experimental.py",
+      "security_status": "experimental/cipherrep-dcbor/SECURITY_STATUS.md",
+      "notes": "Isolated strict dCBOR comparison across Rust, Python, JS, Go and ciborium oracle; selects no D4 wire format."
+    }
+  ],
+  "conformance": {
+    "total_fixtures": 177,
+    "fixture_schema": "tests/fixtures/schema/fixture-v0.1.schema.json",
+    "profile_schemas_dir": "spec/schemas/profiles",
+    "registries_dir": "spec/schemas/registry",
+    "negative_parser_dir": "tests/negative-parser",
+    "profiles": [
+      {
+        "profile": "R0-arithmetic",
+        "dir": "tests/fixtures/arithmetic",
+        "fixture_count": 22
+      },
+      {
+        "profile": "P06-version-gate",
+        "dir": "tests/fixtures/version-gate",
+        "fixture_count": 24
+      },
+      {
+        "profile": "P02-policy-binding",
+        "dir": "tests/fixtures/policy",
+        "fixture_count": 25
+      },
+      {
+        "profile": "P02-freshness",
+        "dir": "tests/fixtures/freshness",
+        "fixture_count": 24
+      },
+      {
+        "profile": "P05-lifecycle",
+        "dir": "tests/fixtures/lifecycle",
+        "fixture_count": 23
+      },
+      {
+        "profile": "P10-pipeline",
+        "dir": "tests/fixtures/pipeline",
+        "fixture_count": 20
+      },
+      {
+        "profile": "CR-COM-retention",
+        "dir": "tests/fixtures/retention",
+        "fixture_count": 17
+      },
+      {
+        "profile": "P11-diversity-confidence",
+        "dir": "tests/fixtures/diversity",
+        "fixture_count": 22
+      }
+    ],
+    "evaluators": [
+      {
+        "id": "python",
+        "path": "tools/check_fixtures.py"
+      },
+      {
+        "id": "node",
+        "path": "tools/check_fixtures.mjs"
+      },
+      {
+        "id": "rust",
+        "path": "crates/cipherrep-conformance"
+      }
+    ],
+    "comparator": "tools/compare_evaluators.py",
+    "differential_fuzzer": "tools/fuzz_differential.py",
+    "sdk_parity": {
+      "path": "tests/sdk-parity/vectors.json",
+      "format": "cipherrep.sdk-parity.v0",
+      "case_count": 141,
+      "runners": [
+        "rust",
+        "python-ctypes",
+        "go-cgo",
+        "wasm-ts"
+      ]
+    }
+  },
+  "ci_workflows": {
+    "workflows": [
+      {
+        "name": "docs-validation",
+        "path": ".github/workflows/docs-validation.yml",
+        "path_filtered": false,
+        "jobs": [
+          "validate",
+          "schemas"
+        ]
+      },
+      {
+        "name": "rust-ci",
+        "path": ".github/workflows/rust-ci.yml",
+        "path_filtered": true,
+        "jobs": [
+          "rust",
+          "cross-eval",
+          "wasm-browser",
+          "native-sdks"
+        ]
+      },
+      {
+        "name": "experimental-ci",
+        "path": ".github/workflows/experimental-ci.yml",
+        "path_filtered": true,
+        "jobs": [
+          "experimental-comms",
+          "experimental-dcbor"
+        ]
+      }
+    ],
+    "key_tools": [
+      "tools/validate_docs.py",
+      "tools/validate_schemas.py",
+      "tools/validate_manifests.py",
+      "tools/validate_sdk_contracts.py",
+      "tools/check_contract_parity.py",
+      "tools/check_ffi_header.py",
+      "tools/check_abi_symbols.py",
+      "tools/check_module_boundaries.py",
+      "tools/check_isolated_modules.py",
+      "tools/check_external_consumers.py",
+      "tools/check_experimental.py",
+      "tools/check_licenses.py",
+      "tools/check_mermaid.py",
+      "tools/check_refapp_scenarios.py",
+      "tools/check_workflows.py",
+      "tools/check_fixtures.py",
+      "tools/check_fixtures.mjs",
+      "tools/selftest_evaluators.py",
+      "tools/compare_evaluators.py",
+      "tools/fuzz_differential.py",
+      "tools/build_wasm.py",
+      "tools/install_native.py",
+      "tools/package_rust_sdk.py"
+    ]
+  },
+  "owner_gates": {
+    "decision_gates": {
+      "D1": {
+        "topic": "Canonical eligible-set completeness",
+        "status": "OPEN",
+        "source": "PLAN.md#decision-gates"
+      },
+      "D2": {
+        "topic": "Trust and deployment model",
+        "status": "OPEN",
+        "source": "PLAN.md#decision-gates"
+      },
+      "D3": {
+        "topic": "Cryptographic suite selection",
+        "status": "OPEN",
+        "source": "PLAN.md#decision-gates"
+      },
+      "D4": {
+        "topic": "Canonical wire encoding",
+        "status": "OPEN",
+        "source": "PLAN.md#decision-gates"
+      },
+      "D5": {
+        "topic": "Privacy, freshness and revocation policy",
+        "status": "OPEN",
+        "source": "PLAN.md#decision-gates"
+      }
+    },
+    "license": {
+      "current": "UNLICENSED",
+      "publish": false,
+      "status": "OPEN"
+    },
+    "adr_0010": {
+      "path": "docs/adr/0010-rust-workspace-crate-layout.md",
+      "status": "PROPOSED",
+      "note": "Narrow WASM binding exception accepted in docs/adr/0011-rust-wasm-binding.md only."
+    },
+    "b15": {
+      "topic": "Snapshot and presentation lifecycle state machines",
+      "status": "OPEN",
+      "source": "spec/schemas/registry/state-machines.v0.json"
+    },
+    "owner_decision_register": "docs/owner-decisions.md",
+    "gate_status_record": "docs/engineering/cr-eng-001-gate-status.md"
+  },
+  "branch_hygiene": {
+    "safe_to_prune": {
+      "count": 33,
+      "criterion": "zero commits ahead of main (merged ancestors, including dot/duetscan-tooling-identity-imports-20261228 merged in PR #44 at c1b86828)",
+      "note": "Summary only; remote branch deletion requires owner authorization."
+    },
+    "retained": [
+      {
+        "ref": "agy/core-protocol-r1",
+        "head": "ba0cd62b6ff27e2aabcf2c525d247ff97cd33f97",
+        "pr": null,
+        "status": "retained-active-claim",
+        "claimed_paths": [
+          "P13 claim-scope",
+          "traceability",
+          "experimental/cipherrep-attest",
+          "experimental/cipherrep-translog"
+        ],
+        "note": "Reconcile with current main before editing claimed paths."
+      },
+      {
+        "ref": "nodata/project-thread-wdzfxp",
+        "pr": 31,
+        "status": "draft",
+        "note": "Standing scan list; keep draft and revalidate each report against current source."
+      },
+      {
+        "ref": "dot/duetscan-wasm-init-config-20261228",
+        "pr": 43,
+        "status": "CLOSED (HOLD, unmerged)",
+        "note": "PR #43 is CLOSED (HOLD, unmerged); branch retained on hold pending review and reconciliation."
+      }
+    ]
+  },
+  "archival_paths": [
+    "docs/history/",
+    "docs/engineering/evidence/",
+    "security/audit-wave2-report.md",
+    "security/audit-wave4-report.md",
+    "docs/research/crypto/"
+  ]
+}

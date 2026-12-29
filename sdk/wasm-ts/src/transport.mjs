@@ -54,8 +54,13 @@ function isSafeInt(x) {
   return typeof x === "number" && Number.isInteger(x) && x >= MIN_SAFE_INT && x <= MAX_SAFE_INT;
 }
 
-function utf8ByteLengthStrict(str) {
+function inspectUtf8String(str, maxBytes = null) {
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte (surrogate pairs: 2 units -> 4 bytes).
+  if (maxBytes !== null && str.length > maxBytes) {
+    return { overLimit: true, loneSurrogate: false, byteLength: str.length };
+  }
   let bytes = 0;
+  let loneSurrogate = false;
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i);
     if (code <= 0x7f) {
@@ -63,35 +68,47 @@ function utf8ByteLengthStrict(str) {
     } else if (code <= 0x7ff) {
       bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 >= str.length) return -1;
-      const next = str.charCodeAt(i + 1);
-      if (next < 0xdc00 || next > 0xdfff) return -1;
-      bytes += 4;
-      i++;
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+        } else {
+          loneSurrogate = true;
+          bytes += 3;
+        }
+      } else {
+        loneSurrogate = true;
+        bytes += 3;
+      }
     } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return -1;
+      loneSurrogate = true;
+      bytes += 3;
     } else {
       bytes += 3;
     }
+    if (maxBytes !== null && bytes > maxBytes) {
+      return { overLimit: true, loneSurrogate, byteLength: bytes };
+    }
   }
-  return bytes;
+  return { overLimit: false, loneSurrogate, byteLength: bytes };
 }
 
 function hasLoneSurrogate(str) {
-  return utf8ByteLengthStrict(str) < 0;
+  return inspectUtf8String(str).loneSurrogate;
 }
 
-export function decodeUtf8Strict(input, maxBytes = null) {
+export function decodeUtf8Strict(input, maxBytes = null, { allowBom = false } = {}) {
   if (typeof input === "string") {
-    if (input.startsWith("\uFEFF")) {
-      throw sdkError("INVALID_ENCODING", "UTF-8 BOM is not permitted in strict I-JSON");
+    const { overLimit, loneSurrogate, byteLength } = inspectUtf8String(input, maxBytes);
+    if (overLimit) {
+      throw sdkError("INVALID_INPUT", "input exceeds configured maxInputBytes");
     }
-    const byteLength = utf8ByteLengthStrict(input);
-    if (byteLength < 0) {
+    if (loneSurrogate) {
       throw sdkError("INVALID_ENCODING", "lone UTF-16 surrogate is not permitted in I-JSON");
     }
-    if (maxBytes !== null && byteLength > maxBytes) {
-      throw sdkError("INVALID_INPUT", "input exceeds configured maxInputBytes");
+    if (!allowBom && input.startsWith("\uFEFF")) {
+      throw sdkError("INVALID_ENCODING", "UTF-8 BOM is not permitted in strict I-JSON");
     }
     return { text: input, byteLength };
   }
@@ -105,7 +122,7 @@ export function decodeUtf8Strict(input, maxBytes = null) {
     } catch {
       throw sdkError("INVALID_ENCODING", "input is not valid UTF-8");
     }
-    if (text.startsWith("\uFEFF")) {
+    if (!allowBom && text.startsWith("\uFEFF")) {
       throw sdkError("INVALID_ENCODING", "UTF-8 BOM is not permitted in strict I-JSON");
     }
     return { text, byteLength: input.byteLength };

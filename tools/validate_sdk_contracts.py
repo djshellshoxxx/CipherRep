@@ -26,12 +26,28 @@ Exit status is 1 on any finding (fail closed). Use --root DIR to validate a copy
 mutation tests. Contains no cryptographic code.
 """
 import argparse
-import json
+import importlib.util
 import re
 import sys
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_common():
+    spec = importlib.util.spec_from_file_location(
+        "_cipherrep_tools_common", Path(__file__).resolve().parent / "_common.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_common = _load_common()
+_no_duplicate_keys = _common._no_duplicate_keys
+load_json = _common.load_json_strict
+load_json_strict = _common.load_json_strict
+
 CONTRACT_REL = "sdk/contracts/contract.v0.json"
 SCHEMA_REL = "sdk/contracts/contract.v0.schema.json"
 README_REL = "sdk/contracts/README.md"
@@ -99,27 +115,6 @@ _TYPE_CHECKS = {
     "boolean": lambda v: isinstance(v, bool),
     "null": lambda v: v is None,
 }
-
-
-def _no_duplicate_keys(pairs):
-    keys = [k for k, _ in pairs]
-    dups = sorted({k for k in keys if keys.count(k) > 1})
-    if dups:
-        raise ValueError("duplicate JSON keys: " + ", ".join(dups))
-    return dict(pairs)
-
-
-def load_json(path, rel, findings):
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        findings.append(f"{rel}: unreadable: {exc}")
-        return None
-    try:
-        return json.loads(text, object_pairs_hook=_no_duplicate_keys)
-    except ValueError as exc:
-        findings.append(f"{rel}: invalid JSON: {exc}")
-        return None
 
 
 def spec_reason_codes(text):

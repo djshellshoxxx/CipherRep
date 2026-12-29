@@ -214,13 +214,17 @@ jobs:
         run: |
           python3 -I tools/check_abi_symbols.py --lib target/debug/libcipherrep_ffi.so
           python3 -I tools/test_check_abi_symbols.py
-      - name: Compile and run C11 ABI harness (standard + ASan/UBSan)
+      - name: Compile and run C11 ABI and shared parity harnesses (standard + ASan/UBSan)
         run: |
           gcc --version
           gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi"
           "$RUNNER_TEMP/test_c_abi"
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g -Isdk/c sdk/c/test_c_abi.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_abi_asan"
           "$RUNNER_TEMP/test_c_abi_asan"
+          gcc -std=c11 -Wall -Wextra -Werror -Isdk/c sdk/c/test_c_parity.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_parity"
+          "$RUNNER_TEMP/test_c_parity"
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g -Isdk/c sdk/c/test_c_parity.c -Ltarget/debug -lcipherrep_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/test_c_parity_asan"
+          "$RUNNER_TEMP/test_c_parity_asan"
       - name: Python SDK unit and 177-fixture conformance tests
         run: |
           CIPHERREP_FFI_LIB="$PWD/target/debug/libcipherrep_ffi.so" python3 -I -m unittest discover -s sdk/python/cipherrep -v

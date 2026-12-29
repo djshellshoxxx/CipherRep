@@ -1022,4 +1022,74 @@ describe("binding decode limits", () => {
     policyHost.free();
     handle.free();
   });
+
+  it("enforces maxInputBytes before BOM and lone-surrogate checks on string payloads", () => {
+    const tiny = limited(20, 4);
+    const invalidEncoding = (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING";
+    try {
+      // Fast-path (UTF-16 length > maxInputBytes) and multibyte (UTF-16 length <= maxInputBytes, UTF-8 > maxInputBytes)
+      for (const oversized of [
+        "\uFEFF" + "a".repeat(25),
+        "\uFEFF" + "€".repeat(7),
+        "\uD800" + "a".repeat(25),
+        "a".repeat(25) + "\uD800",
+        "\uD800" + "€".repeat(7),
+        "€".repeat(7) + "\uD800",
+      ]) {
+        assert.throws(() => loadPolicy(tiny, oversized), invalidInput);
+        assert.throws(() => conformanceRun(tiny, "R0-arithmetic", oversized), invalidInput);
+      }
+      // Within maxInputBytes, BOM and lone surrogates still fail with INVALID_ENCODING.
+      assert.throws(() => loadPolicy(tiny, "\uFEFF{}"), invalidEncoding);
+      assert.throws(() => loadPolicy(tiny, '{"a":"\uD800"}'), invalidEncoding);
+    } finally {
+      tiny.free();
+    }
+  });
+
+  it("matches Rust profile limit and BOM precedence in conformanceRun", () => {
+    const handle = init(DEFAULT_CONFIG);
+    const tiny = limited(16, 4);
+    const invalidEncoding = (e) => e instanceof CipherRepError && e.code === "INVALID_ENCODING";
+    const unavailable = (e) => e instanceof CipherRepError && e.code === "CAPABILITY_UNAVAILABLE";
+    const withProfile = JSON.stringify({
+      fixture_id: "bom-prof-mismatch",
+      profile: "R0-arithmetic",
+      input: { ratings: [90], threshold: 80, minimum_count: 1 },
+    });
+    const withoutProfile = JSON.stringify({
+      fixture_id: "bom-prof-unknown",
+      input: { ratings: [90], threshold: 80, minimum_count: 1 },
+    });
+    try {
+      // Oversized profile (including BOM/surrogate/multibyte) fails with INVALID_INPUT.
+      for (const bigProfile of [
+        "x".repeat(17),
+        "\uFEFF" + "x".repeat(14),
+        "\uD800" + "x".repeat(14),
+        "€".repeat(6),
+      ]) {
+        assert.throws(() => conformanceRun(tiny, bigProfile, "{}"), invalidInput);
+      }
+      // Valid UTF-8 profile starting with BOM reaches Rust profile matching/lookup.
+      assert.throws(() => conformanceRun(handle, "\uFEFFR0-arithmetic", withProfile), invalidInput);
+      assert.throws(() => conformanceRun(handle, "\uFEFFR0-arithmetic", withoutProfile), unavailable);
+      // Lone surrogate within byte budget still fails closed with INVALID_ENCODING.
+      assert.throws(() => conformanceRun(handle, "R0-\uD800", withProfile), invalidEncoding);
+    } finally {
+      tiny.free();
+      handle.free();
+    }
+  });
+
+  it("rejects array claims as INVALID_INPUT in negotiateVersionClaim", () => {
+    const handle = init(DEFAULT_CONFIG);
+    try {
+      for (const bad of [[], [1, 0], null, undefined, "1.0", 42]) {
+        assert.throws(() => negotiateVersionClaim(handle, bad), invalidInput);
+      }
+    } finally {
+      handle.free();
+    }
+  });
 });

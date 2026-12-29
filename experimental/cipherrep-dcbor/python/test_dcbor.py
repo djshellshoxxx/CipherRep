@@ -43,10 +43,12 @@ MEMBERS = {  # op: (required members, optional members), besides id, source and 
 }
 
 
-def load_vectors():
-    """Return [(limits, case)] of every vector file, after checking its shape."""
-    out = []
-    for name in gen.FILES:
+def load_vectors(names=None):
+    """Return [(limits, case)] of the named vector files (default: all *.json), after checking shape."""
+    if names is None:
+        names = sorted(path.name for path in VECTORS.glob("*.json"))
+    out, seen = [], set()
+    for name in names:
         doc = json.loads((VECTORS / name).read_text(encoding="ascii"))
         if set(doc) != {"format", "status", "limits", "cases"} or doc["format"] != gen.FORMAT:
             raise ValueError(f"{name}: unexpected members or format")
@@ -56,6 +58,9 @@ def load_vectors():
             if not required <= members <= required | optional or ("error" in case) != (
                     "offset" in case or case["op"] == "encode-error"):
                 raise ValueError(f"{name}: {case['id']}: unexpected members {sorted(members)}")
+            if case["id"] in seen:
+                raise ValueError(f"{name}: duplicate case id {case['id']}")
+            seen.add(case["id"])
             out.append((dcbor.Limits(**doc["limits"]), case))
     return out
 
@@ -196,6 +201,12 @@ class VectorTests(unittest.TestCase):
         ops = [case["op"] for _, case in self.vectors if case["id"].startswith("rfc8949-a/")]
         self.assertEqual((ops.count("roundtrip"), ops.count("decode-error"), len(ops)), (37, 44, 81))
         self.assertEqual(sum(case["id"].startswith("rfc8949-f1/") for _, case in self.vectors), 94)
+        synthetic_doc = json.loads((VECTORS / "synthetic-records.json").read_text(encoding="ascii"))
+        synthetic_loaded = sum(
+            case["id"].startswith(("exp-seed-", "exp-text/")) for _, case in self.vectors
+        )
+        self.assertEqual(synthetic_loaded, len(synthetic_doc["cases"]))
+        self.assertGreater(synthetic_loaded, 0)
 
     def test_every_code_has_a_vector(self):
         decode = {case["error"] for _, case in self.vectors if case["op"] == "decode-error"}
@@ -253,7 +264,7 @@ class GeneratorTests(unittest.TestCase):
         lines = (VECTORS / "cases.tsv").read_text(encoding="ascii").splitlines()
         self.assertEqual(lines[0], "# cipherrep.exp.dcbor.cases.v0")
         rows = [dict(zip(gen.CASES_COLUMNS, line.split("\t"), strict=True)) for line in lines[2:]]
-        vectors = load_vectors()
+        vectors = load_vectors(gen.FILES)
         self.assertEqual(len(rows), len(vectors))
         for row, (limits, case) in zip(rows, vectors):
             self.assertEqual(row["limits"], ",".join(str(getattr(limits, name)) for name in gen.LIMIT_NAMES))
@@ -335,8 +346,26 @@ class EncodeTests(unittest.TestCase):
             self.assertEqual(outcome(lambda: dcbor.encode(value, LIMITS)), ("INVALID_UTF8", None))
 
     def test_types(self):
-        for value in (1.0, {1: 2}, {1}, bytearray(b""), object(), (0, 1.0), dcbor.Map(((1.0, 0),))):
-            self.assertEqual(outcome(lambda: dcbor.encode(value, LIMITS)), ("UNSUPPORTED_TYPE", None))
+        for value in (
+                1.0, {1: 2}, {1}, bytearray(b""), object(), (0, 1.0),
+                dcbor.Map(((1.0, 0),)),
+                dcbor.Map(((1,),)),
+                dcbor.Map(((1, 2, 3),)),
+                dcbor.Map((1,)),
+                dcbor.Map(("ab",)),
+                dcbor.Map((b"ab",)),
+                dcbor.Map(None),
+                dcbor.Map("not-a-seq"),
+                dcbor.Map(((dcbor.Map("not-a-seq"), 0),)),
+                dcbor.Map(((dcbor.Map(None), 0),)),
+        ):
+            self.assertEqual(outcome(lambda: dcbor.encode(value, LIMITS)), ("UNSUPPORTED_TYPE", None), repr(value))
+        for forbidden_key in (dcbor.Map(()), dcbor.Map(((1,),))):
+            self.assertEqual(
+                outcome(lambda: dcbor.encode(dcbor.Map(((forbidden_key, 0),)), LIMITS)),
+                ("KEY_TYPE_FORBIDDEN", None),
+                repr(forbidden_key),
+            )
 
     def test_limits_are_required_and_bounded(self):
         with self.assertRaises(TypeError):

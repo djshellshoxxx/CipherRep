@@ -46,6 +46,8 @@ Icons are **generic visual cues**, not claims of a specific UI, algorithm, trust
 - [Data visibility by role](diagrams/privacy/data-visibility.md)
 - [Multi-issuer reputation](diagrams/privacy/multi-issuer-reputation.md)
 - [Conventional versus private reputation](diagrams/privacy/disclosure-comparison.md)
+- [Relationship diversity confidence](diagrams/privacy/relationship-diversity-confidence.md)
+- [Relationship pattern comparison](diagrams/privacy/relationship-patterns.md)
 
 ### development
 - [Cross-language conformance workflow](diagrams/development/conformance-workflow.md)

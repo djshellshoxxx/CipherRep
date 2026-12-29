@@ -368,6 +368,174 @@ def check_cross_evaluator_parity_regressions():
         print(f"PASS: python and node agree on all {len(cases)} AUD-010/P11 parity regression cases")
 
 
+def check_metadata_and_crash_safety_parity():
+    """Verify both Python and Node normal modes catch schema, provenance, metadata, dedupe, and crash hazards."""
+    import json
+
+    base_r0 = {
+        "fixture_version": "0.2",
+        "spec_ref": "spec/reputation-arithmetic-v0.md:1-5",
+        "fixture_id": "ok-r0",
+        "profile": "R0-arithmetic",
+        "kind": "arithmetic-mock",
+        "input": {"ratings": [90, 90], "threshold": 90, "minimum_count": 2},
+        "expected": {"status": "VALID"},
+    }
+
+    # Control: valid 0.2 fixture passes cleanly in both Python and Node normal modes.
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "ok-r0.json").write_text(json.dumps(base_r0), encoding="utf-8")
+        for tool in TOOLS:
+            if tool == "node" and NODE is None:
+                continue
+            r = run(tool, ["--fixtures", d])
+            if r.returncode != 0 or "; 0 finding(s)" not in r.stdout:
+                fail(f"{tool} normal mode rejected valid 0.2 control: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+                return
+
+    cases = [
+        ("non-object-root-array", {"bad.json": "[1, 2, 3]\n"}, "expected object"),
+        ("non-object-root-null", {"bad.json": "null\n"}, "expected object"),
+        (
+            "missing-expected",
+            {
+                "missing-expected.json": json.dumps({
+                    "fixture_version": "0.1",
+                    "fixture_id": "missing-expected",
+                    "profile": "R0-arithmetic",
+                    "kind": "arithmetic-mock",
+                    "input": {"ratings": [90, 90], "threshold": 90, "minimum_count": 2},
+                }),
+            },
+            "missing required expected",
+        ),
+        (
+            "v02-missing-spec-ref",
+            {
+                "no-ref.json": json.dumps({
+                    k: v for k, v in {**base_r0, "fixture_id": "no-ref"}.items() if k != "spec_ref"
+                }),
+            },
+            "spec_ref",
+        ),
+        (
+            "bad-spec-ref-missing-file",
+            {
+                "bad-ref.json": json.dumps({
+                    **base_r0,
+                    "fixture_id": "bad-ref",
+                    "spec_ref": "spec/no-such-spec.md:1-2",
+                }),
+            },
+            "existing line range",
+        ),
+        (
+            "bad-spec-ref-oob-line",
+            {
+                "oob-ref.json": json.dumps({
+                    **base_r0,
+                    "fixture_id": "oob-ref",
+                    "spec_ref": "spec/reputation-arithmetic-v0.md:1-999999",
+                }),
+            },
+            "existing line range",
+        ),
+        (
+            "fixture-id-filename-mismatch",
+            {"wrong-name.json": json.dumps(base_r0)},
+            "does not match file name",
+        ),
+        (
+            "duplicate-fixture-content",
+            {
+                "dup-a.json": json.dumps({**base_r0, "fixture_id": "dup-a"}),
+                "dup-b.json": json.dumps({**base_r0, "fixture_id": "dup-b"}),
+            },
+            "duplicates",
+        ),
+        (
+            "bad-reason-status-coupling",
+            {
+                "bad-coupling.json": json.dumps({
+                    "fixture_version": "0.2",
+                    "spec_ref": "spec/versioning-and-compatibility.md:1-5",
+                    "fixture_id": "bad-coupling",
+                    "profile": "P06-version-gate",
+                    "kind": "version-gate-mock",
+                    "input": {
+                        "local": {"major": 1, "known_critical": []},
+                        "message": {"major": 2, "minor": 0, "critical": []},
+                    },
+                    "expected": {"status": "INVALID", "reason": "UNSUPPORTED_VERSION"},
+                }),
+            },
+            "requires status UNSUPPORTED",
+        ),
+        (
+            "valid-with-reason",
+            {
+                "valid-reason.json": json.dumps({
+                    **base_r0,
+                    "fixture_id": "valid-reason",
+                    "expected": {"status": "VALID", "reason": "POLICY_MISMATCH"},
+                }),
+            },
+            "must not carry a reason",
+        ),
+        (
+            "non-r0-valid-forbidden",
+            {
+                "gate-valid.json": json.dumps({
+                    "fixture_version": "0.2",
+                    "spec_ref": "spec/versioning-and-compatibility.md:1-5",
+                    "fixture_id": "gate-valid",
+                    "profile": "P06-version-gate",
+                    "kind": "version-gate-mock",
+                    "input": {
+                        "local": {"major": 1, "known_critical": []},
+                        "message": {"major": 1, "minor": 0, "critical": []},
+                    },
+                    "expected": {"status": "VALID"},
+                }),
+            },
+            "must never expect VALID",
+        ),
+        (
+            "kind-profile-mismatch",
+            {
+                "kind-mismatch.json": json.dumps({
+                    **base_r0,
+                    "fixture_id": "kind-mismatch",
+                    "kind": "version-gate-mock",
+                }),
+            },
+            "kind does not match profile",
+        ),
+    ]
+
+    for label, files, needle in cases:
+        with tempfile.TemporaryDirectory() as d:
+            for fname, body in files.items():
+                (Path(d) / fname).write_text(body, encoding="utf-8")
+            for tool in TOOLS:
+                if tool == "node" and NODE is None:
+                    continue
+                r = run(tool, ["--fixtures", d])
+                ok = (
+                    r.returncode == 1
+                    and needle in r.stdout
+                    and "TypeError" not in r.stderr
+                    and "Traceback" not in r.stderr
+                )
+                if ok:
+                    print(f"PASS: {tool} normal mode catches {label}")
+                else:
+                    fail(
+                        f"{tool} normal mode did not cleanly catch {label} (want {needle!r}): "
+                        f"rc={r.returncode} out={r.stdout!r} err={r.stderr[-300:]!r}"
+                    )
+
+
 def main():
     check_negative()
     check_generated_negative()
@@ -375,6 +543,7 @@ def main():
     check_pipeline_non_overclaim()
     check_diversity_non_overclaim()
     check_cross_evaluator_parity_regressions()
+    check_metadata_and_crash_safety_parity()
     check_full_run()
     print(f"selftest_evaluators: {len(failures)} failure(s)")
     return 1 if failures else 0

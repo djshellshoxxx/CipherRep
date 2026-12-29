@@ -543,16 +543,19 @@ KIND_FOR_PROFILE = {
 
 
 def check_schema(doc, schema, where, errors):
-    """Minimal validator covering the keywords used by our schema."""
-    if "const" in schema and doc != schema["const"]:
-        errors.append(f"{where}: expected {schema['const']!r}")
-    if "enum" in schema and doc not in schema["enum"]:
-        errors.append(f"{where}: {doc!r} not in {schema['enum']}")
+    """Minimal validator covering the keywords used by our schema (including if/then/else)."""
     t = schema.get("type")
-    if t == "object":
-        if not isinstance(doc, dict):
-            errors.append(f"{where}: expected object")
-            return
+    if t == "object" and not isinstance(doc, dict):
+        errors.append(f"{where}: expected object")
+        return
+    if t == "string" and not isinstance(doc, str):
+        errors.append(f"{where}: expected string")
+        return
+    if "const" in schema and (doc != schema["const"] or type(doc) is not type(schema["const"])):
+        errors.append(f"{where}: expected {schema['const']!r}")
+    if "enum" in schema and not any(doc == item and type(doc) is type(item) for item in schema["enum"]):
+        errors.append(f"{where}: {doc!r} not in {schema['enum']}")
+    if isinstance(doc, dict):
         props = schema.get("properties", {})
         for k in schema.get("required", []):
             if k not in doc:
@@ -564,11 +567,17 @@ def check_schema(doc, schema, where, errors):
         for k, sub in props.items():
             if k in doc:
                 check_schema(doc[k], sub, f"{where}.{k}", errors)
-    elif t == "string":
-        if not isinstance(doc, str):
-            errors.append(f"{where}: expected string")
-        elif "pattern" in schema and not re.search(schema["pattern"], doc):
+    elif isinstance(doc, str):
+        if "pattern" in schema and not re.search(schema["pattern"], doc):
             errors.append(f"{where}: does not match {schema['pattern']}")
+    if "if" in schema:
+        branch_errors = []
+        check_schema(doc, schema["if"], where, branch_errors)
+        if not branch_errors:
+            if "then" in schema:
+                check_schema(doc, schema["then"], where, errors)
+        elif "else" in schema:
+            check_schema(doc, schema["else"], where, errors)
 
 
 def parse_only(files):
@@ -637,22 +646,30 @@ def list_fixtures(base):
 def main(argv):
     if "--parse-only" in argv:
         return parse_only([a for a in argv if a != "--parse-only"])
+    base = FIXTURES
+    if "--fixtures" in argv:
+        i = argv.index("--fixtures")
+        if i + 1 >= len(argv):
+            print("usage: check_fixtures.py [--list] [--fixtures DIR]", file=sys.stderr)
+            return 2
+        base = Path(argv[i + 1])
     if "--list" in argv:
-        base = FIXTURES
-        if "--fixtures" in argv:
-            i = argv.index("--fixtures")
-            if i + 1 >= len(argv):
-                print("usage: check_fixtures.py --list [--fixtures DIR]", file=sys.stderr)
-                return 2
-            base = Path(argv[i + 1])
         return list_fixtures(base)
+    if not base.is_dir():
+        print(f"check_fixtures.py: --fixtures is not a directory: {base}", file=sys.stderr)
+        return 2
     errors = []
     schema = load_strict(SCHEMA.read_bytes())
     seen = {}
     dedupe = {}
-    paths = sorted(p for p in FIXTURES.rglob("*.json") if p != SCHEMA)
+    schema_rel = (Path("schema") / SCHEMA.name).as_posix()
+    paths = sorted(
+        (p for p in base.rglob("*.json") if p.relative_to(base).as_posix() != schema_rel),
+        key=lambda p: p.relative_to(base).as_posix(),
+    )
     for p in paths:
-        rel = p.relative_to(ROOT)
+        p_res = p.resolve()
+        rel = p_res.relative_to(ROOT) if p_res.is_relative_to(ROOT) else p.relative_to(base)
         try:
             doc = load_strict(p.read_bytes())
         except ValueError as e:
@@ -671,15 +688,10 @@ def main(argv):
         if KIND_FOR_PROFILE[doc["profile"]] != doc["kind"]:
             errors.append(f"{rel}: kind does not match profile")
             continue
-        if doc["expected"]["status"] == "CONTINUE" and doc["kind"] not in (
-            "version-gate-mock", "lifecycle-mock", "policy-binding-mock",
-            "freshness-mock", "pipeline-mock", "retention-mock", "diversity-mock",
-        ):
+        if doc["expected"]["status"] == "CONTINUE" and doc["profile"] == "R0-arithmetic":
             errors.append(f"{rel}: CONTINUE only allowed for gate-style mock fixtures")
-        if doc["expected"]["status"] == "VALID" and doc["kind"] in (
-            "pipeline-mock", "retention-mock", "diversity-mock",
-        ):
-            errors.append(f"{rel}: {doc['kind']} must never expect VALID (noncryptographic gate pipeline uses CONTINUE)")
+        if doc["expected"]["status"] == "VALID" and doc["profile"] != "R0-arithmetic":
+            errors.append(f"{rel}: {doc['kind']} must never expect VALID (noncryptographic gate profiles use CONTINUE)")
         res = EVALUATORS[doc["profile"]](doc["input"])
         status, reason = res[0], res[1]
         final = res[2] if len(res) > 2 else None

@@ -1,17 +1,20 @@
 #!/usr/bin/env node
-// P08/P06 second, independent evaluator (Node, no dependencies). NONCRYPTOGRAPHIC.
-// Re-implements the R0 arithmetic and P06 version-gate mocks from the specs and compares
-// to each fixture's expected result, to show cross-language agreement. Schema validation is
-// done by tools/check_fixtures.py. Fails closed.
+// Independent Node conformance evaluator (no external dependencies). NONCRYPTOGRAPHIC.
+// Re-implements all 8 mock profiles (R0-arithmetic, P06-version-gate, P05-lifecycle,
+// P02-policy-binding, P02-freshness, P10-pipeline, CR-COM-retention, P11-diversity-confidence)
+// from the specs and validates fixture schema (including Draft 2020-12 if/then for 0.2 spec_ref),
+// spec_ref file/line bounds, REASON_STATUS coupling, fixture_id/filename uniqueness, non-R0 VALID
+// prohibition, and duplicate-fixture detection. Fails closed.
 // Strict parsing (PROVISIONAL, see tests/README.md) is a hand-written parser, not JSON.parse, so
 // duplicate keys and integers beyond 2^53-1 are rejected before any precision is lost.
 // Run with --parse-only FILE... to apply only the parse gate (used by tools/selftest_evaluators.py).
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, dirname, resolve, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = join(root, "tests", "fixtures");
+const schemaPath = join(fixtures, "schema", "fixture-v0.1.schema.json");
 const isInt = (x) => typeof x === "number" && Number.isInteger(x);
 const SAFE_MAX = 2 ** 53 - 1;
 // Invalid UTF-8 is INVALID JSON (PROVISIONAL). fatal decoding; BOM kept as a character so it is rejected by the parser.
@@ -466,6 +469,129 @@ const evaluators = {
   "P11-diversity-confidence": diversity,
 };
 
+const KIND_FOR_PROFILE = {
+  "R0-arithmetic": "arithmetic-mock",
+  "P06-version-gate": "version-gate-mock",
+  "P05-lifecycle": "lifecycle-mock",
+  "P02-policy-binding": "policy-binding-mock",
+  "P02-freshness": "freshness-mock",
+  "P10-pipeline": "pipeline-mock",
+  "CR-COM-retention": "retention-mock",
+  "P11-diversity-confidence": "diversity-mock",
+};
+
+// Reason -> outcome mapping stated by spec/verifier-outcomes.md and tests/README.md.
+const REASON_STATUS = {
+  UNSUPPORTED_VERSION: "UNSUPPORTED",
+  UNSUPPORTED_CRITICAL_FIELD: "UNSUPPORTED",
+  UNSUPPORTED_SUITE: "UNSUPPORTED",
+  EXPIRED_PRESENTATION: "STALE",
+  STALE_SNAPSHOT: "STALE",
+  AUDIENCE_MISMATCH: "INVALID",
+  POLICY_MISMATCH: "INVALID",
+  INVALID_ENCODING: "INVALID",
+  INVALID_ELIGIBILITY: "INVALID",
+  INVALID_TRANSITION: "INVALID",
+  NOT_YET_VALID: "INVALID",
+  REPLAYED_CHALLENGE: "INVALID",
+};
+
+const SPEC_REF_RE = /^spec\/([a-z0-9-]+\.md):([0-9]+)(?:-([0-9]+))?$/;
+const specLineCache = new Map();
+
+function countLines(text) {
+  if (text.length === 0) return 0;
+  return text.replace(/\r\n|\r|\n$/, "").split(/\r\n|\r|\n/).length;
+}
+
+function specLineCount(fileName) {
+  if (specLineCache.has(fileName)) return specLineCache.get(fileName);
+  const full = join(root, "spec", fileName);
+  let count = null;
+  try {
+    if (statSync(full).isFile()) count = countLines(readUtf8(full));
+  } catch {
+    count = null;
+  }
+  specLineCache.set(fileName, count);
+  return count;
+}
+
+function checkSchema(doc, schema, where, errors) {
+  const t = schema.type;
+  if (t === "object" && !isObj(doc)) {
+    errors.push(`${where}: expected object`);
+    return;
+  }
+  if (t === "string" && typeof doc !== "string") {
+    errors.push(`${where}: expected string`);
+    return;
+  }
+  if (Object.hasOwn(schema, "const") && doc !== schema.const) {
+    errors.push(`${where}: expected ${JSON.stringify(schema.const)}`);
+  }
+  if (Object.hasOwn(schema, "enum") && !schema.enum.includes(doc)) {
+    errors.push(`${where}: ${JSON.stringify(doc)} not in ${JSON.stringify(schema.enum)}`);
+  }
+  if (isObj(doc)) {
+    const props = Object.hasOwn(schema, "properties") ? schema.properties : {};
+    for (const k of schema.required ?? []) {
+      if (!Object.hasOwn(doc, k)) errors.push(`${where}: missing required ${k}`);
+    }
+    if (schema.additionalProperties === false) {
+      for (const k of Object.keys(doc)) {
+        if (!Object.hasOwn(props, k)) errors.push(`${where}: unknown member ${k}`);
+      }
+    }
+    for (const [k, sub] of Object.entries(props)) {
+      if (Object.hasOwn(doc, k)) checkSchema(doc[k], sub, `${where}.${k}`, errors);
+    }
+  } else if (typeof doc === "string") {
+    if (Object.hasOwn(schema, "pattern") && !new RegExp(schema.pattern).test(doc)) {
+      errors.push(`${where}: does not match ${schema.pattern}`);
+    }
+  }
+  if (Object.hasOwn(schema, "if")) {
+    const branchErrors = [];
+    checkSchema(doc, schema.if, where, branchErrors);
+    if (branchErrors.length === 0) {
+      if (Object.hasOwn(schema, "then")) checkSchema(doc, schema.then, where, errors);
+    } else if (Object.hasOwn(schema, "else")) {
+      checkSchema(doc, schema.else, where, errors);
+    }
+  }
+}
+
+function checkProvenance(doc, rel, errors) {
+  const hasRef = Object.hasOwn(doc, "spec_ref");
+  const ref = hasRef ? doc.spec_ref : null;
+  if (doc.fixture_version === "0.2" && !hasRef) {
+    errors.push(`${rel}: fixture_version 0.2 requires spec_ref`);
+  }
+  if (hasRef) {
+    const m = typeof ref === "string" ? SPEC_REF_RE.exec(ref) : null;
+    if (!m) {
+      errors.push(`${rel}: malformed spec_ref ${JSON.stringify(ref)}`);
+    } else {
+      const lines = specLineCount(m[1]);
+      const start = Number(m[2]);
+      const end = m[3] !== undefined ? Number(m[3]) : start;
+      if (lines === null || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+          || start < 1 || start > end || end > lines) {
+        errors.push(`${rel}: spec_ref ${JSON.stringify(ref)} does not name an existing line range`);
+      }
+    }
+  }
+  const status = doc.expected.status;
+  const reason = Object.hasOwn(doc.expected, "reason") ? doc.expected.reason : null;
+  if ((status === "VALID" || status === "CONTINUE") && reason !== null) {
+    errors.push(`${rel}: ${status} must not carry a reason (${reason})`);
+  }
+  if (reason !== null && Object.hasOwn(REASON_STATUS, reason) && REASON_STATUS[reason] !== status) {
+    errors.push(`${rel}: reason ${reason} requires status ${REASON_STATUS[reason]}, not ${status}`);
+  }
+}
+
 function* walk(dir, schema = join(dir, "schema", "fixture-v0.1.schema.json")) {
   for (const name of readdirSync(dir).sort()) {
     const p = join(dir, name);
@@ -499,6 +625,14 @@ function cmpCodePoint(a, b) {
   }
   return x.length - y.length;
 }
+
+function canonicalJson(v) {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(canonicalJson).join(",") + "]";
+  const keys = Object.keys(v).sort(cmpCodePoint);
+  return "{" + keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",") + "}";
+}
+
 function listMode(argv) {
   const fx = argv.indexOf("--fixtures");
   if (fx !== -1 && (argv[fx + 1] === undefined || argv[fx + 1].startsWith("--"))) {
@@ -523,13 +657,24 @@ function listMode(argv) {
     let doc;
     try { doc = parseStrict(readUtf8(p)); }
     catch (e) { error(rel, `invalid JSON: ${e.message}`); continue; }
-    const id = typeof doc?.fixture_id === "string" && doc.fixture_id !== "" ? doc.fixture_id : rel;
+    if (!isObj(doc)) { error(rel, "top-level value is not an object"); continue; }
+    const id = typeof doc.fixture_id === "string" && doc.fixture_id !== "" ? doc.fixture_id : rel;
     try {
-      const ev = evaluators[doc.profile];
+      const ev = typeof doc.profile === "string" && Object.hasOwn(evaluators, doc.profile)
+        ? evaluators[doc.profile]
+        : null;
       if (!ev) { error(id, `no evaluator for profile ${doc.profile}`); continue; }
+      if (!isObj(doc.expected) || typeof doc.expected.status !== "string") {
+        error(id, "missing or invalid expected block");
+        continue;
+      }
       const [status, reason = null, final = null] = ev(doc.input);
       const got = [status, reason, final];
-      const exp = [doc.expected.status, doc.expected.reason ?? null, doc.expected.final_state ?? null];
+      const exp = [
+        doc.expected.status,
+        Object.hasOwn(doc.expected, "reason") ? doc.expected.reason : null,
+        Object.hasOwn(doc.expected, "final_state") ? doc.expected.final_state : null,
+      ];
       if (got.some((v, i) => v !== exp[i])) { error(id, `computed ${fmt(got)} not expected ${fmt(exp)}`); continue; }
       out.push(`${clean(id)}\t${status}\t${clean(reason ?? "-")}\t${clean(final ?? "-")}`);
     } catch (e) {
@@ -542,21 +687,97 @@ function listMode(argv) {
 }
 if (args.includes("--list")) process.exit(listMode(args));
 
-let findings = 0, count = 0;
-for (const p of walk(fixtures)) {
-  count++;
-  const rel = p.slice(root.length + 1);
-  let doc;
-  try { doc = parseStrict(readUtf8(p)); } catch (e) { console.log(`${rel}: invalid JSON: ${e.message}`); findings++; continue; }
-  const ev = evaluators[doc.profile];
-  if (!ev) { console.log(`${rel}: no evaluator for profile ${doc.profile}`); findings++; continue; }
-  const [status, reason, final = null] = ev(doc.input);
-  const got = [status, reason, final];
-  const exp = [doc.expected.status, doc.expected.reason ?? null, doc.expected.final_state ?? null];
-  if (got.some((v, i) => v !== exp[i])) {
-    console.log(`${rel}: node evaluator gave ${got}, fixture expects ${exp}`);
-    findings++;
+function normalMode(argv) {
+  let targetDir = fixtures;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--fixtures") {
+      if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) {
+        process.stderr.write("usage: check_fixtures.mjs [--fixtures DIR]\n");
+        return 2;
+      }
+      targetDir = resolve(argv[++i]);
+    } else {
+      process.stderr.write(`usage: check_fixtures.mjs [--fixtures DIR]\n`);
+      return 2;
+    }
   }
+  let dirStat;
+  try { dirStat = statSync(targetDir); } catch { dirStat = null; }
+  if (!dirStat || !dirStat.isDirectory()) {
+    process.stderr.write(`check_fixtures.mjs: --fixtures is not a directory: ${targetDir}\n`);
+    return 2;
+  }
+  let schema;
+  try {
+    schema = parseStrict(readUtf8(schemaPath));
+  } catch (e) {
+    process.stderr.write(`check_fixtures.mjs: cannot load schema ${schemaPath}: ${e.message}\n`);
+    return 2;
+  }
+  const entries = [...walk(targetDir)].map((p) => {
+    const relToRoot = relative(root, p);
+    const inRoot = relToRoot !== "" && !relToRoot.startsWith("..") && !isAbsolute(relToRoot);
+    return {
+      p,
+      sortKey: relative(targetDir, p).split(sep).join("/"),
+      rel: (inRoot ? relToRoot : relative(targetDir, p)).split(sep).join("/"),
+    };
+  });
+  entries.sort((a, b) => cmpCodePoint(a.sortKey, b.sortKey));
+
+  const errors = [];
+  const seenIds = new Map();
+  const dedupe = new Map();
+  for (const { p, rel } of entries) {
+    let doc;
+    try { doc = parseStrict(readUtf8(p)); }
+    catch (e) { errors.push(`${rel}: invalid JSON: ${e.message}`); continue; }
+    const before = errors.length;
+    checkSchema(doc, schema, rel, errors);
+    if (errors.length !== before) continue;
+    checkProvenance(doc, rel, errors);
+    const stem = basename(p, ".json");
+    if (doc.fixture_id !== stem) {
+      errors.push(`${rel}: fixture_id does not match file name`);
+    }
+    if (seenIds.has(doc.fixture_id)) {
+      errors.push(`${rel}: duplicate fixture_id (also ${seenIds.get(doc.fixture_id)})`);
+    }
+    seenIds.set(doc.fixture_id, rel);
+    if (!Object.hasOwn(KIND_FOR_PROFILE, doc.profile) || KIND_FOR_PROFILE[doc.profile] !== doc.kind) {
+      errors.push(`${rel}: kind does not match profile`);
+      continue;
+    }
+    if (doc.expected.status === "CONTINUE" && doc.profile === "R0-arithmetic") {
+      errors.push(`${rel}: CONTINUE only allowed for gate-style mock fixtures`);
+    }
+    if (doc.expected.status === "VALID" && doc.profile !== "R0-arithmetic") {
+      errors.push(`${rel}: ${doc.kind} must never expect VALID (noncryptographic gate profiles use CONTINUE)`);
+    }
+    if (!Object.hasOwn(evaluators, doc.profile)) {
+      errors.push(`${rel}: no evaluator for profile ${doc.profile}`);
+      continue;
+    }
+    const [status, reason = null, final = null] = evaluators[doc.profile](doc.input);
+    const got = [status, reason, final];
+    const exp = [
+      doc.expected.status,
+      Object.hasOwn(doc.expected, "reason") ? doc.expected.reason : null,
+      Object.hasOwn(doc.expected, "final_state") ? doc.expected.final_state : null,
+    ];
+    if (got.some((v, i) => v !== exp[i])) {
+      errors.push(`${rel}: node evaluator gave ${got}, fixture expects ${exp}`);
+    }
+    const dupKey = `${doc.profile}\0${canonicalJson(doc.input)}\0${canonicalJson(doc.expected)}`;
+    if (dedupe.has(dupKey)) {
+      errors.push(`${rel}: duplicates ${dedupe.get(dupKey)} (same profile, input and expected)`);
+    } else {
+      dedupe.set(dupKey, rel);
+    }
+  }
+  for (const e of errors) console.log(e);
+  console.log(`node: checked ${entries.length} fixture(s); ${errors.length} finding(s)`);
+  return errors.length ? 1 : 0;
 }
-console.log(`node: checked ${count} fixture(s); ${findings} finding(s)`);
-process.exit(findings ? 1 : 0);
+
+process.exit(normalMode(args));

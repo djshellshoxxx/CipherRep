@@ -118,3 +118,37 @@ fn arguments_that_are_not_utf8() {
     let out = bin().arg("--fixtures").arg(&dir).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn provenance_fails_closed_when_spec_dir_unavailable() {
+    let base = std::env::temp_dir().join(format!(
+        "cipherrep-conformance-{}-nospec",
+        std::process::id()
+    ));
+    let work = base.join("a/b/c/d");
+    let fixtures = work.join("fixtures");
+    fs::create_dir_all(&fixtures).unwrap();
+    fs::write(
+        fixtures.join("bad-ref.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/does-not-exist.md:1-999999","fixture_id":"bad-ref","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[90,90],"threshold":90,"minimum_count":2},"expected":{"status":"VALID"}}"#,
+    )
+    .unwrap();
+    let out = bin()
+        .current_dir(&work)
+        .arg("--fixtures")
+        .arg(&fixtures)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&base);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stdout.contains("spec directory not found"),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+}

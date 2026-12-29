@@ -23,14 +23,27 @@ Usage: check_licenses.py [--manifest-path FILE | --metadata-json FILE] [--lock F
 Exit: 0 pass (owner decisions may be listed); 1 failures; 2 setup error.
 """
 import argparse
+import importlib.util
 import json
 import re
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_common():
+    spec = importlib.util.spec_from_file_location(
+        "_cipherrep_tools_common", Path(__file__).resolve().parent / "_common.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_common = _load_common()
+
 DEFAULT_LOCK = ROOT / "Cargo.lock"
 DEFAULT_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 DEFAULT_POLICY = ROOT / "tools" / "license-policy.json"
@@ -238,21 +251,10 @@ def check(meta, lock_doc, notice_rows, policy, legacy_slash_notes=None):
 # ---- CLI -------------------------------------------------------------------------------
 
 def load_metadata(path, manifest_path=None):
-    if path:
-        try:
-            return json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            raise Fatal(f"cannot read metadata {path}: {e}")
-    try:
-        cmd = ["cargo", "metadata", "--all-features", "--format-version", "1", "--locked"]
-        if manifest_path:
-            cmd += ["--manifest-path", str(manifest_path)]
-        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
-    except OSError as e:
-        raise Fatal(f"cannot run cargo: {e}")
-    if proc.returncode != 0:
-        raise Fatal(f"cargo metadata failed: {proc.stderr.strip()[-300:]}")
-    return json.loads(proc.stdout)
+    extra = ["--all-features"]
+    if manifest_path:
+        extra += ["--manifest-path", str(manifest_path)]
+    return _common.load_cargo_metadata(ROOT, extra_args=extra, metadata_json=path, error_cls=Fatal)
 
 
 def main(argv=None):

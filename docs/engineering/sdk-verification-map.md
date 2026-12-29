@@ -1,6 +1,6 @@
 # Working on the v0 SDK
 
-Start with the [operation contract](../../sdk/contracts/contract.v0.json), the [target table](../../sdk/README.md) and the one row below that covers the change. Use the [crate map](../../crates/README.md) for dependency direction. [ADR-0011](../adr/0011-rust-wasm-binding.md) accepts the thin Rust/WASM binding and local browser consumer. The wider [crate layout](../adr/0010-rust-workspace-crate-layout.md) remains provisional.
+Start with the [operation contract](../../sdk/contracts/contract.v0.json), the [target table](../../sdk/README.md) and the one row below that covers the change. For whole-repository navigation and the persistent component inventory, see [docs/REPO_MAP.md](../REPO_MAP.md) and [repo-inventory.json](repo-inventory.json). Use the [crate map](../../crates/README.md) for dependency direction. [ADR-0011](../adr/0011-rust-wasm-binding.md) accepts the thin Rust/WASM binding and local browser consumer. The wider [crate layout](../adr/0010-rust-workspace-crate-layout.md) remains provisional.
 
 ## Where a change belongs
 

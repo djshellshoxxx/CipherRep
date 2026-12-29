@@ -3,12 +3,15 @@
 //! Fail closed: unknown profiles, kind mismatches, malformed fixtures and empty
 //! selections are findings. The R0 evaluator performs encoding checks and then
 //! calls the reputation domain crate.
-use std::fmt;
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use cipherrep_types::{Outcome, Reason, Status};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::json::{Json, parse_strict};
 use crate::profiles;
@@ -55,6 +58,24 @@ fn expected_kind(profile: &str) -> Option<&'static str> {
         P10_PIPELINE_PROFILE => Some("pipeline-mock"),
         CR_COM_RETENTION_PROFILE => Some("retention-mock"),
         P11_DIVERSITY_PROFILE => Some("diversity-mock"),
+        _ => None,
+    }
+}
+
+/// Reason-to-status mapping stated by `spec/verifier-outcomes.md` and `tests/README.md`.
+fn required_status_for_reason(reason: Reason) -> Option<Status> {
+    match reason {
+        Reason::UnsupportedVersion
+        | Reason::UnsupportedCriticalField
+        | Reason::UnsupportedSuite => Some(Status::Unsupported),
+        Reason::ExpiredPresentation | Reason::StaleSnapshot => Some(Status::Stale),
+        Reason::AudienceMismatch
+        | Reason::PolicyMismatch
+        | Reason::InvalidEncoding
+        | Reason::InvalidEligibility
+        | Reason::InvalidTransition
+        | Reason::NotYetValid
+        | Reason::ReplayedChallenge => Some(Status::Invalid),
         _ => None,
     }
 }
@@ -161,6 +182,289 @@ pub fn render(v: &Verdict) -> String {
     )
 }
 
+enum SpecLookup {
+    Checked(Option<usize>),
+    NoSpecDir,
+}
+
+struct RunContext {
+    spec_dir: Option<PathBuf>,
+    spec_lines: BTreeMap<String, Option<usize>>,
+    seen_ids: BTreeMap<String, String>,
+    dedupe: BTreeMap<(String, String, String), String>,
+}
+
+impl RunContext {
+    fn new(fixtures_dir: &Path) -> Self {
+        Self {
+            spec_dir: find_spec_dir(fixtures_dir),
+            spec_lines: BTreeMap::new(),
+            seen_ids: BTreeMap::new(),
+            dedupe: BTreeMap::new(),
+        }
+    }
+
+    fn spec_line_count(&mut self, file: &str) -> SpecLookup {
+        let Some(spec_dir) = &self.spec_dir else {
+            return SpecLookup::NoSpecDir;
+        };
+        if let Some(&cached) = self.spec_lines.get(file) {
+            return SpecLookup::Checked(cached);
+        }
+        let path = spec_dir.join(file);
+        let count = if path.is_file() {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|text| text.lines().count())
+        } else {
+            None
+        };
+        self.spec_lines.insert(file.to_owned(), count);
+        SpecLookup::Checked(count)
+    }
+}
+
+fn find_spec_dir(fixtures_dir: &Path) -> Option<PathBuf> {
+    let probe = |start: &Path| -> Option<PathBuf> {
+        let abs = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+        for anc in abs.ancestors().take(4) {
+            let cand = anc.join("spec");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+        }
+        None
+    };
+    probe(fixtures_dir).or_else(|| std::env::current_dir().ok().and_then(|cwd| probe(&cwd)))
+}
+
+fn parse_spec_ref(s: &str) -> Option<(&str, usize, usize)> {
+    let rest = s.strip_prefix("spec/")?;
+    let (file, range) = rest.split_once(':')?;
+    let stem = file.strip_suffix(".md")?;
+    if stem.is_empty()
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let (start_s, end_s) = match range.split_once('-') {
+        Some((a, b)) => (a, b),
+        None => (range, range),
+    };
+    if start_s.is_empty()
+        || end_s.is_empty()
+        || !start_s.bytes().all(|b| b.is_ascii_digit())
+        || !end_s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let start = start_s.parse::<usize>().ok()?;
+    let end = end_s.parse::<usize>().ok()?;
+    Some((file, start, end))
+}
+
+fn push_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_canonical_json(value: &Json, out: &mut String) {
+    match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Int(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Json::UnsafeInt => out.push_str("__unsafe_int__"),
+        Json::Float(f) => {
+            let _ = write!(out, "__float_{:016x}__", f.to_bits());
+        }
+        Json::Str(s) => push_json_str(s, out),
+        Json::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Json::Object(members) => {
+            let mut sorted: Vec<(&str, &Json)> =
+                members.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            sorted.sort_by_key(|(k, _)| *k);
+            out.push('{');
+            for (idx, (k, v)) in sorted.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                push_json_str(k, out);
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn canonical_json(value: &Json) -> String {
+    let mut out = String::new();
+    write_canonical_json(value, &mut out);
+    out
+}
+
+fn contains_unsafe_int(value: &Json) -> bool {
+    match value {
+        Json::UnsafeInt => true,
+        Json::Array(items) => items.iter().any(contains_unsafe_int),
+        Json::Object(members) => members.iter().any(|(_, v)| contains_unsafe_int(v)),
+        _ => false,
+    }
+}
+
+enum CanonVal {
+    Null,
+    Bool(bool),
+    Int(i128),
+    Float(u64),
+    Str(String),
+    Array(Vec<CanonVal>),
+    Object(BTreeMap<String, CanonVal>),
+}
+
+impl CanonVal {
+    fn write_to(&self, out: &mut String) {
+        match self {
+            Self::Null => out.push_str("null"),
+            Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Self::Int(n) => {
+                let _ = write!(out, "{n}");
+            }
+            Self::Float(bits) => {
+                let _ = write!(out, "__float_{bits:016x}__");
+            }
+            Self::Str(s) => push_json_str(s, out),
+            Self::Array(items) => {
+                out.push('[');
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    item.write_to(out);
+                }
+                out.push(']');
+            }
+            Self::Object(members) => {
+                out.push('{');
+                for (idx, (k, v)) in members.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    push_json_str(k, out);
+                    out.push(':');
+                    v.write_to(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+struct CanonVisitor;
+
+impl<'de> Visitor<'de> for CanonVisitor {
+    type Value = CanonVal;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a canonical JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<CanonVal, E> {
+        Ok(CanonVal::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Int(i128::from(v)))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Int(i128::from(v)))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Float(v.to_bits()))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<CanonVal, E> {
+        Ok(CanonVal::Str(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<CanonVal, E> {
+        Ok(CanonVal::Str(v))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<CanonVal, E> {
+        Ok(CanonVal::Null)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<CanonVal, E> {
+        Ok(CanonVal::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CanonVal, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<CanonVal>()? {
+            items.push(item);
+        }
+        Ok(CanonVal::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CanonVal, A::Error> {
+        let mut members = BTreeMap::new();
+        while let Some((k, v)) = map.next_entry::<String, CanonVal>()? {
+            members.insert(k, v);
+        }
+        Ok(CanonVal::Object(members))
+    }
+}
+
+impl<'de> Deserialize<'de> for CanonVal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(CanonVisitor)
+    }
+}
+
+fn canonical_pair_preserving_unsafe(text: &str) -> Option<(String, String)> {
+    let CanonVal::Object(members) = serde_json::from_str::<CanonVal>(text).ok()? else {
+        return None;
+    };
+    let inp = members.get("input")?;
+    let exp = members.get("expected")?;
+    let mut inp_s = String::new();
+    inp.write_to(&mut inp_s);
+    let mut exp_s = String::new();
+    exp.write_to(&mut exp_s);
+    Some((inp_s, exp_s))
+}
+
 /// Run every `*.json` fixture under `dir` except the root fixture schema.
 ///
 /// # Errors
@@ -183,9 +487,10 @@ pub fn run(dir: &Path, opts: &RunOptions) -> Result<Report, RunError> {
             }
         }
     }
+    let mut ctx = RunContext::new(dir);
     for (rel, path) in files {
         let bytes = fs::read(&path).map_err(|e| io_err(&path, &e))?;
-        if let Some(result) = check_bytes(&rel, &bytes, opts.profiles.as_deref()) {
+        if let Some(result) = check_bytes(&rel, &bytes, opts.profiles.as_deref(), &mut ctx) {
             report.results.push(result);
         }
     }
@@ -233,8 +538,76 @@ fn str_field(doc: &Json, key: &str) -> Option<String> {
     }
 }
 
+fn check_provenance(doc: &Json, ctx: &mut RunContext, findings: &mut Vec<String>) {
+    let fixture_version = match doc.get("fixture_version") {
+        Some(Json::Str(v)) if v == "0.1" || v == "0.2" => Some(v.as_str()),
+        Some(Json::Str(v)) => {
+            findings.push(format!("unsupported fixture_version {v:?}"));
+            None
+        }
+        Some(_) => {
+            findings.push("fixture_version is not a string".to_owned());
+            None
+        }
+        None => {
+            findings.push("missing fixture_version".to_owned());
+            None
+        }
+    };
+    match doc.get("spec_ref") {
+        None => {
+            if fixture_version == Some("0.2") {
+                findings.push("fixture_version 0.2 requires spec_ref".to_owned());
+            }
+        }
+        Some(Json::Str(spec_ref)) => match parse_spec_ref(spec_ref) {
+            None => findings.push(format!("malformed spec_ref {spec_ref:?}")),
+            Some((file, start, end)) => match ctx.spec_line_count(file) {
+                SpecLookup::NoSpecDir => findings.push(format!(
+                    "spec_ref {spec_ref:?} cannot be verified: spec directory not found"
+                )),
+                SpecLookup::Checked(Some(lines)) if start >= 1 && start <= end && end <= lines => {}
+                SpecLookup::Checked(_) => findings.push(format!(
+                    "spec_ref {spec_ref:?} does not name an existing line range"
+                )),
+            },
+        },
+        Some(_) => findings.push("spec_ref is not a string".to_owned()),
+    }
+}
+
+fn check_expected_rules(profile: &str, expected: &Verdict, findings: &mut Vec<String>) {
+    if matches!(expected.status, Status::Valid | Status::Continue)
+        && let Some(r) = expected.reason
+    {
+        findings.push(format!("{} must not carry a reason ({r})", expected.status));
+    }
+    if let Some(r) = expected.reason
+        && let Some(req) = required_status_for_reason(r)
+        && req != expected.status
+    {
+        findings.push(format!(
+            "reason {r} requires status {req}, not {}",
+            expected.status
+        ));
+    }
+    if expected.status == Status::Continue && profile == R0_PROFILE {
+        findings.push("CONTINUE only allowed for gate-style mock fixtures".to_owned());
+    }
+    if expected.status == Status::Valid && profile != R0_PROFILE {
+        findings.push(format!(
+            "{profile} must never expect VALID (noncryptographic gate profiles use CONTINUE)"
+        ));
+    }
+}
+
 /// Returns `None` when the fixture is outside the profile filter.
-fn check_bytes(rel: &str, bytes: &[u8], filter: Option<&[String]>) -> Option<FixtureResult> {
+fn check_bytes(
+    rel: &str,
+    bytes: &[u8],
+    filter: Option<&[String]>,
+    ctx: &mut RunContext,
+) -> Option<FixtureResult> {
     let mut result = FixtureResult {
         rel: rel.to_owned(),
         fixture_id: None,
@@ -281,9 +654,25 @@ fn check_bytes(rel: &str, bytes: &[u8], filter: Option<&[String]>) -> Option<Fix
         return None;
     }
     result.fixture_id = str_field(&doc, "fixture_id");
-    if result.fixture_id.is_none() {
-        result.findings.push("missing fixture_id".to_owned());
+    match result.fixture_id.as_deref() {
+        None | Some("") => result.findings.push("missing fixture_id".to_owned()),
+        Some(fid) => {
+            let stem = Path::new(rel).file_stem().and_then(|s| s.to_str());
+            if stem != Some(fid) {
+                result
+                    .findings
+                    .push(format!("fixture_id {fid:?} does not match file name"));
+            }
+            if let Some(prev) = ctx.seen_ids.get(fid) {
+                result
+                    .findings
+                    .push(format!("duplicate fixture_id {fid:?} (also {prev})"));
+            } else {
+                ctx.seen_ids.insert(fid.to_owned(), rel.to_owned());
+            }
+        }
     }
+    check_provenance(&doc, ctx, &mut result.findings);
     let Some(profile) = profile else {
         result.findings.push("missing profile".to_owned());
         return Some(result);
@@ -307,6 +696,7 @@ fn check_bytes(rel: &str, bytes: &[u8], filter: Option<&[String]>) -> Option<Fix
             return Some(result);
         }
     };
+    check_expected_rules(&profile, &expected, &mut result.findings);
     let verdict = evaluate_profile(&profile, doc.get("input"));
     if verdict != expected {
         result.findings.push(format!(
@@ -314,6 +704,23 @@ fn check_bytes(rel: &str, bytes: &[u8], filter: Option<&[String]>) -> Option<Fix
             render(&verdict),
             render(&expected)
         ));
+    }
+    if let (Some(inp), Some(exp)) = (doc.get("input"), doc.get("expected")) {
+        let pair = if contains_unsafe_int(inp) || contains_unsafe_int(exp) {
+            canonical_pair_preserving_unsafe(text)
+        } else {
+            Some((canonical_json(inp), canonical_json(exp)))
+        };
+        if let Some((canon_inp, canon_exp)) = pair {
+            let dup_key = (profile, canon_inp, canon_exp);
+            if let Some(prev) = ctx.dedupe.get(&dup_key) {
+                result.findings.push(format!(
+                    "duplicates {prev} (same profile, input and expected)"
+                ));
+            } else {
+                ctx.dedupe.insert(dup_key, rel.to_owned());
+            }
+        }
     }
     result.verdict = Some(verdict);
     Some(result)

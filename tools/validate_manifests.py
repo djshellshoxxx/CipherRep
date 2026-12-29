@@ -18,6 +18,7 @@ Exit: 0 clean, 1 findings, 2 usage/setup error.
 """
 import argparse
 import contextlib
+import importlib.util
 import io
 import json
 import re
@@ -28,6 +29,21 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_common():
+    spec = importlib.util.spec_from_file_location(
+        "_cipherrep_tools_common", Path(__file__).resolve().parent / "_common.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_common = _load_common()
+_no_duplicate_keys = _common._no_duplicate_keys
+load_json_strict = _common.load_json_strict
+
 SCHEMA_REL = "spec/schemas/meta/module-manifest.schema.json"
 LAYERS_REL = "crates/layers.json"
 MANIFEST_NAME = "cipherrep.module.json"
@@ -56,27 +72,6 @@ SDK_PACKAGES = {
 AMBIENT_CAPABILITIES = frozenset({
     "clock", "entropy", "filesystem", "network", "env", "process", "storage",
 })
-
-
-def _no_duplicate_keys(pairs):
-    keys = [k for k, _ in pairs]
-    dups = sorted({k for k in keys if keys.count(k) > 1})
-    if dups:
-        raise ValueError("duplicate JSON keys: " + ", ".join(dups))
-    return dict(pairs)
-
-
-def load_json_strict(path, rel, findings):
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        findings.append(f"{rel}: unreadable: {exc}")
-        return None
-    try:
-        return json.loads(text, object_pairs_hook=_no_duplicate_keys)
-    except ValueError as exc:
-        findings.append(f"{rel}: invalid JSON: {exc}")
-        return None
 
 
 def _canon(value):
@@ -264,8 +259,8 @@ def check_paths_exist(manifest, mdir, rel, findings):
     fixtures = manifest["test"].get("fixturesPath")
     if fixtures is not None:
         target = (mdir / fixtures).resolve()
-        if not target.is_relative_to(mdir.resolve()) or not target.exists():
-            findings.append(f"{rel}: test.fixturesPath {fixtures!r} does not exist inside {mdir.name}")
+        if not target.is_relative_to(mdir.resolve()) or not target.is_dir():
+            findings.append(f"{rel}: test.fixturesPath {fixtures!r} is not an existing directory inside {mdir.name}")
 
 
 def check_workspace_crates(root, schema, findings):

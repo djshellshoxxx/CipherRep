@@ -25,12 +25,25 @@ Usage: check_module_boundaries.py [--metadata-json FILE] [--layers FILE] [--noti
 Exit: 0 pass; 1 violations; 2 setup error (cargo metadata failed, unreadable input).
 """
 import argparse
+import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_common():
+    spec = importlib.util.spec_from_file_location(
+        "_cipherrep_tools_common", Path(__file__).resolve().parent / "_common.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_common = _load_common()
+
 DEFAULT_LAYERS = ROOT / "crates" / "layers.json"
 DEFAULT_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 LAYERS = ("contract", "domain", "adapter", "composition", "tooling")
@@ -80,19 +93,7 @@ class Fatal(Exception):
 
 
 def load_metadata(path):
-    if path:
-        try:
-            return json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            raise Fatal(f"cannot read metadata {path}: {e}")
-    try:
-        proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"],
-                              cwd=str(ROOT), capture_output=True, text=True, check=False)
-    except OSError as e:
-        raise Fatal(f"cannot run cargo: {e}")
-    if proc.returncode != 0:
-        raise Fatal(f"cargo metadata failed: {proc.stderr.strip()[-300:]}")
-    return json.loads(proc.stdout)
+    return _common.load_cargo_metadata(ROOT, metadata_json=path, error_cls=Fatal)
 
 
 def load_layers(path):

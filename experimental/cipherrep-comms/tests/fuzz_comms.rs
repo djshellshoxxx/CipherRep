@@ -1,4 +1,4 @@
-//! Deterministic SplitMix64 fuzz and stress qualification suite (`CR-COM-001`, 22,000+ iterations).
+//! Deterministic SplitMix64 fuzz and stress qualification suite (`CR-COM-001`, 26,000+ iterations).
 //!
 //! Covers:
 //! 1. 10,000 iterations of malformed, truncated, random, and mutated vault/evidence snapshot wire
@@ -9,6 +9,13 @@
 //!    AES-256-GCM) combining `FsSession` encrypt/decrypt, DH ratcheting, out-of-order delivery,
 //!    `OfflineQueue` pruning/delivery, `VaultCompartment` expiry/snapshots/restart/rollback checks,
 //!    clock uncertainty (backward jumps), and continuous `EvidenceLedger` immutability invariants.
+//! 4. 2,000 adversarial iterations exercising `VaultCompartment::restore_evidence_from_snapshot`
+//!    under truncated/mutated payloads, cross-compartment substitutions, suite downgrades,
+//!    generation/record-count rollbacks, and forged live-record mutations/drops.
+//! 5. 2,000 interleaved state-machine steps (1,000 per suite) exercising `ReadLatches` recency,
+//!    earliest-read merging, removal tombstones, ID reuse across `sent_at`, and interleaved
+//!    `purge_expired` / `remove_message` / `restore_messages_from_snapshot` /
+//!    `restore_evidence_from_snapshot` sequences against a reference oracle.
 
 use std::collections::BTreeMap;
 
@@ -410,6 +417,7 @@ fn fuzz_padding_roundtrip_and_corruptions_10000_iters() -> Result<(), CommsError
     Ok(())
 }
 
+#[derive(Clone)]
 struct OracleMessage {
     plaintext: Vec<u8>,
     retention: RetentionPolicy,
@@ -1020,6 +1028,790 @@ fn fuzz_interleaved_ratchet_queue_snapshot_restart_evidence_invariants() -> Resu
     run_interleaved_state_machine(
         CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
         0xCAFE_BABE_3333_4444,
+        1_000,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn fuzz_restore_evidence_from_snapshot_adversarial_2000_iters() -> Result<(), CommsError> {
+    const ITERATIONS: usize = 2_000;
+    let mut rng = SplitMix64::new(0xE01D_EA5E_5011_D00D);
+    let backup_key = SecretKey::from_bytes([0x6Du8; 32]);
+    let wrong_key = SecretKey::from_bytes([0x92u8; 32]);
+    let zero_key = SecretKey::from_bytes([0x00u8; 32]);
+
+    let mut vault = VaultCompartment::new(SecretKey::from_bytes([0x41u8; 32]), &mut rng)?;
+    let mut mirror_ledger = EvidenceLedger::default();
+    let mut oracle_evidence: BTreeMap<EvidenceId, ReputationEvidenceRecord> = BTreeMap::new();
+
+    // Seed vault with live messages plus a removed-after-read AfterRead message whose latch must
+    // survive every failed and successful restore_evidence_from_snapshot call intact.
+    let live_msg_id = MessageId([0x10u8; 16]);
+    let removed_after_read_id = MessageId([0x11u8; 16]);
+    vault.store_message(
+        live_msg_id,
+        b"live-message-across-evidence-fuzz",
+        RetentionPolicy::NoExpiry,
+        1_000,
+        Some(64),
+    )?;
+    vault.store_message(
+        removed_after_read_id,
+        b"removed-after-read-sentinel",
+        RetentionPolicy::AfterRead { ttl_secs: 500 },
+        1_000,
+        None,
+    )?;
+    let unread_vault_snap = vault.export_snapshot(
+        &backup_key,
+        1,
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        1_000,
+        &mut rng,
+    )?;
+    let unread_vault_bytes = unread_vault_snap.to_bytes()?;
+    vault.mark_read(&removed_after_read_id, 1_010)?;
+    vault.remove_message(&removed_after_read_id)?;
+
+    // Seed initial immutable evidence records.
+    let mut ev_seq: u64 = 1;
+    for _ in 0..3 {
+        let mut id_bytes = [0u8; 16];
+        if let Some(lo) = id_bytes.get_mut(0..8) {
+            lo.copy_from_slice(&ev_seq.to_be_bytes());
+        }
+        ev_seq += 1;
+        let rec = ReputationEvidenceRecord {
+            evidence_id: EvidenceId(id_bytes),
+            recorded_at: 1_000 + ev_seq,
+            domain_id: format!("cipherrep.fuzz.ev-restore.{ev_seq}"),
+            payload_digest: rng.next_bytes_32(),
+            opaque_payload: rng.fill_random_vec(24),
+        };
+        vault.record_evidence(rec.clone())?;
+        mirror_ledger.append(rec.clone())?;
+        oracle_evidence.insert(rec.evidence_id, rec);
+    }
+
+    let mut current_gen: u64 = 10;
+    let mut prev_valid_snap = mirror_ledger.export_snapshot(
+        &backup_key,
+        current_gen - 1,
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        &mut rng,
+    )?;
+    let mut current_valid_snap = mirror_ledger.export_snapshot(
+        &backup_key,
+        current_gen,
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        &mut rng,
+    )?;
+    let mut current_valid_bytes = current_valid_snap.to_bytes()?;
+
+    let mut rejected_parse = 0usize;
+    let mut rejected_restore = 0usize;
+    let mut accepted_monotonic = 0usize;
+    let mut tamper_recorded_at = 0usize;
+    let mut tamper_domain_id = 0usize;
+    let mut tamper_digest = 0usize;
+    let mut tamper_payload = 0usize;
+    let mut xchacha_arm6_hits = 0usize;
+    let mut aes_arm6_hits = 0usize;
+
+    for iter in 0..ITERATIONS {
+        let suite = if (iter / 10) & 1 == 0 {
+            CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp
+        } else {
+            CommSuite::Aes256GcmX25519HkdfSha256V0Exp
+        };
+
+        match iter % 10 {
+            0 => {
+                // Truncated evidence snapshot wire payload -> fails closed on parse.
+                let cut = rng.next_usize_bound(current_valid_bytes.len());
+                if let Some(truncated) = current_valid_bytes.get(..cut) {
+                    assert!(EncryptedEvidenceSnapshot::from_bytes(truncated).is_err());
+                    rejected_parse += 1;
+                }
+            }
+            1 => {
+                // Trailing bytes appended to valid evidence snapshot wire payload -> fails closed.
+                let mut extended = current_valid_bytes.clone();
+                let extra_len = 1 + rng.next_usize_bound(24);
+                let extra = rng.fill_random_vec(extra_len);
+                extended.extend_from_slice(&extra);
+                assert!(EncryptedEvidenceSnapshot::from_bytes(&extended).is_err());
+                rejected_parse += 1;
+            }
+            2 => {
+                // Random 1..4 byte bitflips in valid evidence wire bytes -> parse OR restore fails.
+                let mut mutated = current_valid_bytes.clone();
+                let flips = 1 + rng.next_usize_bound(4);
+                for _ in 0..flips {
+                    let pos = rng.next_usize_bound(mutated.len());
+                    let mask = ((rng.next_u64_raw() & 0xFF) as u8) | 1u8;
+                    if let Some(slot) = mutated.get_mut(pos) {
+                        *slot ^= mask;
+                    }
+                }
+                if mutated != current_valid_bytes {
+                    match EncryptedEvidenceSnapshot::from_bytes(&mutated) {
+                        Err(_) => rejected_parse += 1,
+                        Ok(bad_snap) => {
+                            assert!(
+                                vault
+                                    .restore_evidence_from_snapshot(&bad_snap, &backup_key, 0, 0,)
+                                    .is_err()
+                            );
+                            rejected_restore += 1;
+                        }
+                    }
+                }
+            }
+            3 => {
+                // Cross-compartment vault snapshot substituted for evidence -> fails closed.
+                assert_eq!(
+                    EncryptedEvidenceSnapshot::from_bytes(&unread_vault_bytes),
+                    Err(CommsError::SnapshotDomainMismatch)
+                );
+                let forged = EncryptedEvidenceSnapshot {
+                    domain: EVIDENCE_SNAPSHOT_DOMAIN.to_string(),
+                    protocol_version: unread_vault_snap.protocol_version,
+                    suite: unread_vault_snap.suite,
+                    generation: current_gen + 1,
+                    record_count: oracle_evidence.len() as u64,
+                    nonce: unread_vault_snap.nonce,
+                    ciphertext: unread_vault_snap.ciphertext.clone(),
+                };
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(&forged, &backup_key, 0, 0),
+                    Err(CommsError::AuthenticationFailed)
+                );
+                rejected_restore += 1;
+            }
+            4 => {
+                // Generation rollback & wrong/all-zero backup keys.
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(
+                        &prev_valid_snap,
+                        &backup_key,
+                        current_gen,
+                        0,
+                    ),
+                    Err(CommsError::SnapshotRollbackRejected)
+                );
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(
+                        &current_valid_snap,
+                        &wrong_key,
+                        current_gen,
+                        0,
+                    ),
+                    Err(CommsError::AuthenticationFailed)
+                );
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(
+                        &current_valid_snap,
+                        &zero_key,
+                        current_gen,
+                        0,
+                    ),
+                    Err(CommsError::WeakOrLowOrderKey)
+                );
+                rejected_restore += 1;
+            }
+            5 => {
+                // Explicit min_record_count floor higher than snapshot record_count -> fails closed.
+                let too_high_floor = oracle_evidence.len().saturating_add(1);
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(
+                        &current_valid_snap,
+                        &backup_key,
+                        current_gen,
+                        too_high_floor,
+                    ),
+                    Err(CommsError::EvidenceImmutabilityViolation)
+                );
+                rejected_restore += 1;
+            }
+            6 => {
+                // Validly-authenticated higher-generation forked snapshot that alters a live record.
+                let mut forked = EvidenceLedger::default();
+                let victim_idx = rng.next_usize_bound(oracle_evidence.len());
+                for (idx, rec) in oracle_evidence.values().enumerate() {
+                    let mut entry = rec.clone();
+                    if idx == victim_idx {
+                        match (iter / 10) % 4 {
+                            0 => {
+                                entry.recorded_at = entry.recorded_at.wrapping_add(1);
+                                tamper_recorded_at += 1;
+                            }
+                            1 => {
+                                entry.domain_id.push_str(".tampered");
+                                tamper_domain_id += 1;
+                            }
+                            2 => {
+                                entry.payload_digest[0] ^= 0x01;
+                                tamper_digest += 1;
+                            }
+                            _ => {
+                                entry.opaque_payload.push(0xAA);
+                                tamper_payload += 1;
+                            }
+                        }
+                    }
+                    forked.append(entry)?;
+                }
+                if suite == CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp {
+                    xchacha_arm6_hits += 1;
+                } else {
+                    aes_arm6_hits += 1;
+                }
+                let tampered_snap =
+                    forked.export_snapshot(&backup_key, current_gen + 1, suite, &mut rng)?;
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(&tampered_snap, &backup_key, 0, 0),
+                    Err(CommsError::EvidenceImmutabilityViolation)
+                );
+                rejected_restore += 1;
+            }
+            7 => {
+                // Validly-authenticated higher-generation forked snapshot that drops a live record
+                // (even while keeping record_count >= live len by inserting a replacement record).
+                let mut forked = EvidenceLedger::default();
+                let drop_idx = rng.next_usize_bound(oracle_evidence.len());
+                for (idx, rec) in oracle_evidence.values().enumerate() {
+                    if idx != drop_idx {
+                        forked.append(rec.clone())?;
+                    }
+                }
+                // Also test strictly-fewer snapshot (with min_record_count = 0).
+                let smaller_snap =
+                    forked.export_snapshot(&backup_key, current_gen + 1, suite, &mut rng)?;
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(&smaller_snap, &backup_key, 0, 0),
+                    Err(CommsError::EvidenceImmutabilityViolation)
+                );
+                // Add a replacement record so count matches live len, but live record is still missing.
+                let replacement = ReputationEvidenceRecord {
+                    evidence_id: EvidenceId(rng.next_bytes_16()),
+                    recorded_at: 2_000,
+                    domain_id: "cipherrep.fuzz.replacement".to_string(),
+                    payload_digest: rng.next_bytes_32(),
+                    opaque_payload: b"replacement".to_vec(),
+                };
+                forked.append(replacement)?;
+                let swapped_snap =
+                    forked.export_snapshot(&backup_key, current_gen + 2, suite, &mut rng)?;
+                assert_eq!(
+                    vault.restore_evidence_from_snapshot(&swapped_snap, &backup_key, 0, 0),
+                    Err(CommsError::EvidenceImmutabilityViolation)
+                );
+                rejected_restore += 1;
+            }
+            8 => {
+                // Suite policy rejections on wire bytes (plaintext 0x0000 and StaticPsk 0x0003).
+                let suite_off = 2 + EVIDENCE_SNAPSHOT_DOMAIN.len() + 2;
+                let mut pt_bytes = current_valid_bytes.clone();
+                if let Some(slot) = pt_bytes.get_mut(suite_off..suite_off + 2) {
+                    slot.copy_from_slice(&PLAINTEXT_WIRE_ID.to_be_bytes());
+                }
+                assert_eq!(
+                    EncryptedEvidenceSnapshot::from_bytes(&pt_bytes),
+                    Err(CommsError::PlaintextFallbackForbidden)
+                );
+                let mut psk_bytes = current_valid_bytes.clone();
+                if let Some(slot) = psk_bytes.get_mut(suite_off..suite_off + 2) {
+                    slot.copy_from_slice(
+                        &CommSuite::StaticPskXChaCha20Poly1305V0Exp
+                            .wire_id()
+                            .to_be_bytes(),
+                    );
+                }
+                assert_eq!(
+                    EncryptedEvidenceSnapshot::from_bytes(&psk_bytes),
+                    Err(CommsError::UnsupportedSuite)
+                );
+                rejected_parse += 1;
+            }
+            _ => {
+                // Valid monotonic superset restore (into both live vault and freshly imported vault).
+                if oracle_evidence.len() < 40 {
+                    let mut id_bytes = [0u8; 16];
+                    if let Some(lo) = id_bytes.get_mut(0..8) {
+                        lo.copy_from_slice(&ev_seq.to_be_bytes());
+                    }
+                    if let Some(hi) = id_bytes.get_mut(8..16) {
+                        hi.copy_from_slice(&rng.next_u64_raw().to_be_bytes());
+                    }
+                    ev_seq += 1;
+                    let opaque_len = 16 + rng.next_usize_bound(32);
+                    let rec = ReputationEvidenceRecord {
+                        evidence_id: EvidenceId(id_bytes),
+                        recorded_at: 1_000 + ev_seq,
+                        domain_id: format!("cipherrep.fuzz.ev-grow.{ev_seq}"),
+                        payload_digest: rng.next_bytes_32(),
+                        opaque_payload: rng.fill_random_vec(opaque_len),
+                    };
+                    mirror_ledger.append(rec.clone())?;
+                    oracle_evidence.insert(rec.evidence_id, rec);
+                }
+                prev_valid_snap = current_valid_snap;
+                current_gen += 1;
+                current_valid_snap =
+                    mirror_ledger.export_snapshot(&backup_key, current_gen, suite, &mut rng)?;
+                current_valid_bytes = current_valid_snap.to_bytes()?;
+                let parsed = EncryptedEvidenceSnapshot::from_bytes(&current_valid_bytes)?;
+
+                let rep = vault.restore_evidence_from_snapshot(
+                    &parsed,
+                    &backup_key,
+                    current_gen,
+                    oracle_evidence.len(),
+                )?;
+                assert_eq!(rep.generation, current_gen);
+                assert_eq!(rep.restored_count, oracle_evidence.len());
+
+                // Freshly imported vault starts with empty evidence; restoring evidence preserves
+                // restored messages and rejects lower floor violations.
+                let (mut fresh_vault, _) = VaultCompartment::import_snapshot(
+                    &unread_vault_snap,
+                    &backup_key,
+                    SecretKey::generate_boxed(&mut rng),
+                    1,
+                    1_020,
+                    &mut rng,
+                )?;
+                assert!(fresh_vault.evidence_ledger().is_empty());
+                let fresh_rep = fresh_vault.restore_evidence_from_snapshot(
+                    &parsed,
+                    &backup_key,
+                    current_gen,
+                    oracle_evidence.len(),
+                )?;
+                assert_eq!(fresh_rep, rep);
+                assert_eq!(
+                    fresh_vault.read_message(&live_msg_id, 1_020)?.as_slice(),
+                    b"live-message-across-evidence-fuzz"
+                );
+                assert_eq!(fresh_vault.evidence_ledger().len(), oracle_evidence.len());
+                accepted_monotonic += 1;
+            }
+        }
+
+        // Verify live vault evidence AND conversational message compartment stayed completely intact!
+        verify_evidence_invariant(&vault, &mirror_ledger, &oracle_evidence);
+        assert_eq!(
+            vault.read_message(&live_msg_id, 1_020)?.as_slice(),
+            b"live-message-across-evidence-fuzz"
+        );
+        assert!(!vault.contains_message(&removed_after_read_id));
+    }
+
+    // Confirm the removed-after-read latch survived all 2,000 evidence-restore iterations!
+    let latch_check =
+        vault.restore_messages_from_snapshot(&unread_vault_snap, &backup_key, 1, 1_020)?;
+    assert_eq!(latch_check.restored_count, 1);
+    assert_eq!(latch_check.purged_on_restore, 1);
+    assert!(!vault.contains_message(&removed_after_read_id));
+    assert_eq!(
+        vault.read_message(&live_msg_id, 1_020)?.as_slice(),
+        b"live-message-across-evidence-fuzz"
+    );
+    verify_evidence_invariant(&vault, &mirror_ledger, &oracle_evidence);
+    assert!(rejected_parse > 0);
+    assert!(rejected_restore > 0);
+    assert!(accepted_monotonic > 0);
+    assert_eq!(tamper_recorded_at, 50);
+    assert_eq!(tamper_domain_id, 50);
+    assert_eq!(tamper_digest, 50);
+    assert_eq!(tamper_payload, 50);
+    assert_eq!(xchacha_arm6_hits, 100);
+    assert_eq!(aes_arm6_hits, 100);
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct OracleLatch {
+    sent_at: u64,
+    read_at: u64,
+    removed: bool,
+}
+
+#[derive(Clone)]
+struct SavedVaultSnap {
+    generation: u64,
+    snap: EncryptedVaultSnapshot,
+    records: BTreeMap<MessageId, OracleMessage>,
+}
+
+fn oracle_remember_latch(
+    latches: &mut BTreeMap<MessageId, OracleLatch>,
+    id: MessageId,
+    retention: RetentionPolicy,
+    sent_at: u64,
+    read_at: Option<u64>,
+    removed: bool,
+) {
+    let (RetentionPolicy::AfterRead { .. }, Some(read_ts)) = (retention, read_at) else {
+        return;
+    };
+    let merged_read = latches
+        .get(&id)
+        .filter(|known| known.sent_at == sent_at)
+        .map_or(read_ts, |known| known.read_at.min(read_ts));
+    latches.insert(
+        id,
+        OracleLatch {
+            sent_at,
+            read_at: merged_read,
+            removed,
+        },
+    );
+}
+
+fn run_read_latches_interleaved_fuzz(
+    suite: CommSuite,
+    seed: u64,
+    steps: usize,
+) -> Result<(), CommsError> {
+    let mut rng = SplitMix64::new(seed);
+    let backup_key = SecretKey::generate(&mut rng);
+    let mut vault = VaultCompartment::new(SecretKey::generate_boxed(&mut rng), &mut rng)?;
+    let mut mirror_evidence = EvidenceLedger::default();
+    let mut oracle_evidence: BTreeMap<EvidenceId, ReputationEvidenceRecord> = BTreeMap::new();
+    let mut oracle_msgs: BTreeMap<MessageId, OracleMessage> = BTreeMap::new();
+    let mut oracle_latches: BTreeMap<MessageId, OracleLatch> = BTreeMap::new();
+    let mut saved_snaps: Vec<SavedVaultSnap> = Vec::new();
+
+    // Small ID pool forces frequent ID reuse with both matching and fresh sent_at values.
+    let pool: Vec<MessageId> = (0u8..24)
+        .map(|b| MessageId([b.wrapping_add(1); 16]))
+        .collect();
+
+    let mut now: u64 = 5_000;
+    let mut vault_gen: u64 = 0;
+    let mut evidence_gen: u64 = 0;
+    let mut ev_seq: u64 = 1;
+
+    for _step in 0..steps {
+        match rng.next_usize_bound(100) {
+            // 0..24: Store message (heavily biased toward AfterRead to stress ReadLatches).
+            0..=23 => {
+                let id_idx = rng.next_usize_bound(pool.len());
+                let Some(&id) = pool.get(id_idx) else {
+                    continue;
+                };
+                if oracle_msgs.contains_key(&id) {
+                    assert_eq!(
+                        vault.store_message(id, b"dup", RetentionPolicy::NoExpiry, now, None),
+                        Err(CommsError::ReplayDetected)
+                    );
+                    continue;
+                }
+                let retention = match rng.next_usize_bound(5) {
+                    0 => RetentionPolicy::NoExpiry,
+                    1 => RetentionPolicy::AfterSend {
+                        ttl_secs: 5 + (rng.next_u64_raw() % 60),
+                    },
+                    _ => RetentionPolicy::AfterRead {
+                        ttl_secs: 5 + (rng.next_u64_raw() % 60),
+                    },
+                };
+                let pad_bs = match rng.next_usize_bound(3) {
+                    0 => None,
+                    1 => Some(32),
+                    _ => Some(128),
+                };
+                let pt_len = rng.next_usize_bound(96);
+                let pt = rng.fill_random_vec(pt_len);
+                let sent_at = now;
+                vault.store_message(id, &pt, retention, sent_at, pad_bs)?;
+                oracle_msgs.insert(
+                    id,
+                    OracleMessage {
+                        plaintext: pt,
+                        retention,
+                        sent_at,
+                        read_at: None,
+                    },
+                );
+            }
+            // 24..43: mark_read (tests backward clock rejection, first-read latching, expiry-on-mark).
+            24..=43 => {
+                if !oracle_msgs.is_empty() {
+                    let target_idx = rng.next_usize_bound(oracle_msgs.len());
+                    if let Some((&id, entry)) = oracle_msgs.iter_mut().nth(target_idx) {
+                        if now < entry.sent_at {
+                            assert_eq!(
+                                vault.mark_read(&id, now),
+                                Err(CommsError::InvalidRetentionPolicy)
+                            );
+                        } else if entry.is_expired(now) {
+                            assert_eq!(vault.mark_read(&id, now), Err(CommsError::MessageExpired));
+                            let removed_entry = entry.retention;
+                            let sent_at = entry.sent_at;
+                            let read_at = entry.read_at;
+                            oracle_msgs.remove(&id);
+                            oracle_remember_latch(
+                                &mut oracle_latches,
+                                id,
+                                removed_entry,
+                                sent_at,
+                                read_at,
+                                false,
+                            );
+                        } else {
+                            vault.mark_read(&id, now)?;
+                            if entry.read_at.is_none() {
+                                entry.read_at = Some(now);
+                            }
+                        }
+                    }
+                }
+            }
+            // 44..55: read_message (verifies exact plaintext or expiry-on-read latching).
+            44..=55 => {
+                if let Some((&id, entry)) = oracle_msgs
+                    .iter()
+                    .nth(rng.next_usize_bound(oracle_msgs.len().max(1)))
+                {
+                    if entry.is_expired(now) {
+                        assert_eq!(
+                            vault.read_message(&id, now),
+                            Err(CommsError::MessageExpired)
+                        );
+                        let retention = entry.retention;
+                        let sent_at = entry.sent_at;
+                        let read_at = entry.read_at;
+                        oracle_msgs.remove(&id);
+                        oracle_remember_latch(
+                            &mut oracle_latches,
+                            id,
+                            retention,
+                            sent_at,
+                            read_at,
+                            false,
+                        );
+                    } else {
+                        assert_eq!(
+                            vault.read_message(&id, now)?.as_slice(),
+                            entry.plaintext.as_slice()
+                        );
+                    }
+                }
+            }
+            // 56..67: remove_message (sets removed=true tombstone for read AfterRead messages).
+            56..=67 => {
+                if let Some((&id, _)) = oracle_msgs
+                    .iter()
+                    .nth(rng.next_usize_bound(oracle_msgs.len().max(1)))
+                {
+                    vault.remove_message(&id)?;
+                    if let Some(removed_entry) = oracle_msgs.remove(&id) {
+                        oracle_remember_latch(
+                            &mut oracle_latches,
+                            id,
+                            removed_entry.retention,
+                            removed_entry.sent_at,
+                            removed_entry.read_at,
+                            true,
+                        );
+                    }
+                }
+            }
+            // 68..77: Clock step (forward or occasional backward jump) + purge_expired.
+            68..=77 => {
+                if rng.next_usize_bound(5) == 0 {
+                    now = now.saturating_sub(1 + (rng.next_u64_raw() % 20));
+                } else {
+                    now = now.saturating_add(1 + (rng.next_u64_raw() % 35));
+                }
+                let expired_ids: Vec<MessageId> = oracle_msgs
+                    .iter()
+                    .filter_map(|(id, m)| if m.is_expired(now) { Some(*id) } else { None })
+                    .collect();
+                let report = vault.purge_expired(now);
+                assert_eq!(report.purged_messages, expired_ids.len());
+                assert_eq!(report.untouched_evidence_records, oracle_evidence.len());
+                for id in expired_ids {
+                    if let Some(m) = oracle_msgs.remove(&id) {
+                        oracle_remember_latch(
+                            &mut oracle_latches,
+                            id,
+                            m.retention,
+                            m.sent_at,
+                            m.read_at,
+                            false,
+                        );
+                    }
+                }
+            }
+            // 78..85: Export vault snapshot into rolling history.
+            78..=85 => {
+                vault_gen += 1;
+                let snap = vault.export_snapshot(&backup_key, vault_gen, suite, now, &mut rng)?;
+                let exported_records: BTreeMap<MessageId, OracleMessage> = oracle_msgs
+                    .iter()
+                    .filter(|(_, m)| !m.is_expired(now))
+                    .map(|(&id, m)| {
+                        (
+                            id,
+                            OracleMessage {
+                                plaintext: m.plaintext.clone(),
+                                retention: m.retention,
+                                sent_at: m.sent_at,
+                                read_at: m.read_at,
+                            },
+                        )
+                    })
+                    .collect();
+                assert_eq!(snap.record_count, exported_records.len() as u64);
+                saved_snaps.push(SavedVaultSnap {
+                    generation: vault_gen,
+                    snap,
+                    records: exported_records,
+                });
+                if saved_snaps.len() > 12 {
+                    saved_snaps.remove(0);
+                }
+            }
+            // 86..94: Restore a randomly chosen earlier or current vault snapshot and verify
+            // exact ReadLatches merge, removal tombstones, expiry filtering, and evidence isolation.
+            86..=94 => {
+                if saved_snaps.is_empty() {
+                    continue;
+                }
+                let snap_idx = rng.next_usize_bound(saved_snaps.len());
+                let Some(chosen) = saved_snaps.get(snap_idx).cloned() else {
+                    continue;
+                };
+                let report =
+                    vault.restore_messages_from_snapshot(&chosen.snap, &backup_key, 0, now)?;
+                assert_eq!(report.generation, chosen.generation);
+
+                // Mirror `replace_messages_transactionally` in the reference oracle.
+                let mut new_msgs: BTreeMap<MessageId, OracleMessage> = BTreeMap::new();
+                let mut purged: Vec<(MessageId, RetentionPolicy, u64, Option<u64>, bool)> =
+                    Vec::new();
+                for (&id, input) in &chosen.records {
+                    let stored_read = oracle_msgs
+                        .get(&id)
+                        .filter(|e| e.sent_at == input.sent_at)
+                        .and_then(|e| e.read_at);
+                    let latch = oracle_latches
+                        .get(&id)
+                        .copied()
+                        .filter(|l| l.sent_at == input.sent_at);
+                    let earliest_read = [input.read_at, stored_read, latch.map(|l| l.read_at)]
+                        .into_iter()
+                        .flatten()
+                        .min();
+                    let still_stored = oracle_msgs
+                        .get(&id)
+                        .is_some_and(|e| e.sent_at == input.sent_at);
+                    let removed = !still_stored && latch.is_some_and(|l| l.removed);
+                    if removed
+                        || input
+                            .retention
+                            .is_expired(input.sent_at, earliest_read, now)
+                    {
+                        purged.push((id, input.retention, input.sent_at, earliest_read, removed));
+                    } else {
+                        new_msgs.insert(
+                            id,
+                            OracleMessage {
+                                plaintext: input.plaintext.clone(),
+                                retention: input.retention,
+                                sent_at: input.sent_at,
+                                read_at: earliest_read,
+                            },
+                        );
+                    }
+                }
+                let old_msgs = core::mem::replace(&mut oracle_msgs, new_msgs);
+                for (id, entry) in old_msgs {
+                    oracle_remember_latch(
+                        &mut oracle_latches,
+                        id,
+                        entry.retention,
+                        entry.sent_at,
+                        entry.read_at,
+                        false,
+                    );
+                }
+                for (id, retention, sent_at, read_at, removed) in purged {
+                    oracle_remember_latch(
+                        &mut oracle_latches,
+                        id,
+                        retention,
+                        sent_at,
+                        read_at,
+                        removed,
+                    );
+                }
+
+                assert_eq!(report.restored_count, oracle_msgs.len());
+                assert_eq!(
+                    report.purged_on_restore,
+                    chosen.records.len() - oracle_msgs.len()
+                );
+                assert_eq!(vault.message_count(), oracle_msgs.len());
+                for (id, expected) in &oracle_msgs {
+                    assert_eq!(
+                        vault.read_message(id, now)?.as_slice(),
+                        expected.plaintext.as_slice()
+                    );
+                }
+            }
+            // 95..99: Interleave evidence growth + restore_evidence_from_snapshot.
+            _ => {
+                let mut id_bytes = [0u8; 16];
+                if let Some(lo) = id_bytes.get_mut(0..8) {
+                    lo.copy_from_slice(&ev_seq.to_be_bytes());
+                }
+                ev_seq += 1;
+                let rec = ReputationEvidenceRecord {
+                    evidence_id: EvidenceId(id_bytes),
+                    recorded_at: now,
+                    domain_id: format!("cipherrep.fuzz.latch-ev.{ev_seq}"),
+                    payload_digest: rng.next_bytes_32(),
+                    opaque_payload: rng.fill_random_vec(16),
+                };
+                mirror_evidence.append(rec.clone())?;
+                oracle_evidence.insert(rec.evidence_id, rec);
+                evidence_gen += 1;
+                let ev_snap =
+                    mirror_evidence.export_snapshot(&backup_key, evidence_gen, suite, &mut rng)?;
+                let ev_rep = vault.restore_evidence_from_snapshot(
+                    &ev_snap,
+                    &backup_key,
+                    evidence_gen,
+                    oracle_evidence.len(),
+                )?;
+                assert_eq!(ev_rep.generation, evidence_gen);
+                assert_eq!(ev_rep.restored_count, oracle_evidence.len());
+            }
+        }
+
+        assert_eq!(vault.message_count(), oracle_msgs.len());
+        verify_evidence_invariant(&vault, &mirror_evidence, &oracle_evidence);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fuzz_read_latches_interleaved_purge_remove_restore_2000_iters() -> Result<(), CommsError> {
+    run_read_latches_interleaved_fuzz(
+        CommSuite::XChaCha20Poly1305X25519HkdfSha256V0Exp,
+        0xA11C_E001_55AA_9911,
+        1_000,
+    )?;
+    run_read_latches_interleaved_fuzz(
+        CommSuite::Aes256GcmX25519HkdfSha256V0Exp,
+        0xB0B0_C002_66BB_8822,
         1_000,
     )?;
     Ok(())

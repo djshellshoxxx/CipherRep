@@ -154,7 +154,15 @@ export function decode(bytes, limits) {
 export function decodeClosedMap(bytes, limits, allowedKeys) {
   const allowed = new Set(allowedKeys);
   for (const key of allowed) {
-    if (typeof key !== 'bigint' && typeof key !== 'string') {
+    if (typeof key === 'bigint') {
+      if (key < NINT_MIN || key >= UINT_END) {
+        throw new RangeError('allowed integer key out of range');
+      }
+    } else if (typeof key === 'string') {
+      if (!key.isWellFormed()) {
+        throw new RangeError('allowed text key must be well-formed UTF-16');
+      }
+    } else {
       throw new TypeError('allowed keys must be BigInt or string');
     }
   }
@@ -204,7 +212,7 @@ export function encode(value, limits) {
 
   function item(v, depth, isKey, out) {
     if (isKey && (typeof v === 'boolean' || v === null || v instanceof Uint8Array
-        || Array.isArray(v) || v instanceof DMap)) {
+        || Array.isArray(v) || (v instanceof DMap && Array.isArray(v.entries)))) {
       throw new DcborError('KEY_TYPE_FORBIDDEN');
     }
     if (typeof v === 'bigint') {

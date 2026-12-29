@@ -13,6 +13,7 @@ on:
       - "rust-toolchain.toml"
       - "spec/message-contracts.md"
       - "tools/check_licenses.py"
+      - "tools/_common.py"
       - "tools/license-policy.json"
       - ".github/workflows/experimental-ci.yml"
   pull_request:
@@ -21,6 +22,7 @@ on:
       - "rust-toolchain.toml"
       - "spec/message-contracts.md"
       - "tools/check_licenses.py"
+      - "tools/_common.py"
       - "tools/license-policy.json"
       - ".github/workflows/experimental-ci.yml"
 
@@ -97,13 +99,16 @@ jobs:
           python3 -I synthetic/test_synthetic.py
           python3 -I harness/test_harness.py
           node --test js/test/dcbor.test.mjs
-      - name: Go tests and line tool (experimental/cipherrep-dcbor/go)
+      - name: Go tests, fast fuzzing and line tool (experimental/cipherrep-dcbor/go)
         working-directory: experimental/cipherrep-dcbor/go
         run: |
           go version
           test -z "$(gofmt -l .)"
           GOPROXY=off go vet ./...
           GOPROXY=off go test -race -count=1 ./...
+          mkdir -p "$RUNNER_TEMP/go-fuzz-cache"
+          GOPROXY=off GOCACHE="$RUNNER_TEMP/go-fuzz-cache" go test -run=^$ -fuzz=^FuzzDecode$ -fuzztime=3s .
+          GOPROXY=off GOCACHE="$RUNNER_TEMP/go-fuzz-cache" go test -run=^$ -fuzz=^FuzzNotation$ -fuzztime=3s .
           GOPROXY=off go build -o "$RUNNER_TEMP/dcbor-tool" ./cmd/dcbor-tool
       - name: Cross-language comparison and seeded fuzzing (experimental/cipherrep-dcbor)
         working-directory: experimental/cipherrep-dcbor

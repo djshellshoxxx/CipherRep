@@ -13,9 +13,15 @@ spec/schemas/
   meta/
     registry-outcomes.schema.json            meta-schema for registry/outcomes.v0.json
     state-machine.schema.json                meta-schema for registry/state-machines.v0.json
+    requirements.schema.json                 meta-schema for registry/requirements.v0.json
+    trust-assumptions.schema.json            meta-schema for registry/trust-assumptions.v0.json
+    traceability.schema.json                 meta-schema for registry/traceability.v0.json
   registry/
     outcomes.v0.json                         verifier statuses, fixture-only CONTINUE, 20 candidate reason codes, name/category conflicts
     state-machines.v0.json                   authorization + contribution (simulated), snapshot + presentation (skeletons)
+    requirements.v0.json                     active spec/ADR clause inventory, enforcement status, trust assumptions, blocking decisions
+    trust-assumptions.v0.json                role-scoped trust assumptions (TA-*) and failure impacts
+    traceability.v0.json                     1-to-1 bijection mapping requirements to profiles, fixtures, Rust modules, and open decisions
   profiles/
     <profile>.input.schema.json              one per mock profile (R0-arithmetic, P06-version-gate, P05-lifecycle,
                                              P02-policy-binding, P02-freshness): well-formed input shape, PROVISIONAL

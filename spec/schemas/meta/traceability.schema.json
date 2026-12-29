@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/meta/traceability.schema.json",
+  "title": "Meta-schema: specification traceability matrix v0 (PROVISIONAL)",
+  "description": "PROVISIONAL. Validates spec/schemas/registry/traceability.v0.json. Maps each requirement in requirements.v0.json to conformance profiles, fixture IDs, Rust enforcement modules, and/or blocking decisions. Nothing here is normative.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "$id",
+    "registry_id",
+    "registry_version",
+    "stability",
+    "source",
+    "links"
+  ],
+  "properties": {
+    "$schema": { "const": "https://json-schema.org/draft/2020-12/schema" },
+    "$id": { "const": "https://circuitdriftlabs.invalid/cipherrep/schemas/v0/registry/traceability.v0.json" },
+    "registry_id": { "const": "traceability" },
+    "registry_version": { "const": "0" },
+    "stability": { "$ref": "#/$defs/stability" },
+    "source": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/link" }
+    }
+  },
+  "$defs": {
+    "stability": {
+      "enum": ["provisional", "proposed"],
+      "description": "normative is rejected until an accepted ADR changes this meta-schema."
+    },
+    "decision_id": {
+      "type": "string",
+      "pattern": "^(D[1-5]|OD-[A-Z]+[0-9]+|B[0-9]+[a-z]?)$"
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirement_id",
+        "stability",
+        "profiles",
+        "fixtures",
+        "rust_modules",
+        "blocking_decisions",
+        "notes"
+      ],
+      "properties": {
+        "requirement_id": {
+          "type": "string",
+          "pattern": "^REQ-[A-Z0-9]+-[0-9]{2}$"
+        },
+        "stability": { "$ref": "#/$defs/stability" },
+        "profiles": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]+-[A-Za-z0-9-]+$"
+          }
+        },
+        "fixtures": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          }
+        },
+        "rust_modules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^crates/[a-z0-9-]+/src/[a-z0-9_/]+\\.rs$"
+          }
+        },
+        "blocking_decisions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/decision_id" }
+        },
+        "notes": { "type": "string" }
+      },
+      "anyOf": [
+        { "properties": { "fixtures": { "minItems": 1 } } },
+        { "properties": { "rust_modules": { "minItems": 1 } } },
+        { "properties": { "blocking_decisions": { "minItems": 1 } } }
+      ]
+    }
+  }
+}

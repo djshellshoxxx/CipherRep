@@ -624,3 +624,34 @@ fn metadata_parity_rejects_kind_mismatch_and_inverted_spec_ref() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn metadata_parity_preserves_distinct_unsafe_ints_in_dedupe() {
+    let dir = scratch_dir("meta-unsafe-dedupe");
+    std::fs::write(
+        dir.join("pos-unsafe.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"pos-unsafe","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[9007199254740992],"threshold":90,"minimum_count":1},"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("neg-unsafe.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"neg-unsafe","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"ratings":[-9007199254740992],"threshold":90,"minimum_count":1},"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}"#,
+    )
+    .unwrap();
+    let report = run(&dir, &RunOptions::default()).unwrap();
+    assert!(report.findings().is_empty(), "{:?}", report.findings());
+
+    std::fs::write(
+        dir.join("dup-pos-unsafe.json"),
+        r#"{"fixture_version":"0.2","spec_ref":"spec/reputation-arithmetic-v0.md:1-5","fixture_id":"dup-pos-unsafe","profile":"R0-arithmetic","kind":"arithmetic-mock","input":{"minimum_count":1,"threshold":90,"ratings":[9007199254740992]},"expected":{"status":"INVALID","reason":"INVALID_ENCODING"}}"#,
+    )
+    .unwrap();
+    let report_dup = run(&dir, &RunOptions::default()).unwrap();
+    let findings = report_dup.findings();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].contains("pos-unsafe.json") && findings[0].contains("duplicates"),
+        "{findings:?}"
+    );
+}

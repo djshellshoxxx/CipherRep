@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use cipherrep_types::{Outcome, Reason, Status};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::json::{Json, parse_strict};
 use crate::profiles;
@@ -329,6 +331,140 @@ fn canonical_json(value: &Json) -> String {
     out
 }
 
+fn contains_unsafe_int(value: &Json) -> bool {
+    match value {
+        Json::UnsafeInt => true,
+        Json::Array(items) => items.iter().any(contains_unsafe_int),
+        Json::Object(members) => members.iter().any(|(_, v)| contains_unsafe_int(v)),
+        _ => false,
+    }
+}
+
+enum CanonVal {
+    Null,
+    Bool(bool),
+    Int(i128),
+    Float(u64),
+    Str(String),
+    Array(Vec<CanonVal>),
+    Object(BTreeMap<String, CanonVal>),
+}
+
+impl CanonVal {
+    fn write_to(&self, out: &mut String) {
+        match self {
+            Self::Null => out.push_str("null"),
+            Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Self::Int(n) => {
+                let _ = write!(out, "{n}");
+            }
+            Self::Float(bits) => {
+                let _ = write!(out, "__float_{bits:016x}__");
+            }
+            Self::Str(s) => push_json_str(s, out),
+            Self::Array(items) => {
+                out.push('[');
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    item.write_to(out);
+                }
+                out.push(']');
+            }
+            Self::Object(members) => {
+                out.push('{');
+                for (idx, (k, v)) in members.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    push_json_str(k, out);
+                    out.push(':');
+                    v.write_to(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+struct CanonVisitor;
+
+impl<'de> Visitor<'de> for CanonVisitor {
+    type Value = CanonVal;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a canonical JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<CanonVal, E> {
+        Ok(CanonVal::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Int(i128::from(v)))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Int(i128::from(v)))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<CanonVal, E> {
+        Ok(CanonVal::Float(v.to_bits()))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<CanonVal, E> {
+        Ok(CanonVal::Str(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<CanonVal, E> {
+        Ok(CanonVal::Str(v))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<CanonVal, E> {
+        Ok(CanonVal::Null)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<CanonVal, E> {
+        Ok(CanonVal::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CanonVal, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<CanonVal>()? {
+            items.push(item);
+        }
+        Ok(CanonVal::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CanonVal, A::Error> {
+        let mut members = BTreeMap::new();
+        while let Some((k, v)) = map.next_entry::<String, CanonVal>()? {
+            members.insert(k, v);
+        }
+        Ok(CanonVal::Object(members))
+    }
+}
+
+impl<'de> Deserialize<'de> for CanonVal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(CanonVisitor)
+    }
+}
+
+fn canonical_pair_preserving_unsafe(text: &str) -> Option<(String, String)> {
+    let CanonVal::Object(members) = serde_json::from_str::<CanonVal>(text).ok()? else {
+        return None;
+    };
+    let inp = members.get("input")?;
+    let exp = members.get("expected")?;
+    let mut inp_s = String::new();
+    inp.write_to(&mut inp_s);
+    let mut exp_s = String::new();
+    exp.write_to(&mut exp_s);
+    Some((inp_s, exp_s))
+}
+
 /// Run every `*.json` fixture under `dir` except the root fixture schema.
 ///
 /// # Errors
@@ -426,22 +562,15 @@ fn check_provenance(doc: &Json, ctx: &mut RunContext, findings: &mut Vec<String>
         }
         Some(Json::Str(spec_ref)) => match parse_spec_ref(spec_ref) {
             None => findings.push(format!("malformed spec_ref {spec_ref:?}")),
-            Some((file, start, end)) => {
-                let bounds_ok = if start >= 1 && start <= end {
-                    match ctx.spec_line_count(file) {
-                        SpecLookup::Checked(Some(lines)) => end <= lines,
-                        SpecLookup::Checked(None) => false,
-                        SpecLookup::NoSpecDir => true,
-                    }
-                } else {
-                    false
-                };
-                if !bounds_ok {
-                    findings.push(format!(
-                        "spec_ref {spec_ref:?} does not name an existing line range"
-                    ));
-                }
-            }
+            Some((file, start, end)) => match ctx.spec_line_count(file) {
+                SpecLookup::NoSpecDir => findings.push(format!(
+                    "spec_ref {spec_ref:?} cannot be verified: spec directory not found"
+                )),
+                SpecLookup::Checked(Some(lines)) if start >= 1 && start <= end && end <= lines => {}
+                SpecLookup::Checked(_) => findings.push(format!(
+                    "spec_ref {spec_ref:?} does not name an existing line range"
+                )),
+            },
         },
         Some(_) => findings.push("spec_ref is not a string".to_owned()),
     }
@@ -577,13 +706,20 @@ fn check_bytes(
         ));
     }
     if let (Some(inp), Some(exp)) = (doc.get("input"), doc.get("expected")) {
-        let dup_key = (profile, canonical_json(inp), canonical_json(exp));
-        if let Some(prev) = ctx.dedupe.get(&dup_key) {
-            result.findings.push(format!(
-                "duplicates {prev} (same profile, input and expected)"
-            ));
+        let pair = if contains_unsafe_int(inp) || contains_unsafe_int(exp) {
+            canonical_pair_preserving_unsafe(text)
         } else {
-            ctx.dedupe.insert(dup_key, rel.to_owned());
+            Some((canonical_json(inp), canonical_json(exp)))
+        };
+        if let Some((canon_inp, canon_exp)) = pair {
+            let dup_key = (profile, canon_inp, canon_exp);
+            if let Some(prev) = ctx.dedupe.get(&dup_key) {
+                result.findings.push(format!(
+                    "duplicates {prev} (same profile, input and expected)"
+                ));
+            } else {
+                ctx.dedupe.insert(dup_key, rel.to_owned());
+            }
         }
     }
     result.verdict = Some(verdict);

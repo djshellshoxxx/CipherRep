@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -90,7 +91,52 @@ class CheckIsolatedModulesTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("undeclared workspace crate", proc.stderr)
 
+    def test_extraction_copies_only_selected_crate_directories(self) -> None:
+        # Inspect the actual staged workspace before Cargo runs. This does not
+        # depend on a deliberately unresolved Rust symbol or a compiler error.
+        target = "cipherrep-types"
+        omitted = "cipherrep-ffi"
+        with tempfile.TemporaryDirectory(prefix="tcim-copy-") as tmp:
+            repo = Path(tmp) / "repo"
+            for name in (target, omitted):
+                crate = repo / "crates" / name
+                (crate / "src").mkdir(parents=True)
+                (crate / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n',
+                    encoding="utf-8",
+                )
+                (crate / "src" / "lib.rs").write_text(
+                    "pub const VALUE: u8 = 1;\n", encoding="utf-8"
+                )
+            (repo / "Cargo.toml").write_text(
+                f'[workspace]\nmembers = ["crates/{target}", "crates/{omitted}"]\n',
+                encoding="utf-8",
+            )
+            (repo / "Cargo.lock").write_text(
+                "version = 4\n"
+                + "".join(
+                    f'\n[[package]]\nname = "{name}"\nversion = "0.1.0"\n'
+                    for name in (target, omitted)
+                ),
+                encoding="utf-8",
+            )
+
+            class StagedWorkspaceChecked(Exception):
+                pass
+
+            def inspect_before_cargo(cmd: list[str], cwd: Path, label: str) -> None:
+                self.assertEqual({p.name for p in (cwd / "crates").iterdir()}, {target})
+                self.assertTrue((cwd / "crates" / target / "src" / "lib.rs").is_file())
+                self.assertFalse((cwd / "crates" / omitted).exists())
+                raise StagedWorkspaceChecked
+
+            with patch.object(cim, "_run_cargo", side_effect=inspect_before_cargo):
+                with self.assertRaises(StagedWorkspaceChecked):
+                    cim.verify_target(repo, target)
+
     def test_planted_hidden_source_reference_fails_build_in_isolated_ws(self) -> None:
+        # This is a compiler-failure check; the staging test above independently
+        # verifies which crate directories were actually copied.
         repo = self._make_temp_repo(include_optional=True)
         lib_rs = repo / "crates" / "cipherrep-types" / "src" / "lib.rs"
         lib_rs.write_text(

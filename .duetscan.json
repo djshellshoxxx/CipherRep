@@ -1,16 +1,17 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/cipherrep",
-  "updated": "2026-12-30",
+  "updated": "2026-12-31",
   "scanned": {
     "main": "c17c4dd8e9fcecdcab512d052f03bef6b5edd32f",
     "prs": {
       "50": "5bf8711e45a0b25699e4e2af1bcc1db6e9882920",
       "51": "f522405048a39479d196ea2f36248ad585a5b87a",
       "52": "43394aec65ccca7f9789ca41dd7607556f82c622",
-      "53": "7cda1ca0b0a34f10fab7508896bbf2b2c47ca912"
+      "53": "7cda1ca0b0a34f10fab7508896bbf2b2c47ca912",
+      "55": "a4b71fce5db8e374ebea3a91e85f529350e37607"
     },
-    "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms, dcbor codecs in Rust, Go, JS and Python, dcbor harness and oracle, nearly all tools, CI workflows, all example consumers, missing-file references. 2026-12-28: diff 83445ce..1c503da (PRs #32-#42). 2026-12-29: non-test diff c1b86828..c17c4dd8 (conformance runner and profiles, SDK conformance, refapp diversity command, Studio panels, WASM transport, Python SDK, dcbor codecs, Python and Node fixture checkers, consumer check, shared tool helpers, C and JS consumers); no new main defect found. PR #50 (checker, workflow, part of the registries), #51 (all evaluators, SDK lists, spec, schema, fuzz generator), #52 and #53 (all library code and docs; #53 tests). 2026-12-30 (main and code PRs unchanged; read only, nothing run): sdk/c/test_c_abi.c from line 900 and all of test_c_parity.c, gen_vectors.py lines 325-520, Go and Python consumer changes, first half of the fuzz_comms.rs additions, CI wiring of every test file, and these tools tests: abi_symbols, ffi_header, refapp_scenarios, list_modes (py; mjs skimmed), compare_evaluators, fuzz_differential, contract_parity, install_native, package_rust_sdk, build_wasm, experimental, isolated_modules, licenses. Not covered or only skimmed: second half of the fuzz_comms.rs additions (ReadLatches oracle, from about line 1520); tools tests test_check_workflows, test_check_external_consumers, test_validate_manifests, test_module_boundaries after line 130, test_check_mermaid before line 130; sdk/contracts/tests; comms and dcbor integration tests; single P13 fixture digests (not recomputed); PR #50 requirement line references; docs prose and inventory JSON; PR #54 (docs only, skipped). Circuits and adapters hold only a planned README. Owner-decision gates (D1-D5, M1, B15, OD-*, license) left out on purpose. duet-2417975d39 stays open."
+    "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms, dcbor codecs in Rust, Go, JS and Python, dcbor harness and oracle, nearly all tools, CI workflows, all example consumers, missing-file references. 2026-12-28: diff 83445ce..1c503da (PRs #32-#42). 2026-12-29: non-test diff c1b86828..c17c4dd8 (conformance runner and profiles, SDK conformance, refapp diversity command, Studio panels, WASM transport, Python SDK, dcbor codecs, Python and Node fixture checkers, consumer check, shared tool helpers, C and JS consumers); no new main defect found. PR #50 (checker, workflow, part of the registries), #51 (all evaluators, SDK lists, spec, schema, fuzz generator), #52 and #53 (all library code and docs; #53 tests). 2026-12-30 (main and code PRs unchanged; read only, nothing run): sdk/c/test_c_abi.c from line 900 and all of test_c_parity.c, gen_vectors.py lines 325-520, Go and Python consumer changes, first half of the fuzz_comms.rs additions, CI wiring of every test file, and these tools tests: abi_symbols, ffi_header, refapp_scenarios, list_modes (py; mjs skimmed), compare_evaluators, fuzz_differential, contract_parity, install_native, package_rust_sdk, build_wasm, experimental, isolated_modules, licenses. 2026-12-31 (main unchanged; read only, nothing run): PR #55 (the staging test inspects the copied workspace before Cargo runs; no defect found), the ReadLatches fuzz and its oracle compared with retention.rs, tools tests check_workflows, check_external_consumers, validate_manifests, module_boundaries, check_mermaid (with the checker), sdk/contracts/tests, dcbor Rust integration tests, comms aead, otp, suite, retention and KAT tests, queue tests of snapshot_queue_tests.rs from line 1985. Not covered or only skimmed: comms ratchet_tests.rs and snapshot_queue_tests.rs before line 1985 (only checked that every test asserts something); single P13 fixture digests and KAT values (not recomputed); PR #50 requirement line references; docs prose and inventory JSON; PR #54 (docs only, skipped). Circuits and adapters hold only a planned README. Owner-decision gates (D1-D5, M1, B15, OD-*, license) left out on purpose."
   },
   "issues": [
     {
@@ -116,6 +117,32 @@
       "title": "Hidden-reference isolation test plants code that cannot compile anywhere, so it does not test isolation",
       "description": "test_planted_hidden_source_reference_fails_build_in_isolated_ws adds a call to cipherrep_ffi::cipherrep_sdk_version() to cipherrep-types and expects exit code 1. No function of that name exists in the repo, and cipherrep-types does not declare cipherrep-ffi as a dependency, so the code fails to compile in the full workspace too. The test only checks the exit code. It would still pass if check_isolated_modules.py stopped leaving the other crates out of the temporary workspace, which is the behaviour its name says it covers.",
       "suggested_fix": "Plant a reference that builds in the full repo but not in the extracted one, for example include_str!(\"../../cipherrep-ffi/Cargo.toml\") in cipherrep-types/src/lib.rs. Also assert that stderr names the missing file, so that an unrelated build error does not satisfy the test."
+    },
+    {
+      "id": "duet-c87a09ea1e",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "tools/check_mermaid.py",
+      "line": 41,
+      "title": "Mermaid checker misreads longer flowchart links such as `-..->` and `----->`",
+      "description": "FLOW_ARROW_RE knows only the shortest form of each link, but Mermaid lets authors add dashes, dots or equals signs to make a link longer. `A -..-> B`, `A -----> B` and `A =====> B` are valid, yet each is split into two matches with nothing between them, so _check_flowchart_arrows reports \"consecutive arrows without intermediate node\" and the docs-validation job fails. The opposite also happens: in `A --->` and `A ====>` only the first three characters match, the match no longer ends at the end of the line, and the missing target is not reported. test_dangling_flowchart_arrow_rejected in tools/test_check_mermaid.py uses only the short forms, so it does not show either case.",
+      "suggested_fix": "Match links with repeated characters (for example `<?-{2,}[->xo]`, `<?-\\.+->?` and `<?={2,}[=>]`) while keeping the `-. label .->` form, and add tests for valid long links and for dangling long links."
+    },
+    {
+      "id": "duet-3753c81c92",
+      "type": "incomplete_feature",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "tools/check_mermaid.py",
+      "line": 46,
+      "title": "Mermaid checker rejects valid sequence diagrams that group participants with `box`",
+      "description": "SEQ_BLOCK_OPEN lists loop, alt, opt, par, critical, break and rect, but not `box`, which Mermaid sequence diagrams use to group participants and which also closes with `end`. check_block therefore never records the opening line and reports \"unexpected 'end' without open sequence block\" for a valid diagram, or closes an outer block too early. No diagram in the repository uses `box` today, so the first one added would fail the docs-validation workflow.",
+      "suggested_fix": "Add \"box\" to SEQ_BLOCK_OPEN and add one test with a valid box group and one with a box that has no end."
     }
   ]
 }

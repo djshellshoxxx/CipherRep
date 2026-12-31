@@ -39,11 +39,11 @@ FLOW_ARROWS = (
     ".->", "-.",
 )
 FLOW_ARROW_RE = re.compile(
-    r"(<-?\.->|<-->|<==>|-\.->|-\.-|-->|---|==>|===|--[xo]|[xo]--[xo]|~~~|\.->|-\.)"
+    r"(<-?\.+->|<-{2,}>|<={2,}>|[xo]-{2,}[xo]|-\.+->?|-{2,}[>xo]|-{3,}|={2,}>|={3,}|~{3,}|\.->|-\.)"
 )
 
 SEQ_ARROW_RE = re.compile(r"(-->>|->>|--x|-x|--\)|-\)|-->|->)")
-SEQ_BLOCK_OPEN = frozenset({"loop", "alt", "opt", "par", "critical", "break", "rect"})
+SEQ_BLOCK_OPEN = frozenset({"loop", "alt", "opt", "par", "critical", "break", "rect", "box"})
 
 DIRECTIVE_KEYWORDS = (
     "direction ", "classDef ", "class ", "style ", "linkStyle ", "click ",

@@ -38,6 +38,27 @@ flowchart TD
 """
         self.assertEqual(_check(md), [])
 
+    def test_long_flowchart_links(self):
+        for edge in ("----", "----->", "=====", "====>", "-..-", "-..->", "-...->"):
+            with self.subTest(edge=edge):
+                self.assertEqual(_check(f"```mermaid\nflowchart TD\n A {edge} B\n```\n"), [])
+
+    def test_dangling_long_links(self):
+        for edge in ("----", "--->", "====", "====>", "-..-", "-..->"):
+            with self.subTest(edge=edge):
+                self.assertTrue(any("dangling arrow" in f for f in _check(f"```mermaid\nflowchart TD\n A {edge}\n```\n")))
+                self.assertTrue(any("dangling arrow" in f for f in _check(f"```mermaid\nflowchart TD\n {edge} B\n```\n")))
+
+    def test_consecutive_edges_still_rejected(self):
+        for body in ("A --> --> B", "A ---> -..-> B"):
+            with self.subTest(body=body):
+                self.assertTrue(any("consecutive arrows" in f for f in _check(f"```mermaid\nflowchart TD\n {body}\n```\n")))
+
+    def test_sequence_box(self):
+        body = "sequenceDiagram\n box Team\n participant A\n participant B\n end\n A->>B: hello\n"
+        self.assertEqual(_check("```mermaid\n" + body + "```\n"), [])
+        self.assertTrue(any("unclosed sequence block" in f for f in _check("```mermaid\n" + body.replace(" end\n", "") + "```\n")))
+
     def test_valid_sequence_diagram(self):
         md = """```mermaid
 sequenceDiagram

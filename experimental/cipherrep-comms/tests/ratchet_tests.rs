@@ -350,14 +350,24 @@ fn debug_formatting_redacts_session_and_keypair_secrets() -> Result<(), CommsErr
         &mut rng,
     )?;
 
+    // The initial shared fixture is not retained by FsSession, and the key
+    // pair has its own fixture. Check only the approved public Debug shape.
+    // Do not print the actual formatted value if this assertion fails.
     let dbg = format!("{alice:?}");
-    assert!(dbg.contains("REDACTED"));
-    assert!(!dbg.contains("222"));
-    assert!(!dbg.to_ascii_lowercase().contains("dedede"));
+    assert!(
+        dbg == concat!(
+            "FsSession { suite: XChaCha20Poly1305X25519HkdfSha256V0Exp, ",
+            "send_epoch: 1, recv_epoch: 0, send_counter: 0, recv_counter: 0, ",
+            "skipped_keys: 0, secrets: \"[REDACTED]\" }"
+        ),
+        "FsSession Debug output differs from the public field allowlist"
+    );
 
     let kp_dbg = format!("{bob_kp:?}");
-    assert!(kp_dbg.contains("REDACTED"));
-    assert!(!kp_dbg.contains("222"));
+    assert!(
+        kp_dbg == "RatchetKeyPair([REDACTED])",
+        "RatchetKeyPair Debug output differs from the redacted form"
+    );
 
     let opt_in = SuitePolicy::with_non_forward_secret_opt_in(vec![
         CommSuite::StaticPskXChaCha20Poly1305V0Exp,

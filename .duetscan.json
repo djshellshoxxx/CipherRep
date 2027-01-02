@@ -1,7 +1,7 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/cipherrep",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "scanned": {
     "main": "c17c4dd8e9fcecdcab512d052f03bef6b5edd32f",
     "prs": {
@@ -12,7 +12,7 @@
       "55": "a4b71fce5db8e374ebea3a91e85f529350e37607",
       "56": "641dd925a5daa67f0c0c521b4649865ac009f704"
     },
-    "notes": "Covered (by reading, nothing run): core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms, dcbor codecs in Rust, Go, JS and Python, dcbor harness and oracle, nearly all tools, CI workflows, all example consumers, missing-file references. 2026-12-28: diff 83445ce..1c503da (PRs #32-#42). 2026-12-29: non-test diff c1b86828..c17c4dd8 (conformance runner and profiles, SDK conformance, refapp diversity command, Studio panels, WASM transport, Python SDK, dcbor codecs, Python and Node fixture checkers, consumer check, shared tool helpers, C and JS consumers); no new main defect found. PR #50 (checker, workflow, part of the registries), #51 (all evaluators, SDK lists, spec, schema, fuzz generator), #52 and #53 (all library code and docs; #53 tests). 2026-12-30 (main and code PRs unchanged; read only, nothing run): sdk/c/test_c_abi.c from line 900 and all of test_c_parity.c, gen_vectors.py lines 325-520, Go and Python consumer changes, first half of the fuzz_comms.rs additions, CI wiring of every test file, and these tools tests: abi_symbols, ffi_header, refapp_scenarios, list_modes (py; mjs skimmed), compare_evaluators, fuzz_differential, contract_parity, install_native, package_rust_sdk, build_wasm, experimental, isolated_modules, licenses. 2026-12-31 (main unchanged; read only, nothing run): PR #55 (the staging test inspects the copied workspace before Cargo runs; no defect found), the ReadLatches fuzz and its oracle compared with retention.rs, tools tests check_workflows, check_external_consumers, validate_manifests, module_boundaries, check_mermaid (with the checker), sdk/contracts/tests, dcbor Rust integration tests, comms aead, otp, suite, retention and KAT tests, queue tests of snapshot_queue_tests.rs from line 1985. Not covered or only skimmed: comms ratchet_tests.rs and snapshot_queue_tests.rs before line 1985 (only checked that every test asserts something); single P13 fixture digests and KAT values (not recomputed); PR #50 requirement line references; docs prose and inventory JSON; PR #54 (docs only, skipped). Circuits and adapters hold only a planned README. Owner-decision gates (D1-D5, M1, B15, OD-*, license) left out on purpose. 2027-01-01: main unchanged; PR #56 (Mermaid checker, fixes both 2026-12-31 entries) read in full, no defect found. No new main area taken."
+    "notes": "Covered by reading, nothing run. Up to 2026-12-29: core crates (types, reputation, lifecycle, verifier, sdk, ffi, wasm, conformance, refapp), Reference Studio, Python, Go and TypeScript SDKs, EVM stub, experimental comms library, dcbor codecs (Rust, Go, JS, Python), dcbor harness and oracle, nearly all tools, CI workflows, example consumers, missing-file references, diffs 83445ce..1c503da and c1b86828..c17c4dd8 (non-test), PR #50 (checker, workflow, part of the registries), #51 (evaluators, SDK lists, spec, schema, fuzz generator), #52 and #53 (library code and docs; #53 tests). 2026-12-30: sdk/c/test_c_abi.c from line 900, test_c_parity.c, gen_vectors.py lines 325-520, Go and Python consumer changes, first half of the fuzz_comms.rs additions, CI wiring of every test file, tools tests: abi_symbols, ffi_header, refapp_scenarios, list_modes (mjs skimmed), compare_evaluators, fuzz_differential, contract_parity, install_native, package_rust_sdk, build_wasm, experimental, isolated_modules, licenses. 2026-12-31: PR #55, ReadLatches fuzz and oracle, tools tests check_workflows, check_external_consumers, validate_manifests, module_boundaries, check_mermaid, sdk/contracts/tests, dcbor Rust integration tests, comms aead, otp, suite, retention and KAT tests, snapshot_queue_tests.rs from line 1985. 2027-01-01: PR #56 in full. 2027-01-02 (main and all PRs unchanged): comms ratchet_tests.rs in full and snapshot_queue_tests.rs lines 1-1985, each read against ratchet.rs, snapshot.rs, queue.rs and retention.rs; the comms test files are now all read except the second half of the fuzz_comms.rs additions. Not covered or only skimmed: second half of the fuzz_comms.rs additions (apart from the ReadLatches part, no record of it being read); single P13 fixture digests and KAT values (not recomputed); PR #50 requirement line references; docs prose and inventory JSON; PR #54 (docs only, skipped). Circuits and adapters hold only a planned README. Owner-decision gates (D1-D5, M1, B15, OD-*, license) left out on purpose."
   },
   "issues": [
     {
@@ -144,6 +144,32 @@
       "title": "Mermaid checker rejects valid sequence diagrams that group participants with `box`",
       "description": "SEQ_BLOCK_OPEN lists loop, alt, opt, par, critical, break and rect, but not `box`, which Mermaid sequence diagrams use to group participants and which also closes with `end`. check_block therefore never records the opening line and reports \"unexpected 'end' without open sequence block\" for a valid diagram, or closes an outer block too early. No diagram in the repository uses `box` today, so the first one added would fail the docs-validation workflow.",
       "suggested_fix": "Add \"box\" to SEQ_BLOCK_OPEN and add one test with a valid box group and one with a box that has no end."
+    },
+    {
+      "id": "duet-d1197a3dec",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-02",
+      "file": "experimental/cipherrep-comms/tests/ratchet_tests.rs",
+      "line": 548,
+      "title": "Self-reflection test no longer proves that a reflected static PSK message leaves the receive state alone",
+      "description": "static_psk_session_rejects_self_reflection_and_preserves_recv_counter says that Bob's counter-0 message decrypting on Alice confirms that the reflected packet did not advance Alice's receive counter. That was true while a session had one receive counter. StaticPskSession now keeps one counter per peer session salt (peer_sessions in src/ratchet.rs), and the reflected message carries Alice's own salt, while bob_m0 carries Bob's. Bob's message would therefore decrypt even if the rejected packet had been recorded, so the second half of the test cannot fail. The library itself is correct today: decrypt returns InvalidHeader before it touches peer_sessions. Only the check of that guarantee is lost.",
+      "suggested_fix": "Right after the InvalidHeader assertion add assert!(alice.receive_state().is_empty()), as static_psk_session_salt_is_authenticated already does for Bob. Update the comment and the test name to speak of the receive state instead of one recv counter."
+    },
+    {
+      "id": "duet-791404aa6d",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-02",
+      "file": "experimental/cipherrep-comms/tests/ratchet_tests.rs",
+      "line": 355,
+      "title": "Debug redaction test searches for a sentinel that the session and key pair never hold",
+      "description": "debug_formatting_redacts_session_and_keypair_secrets builds the initial shared secret from 0xDE bytes and asserts that the Debug text of the FsSession has no \"222\" or \"dedede\". FsSession::init_initiator only feeds that secret into kdf_root_init and does not store it, so these bytes cannot show up whatever Debug prints. The same \"222\" check on bob_kp is also empty, because that key pair comes from the test RNG. If someone added a raw root key, chain key or DH secret next to the existing [REDACTED] field, the test would still pass. Only the StaticPskSession part, whose PSK is stored, has a working sentinel.",
+      "suggested_fix": "Check the secrets that are really stored. For example, move the FsSession and RatchetKeyPair checks into the unit tests in src/ratchet.rs, where root_key, send_chain and dh_local.secret are visible, and assert that neither their hex nor their decimal list form appears in the Debug text. For RatchetKeyPair an exact comparison with \"RatchetKeyPair([REDACTED])\" is enough."
     }
   ]
 }
